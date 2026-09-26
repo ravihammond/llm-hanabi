@@ -108,23 +108,28 @@ def _action_group(report: report_lib.BoundaryReport, action_id: int) -> int:
     return 2 + (action_id - base) // 5
 
 
-def _note_lines(note: dict[str, Any], names_by_seat: tuple[str, ...]) -> list[str]:
+def _note_lines(
+    note: dict[str, Any], names_by_seat: tuple[str, ...], observer_seat: int,
+) -> list[str]:
     """Format a card meaning together with its optional response condition.
 
     Args:
         note: A projected identity note with optional structured condition.
         names_by_seat: Display names indexed by physical seat.
+        observer_seat: Observer whose separate evidence may annotate this card.
 
     Returns:
-        The meaning and identities, followed by a separate response condition
-        when the note is conditional.
+        The meaning and identities, with an inline condition when present.
     """
-    # Keep identities separate until presentation supplies the waiting text.
-    lines = [f"{note['label']}: {note['possibilities']}"]
+    # Name the evidence's observer without changing the modeled owner's meaning.
+    label = note["label"]
+    if note.get("observation"):
+        label = f"Finesse ({names_by_seat[observer_seat]}’s observation)"
+    line = f"{label}: {note['possibilities']}"
     condition = note.get("condition")
     if condition is not None:
-        lines.append(snapshot_display.finesse_condition_text(condition, names_by_seat))
-    return lines
+        line += f" if {snapshot_display.finesse_condition_text(condition, names_by_seat)}"
+    return [line]
 
 
 def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
@@ -156,7 +161,7 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
             lines.extend(
                 f"  {line}"
                 for note in belief["notes"]
-                for line in _note_lines(note, report.player_names_by_seat)
+                for line in _note_lines(note, report.player_names_by_seat, report.observer_seat)
             )
             lines.extend(_card_state_lines(belief))
     return lines

@@ -60,9 +60,9 @@ def test_profiled_clue_retains_the_conditional_owner_and_blocking_card() -> (
     )
 
     # Donald's possible R1 stays paired with Cathy's original blocking card.
-    note = profiler_cases.note(belief, "Finesse")
+    note = profiler_cases.note(belief, "Conditional Finesse")
     assert note == {
-        "label": "Finesse",
+        "label": "Conditional Finesse",
         "identity_mask": 1,
         "possibilities": "R1",
         "condition": {
@@ -72,7 +72,7 @@ def test_profiled_clue_retains_the_conditional_owner_and_blocking_card() -> (
             "hand_slot": 3,
         },
     }
-    assert "  Finesse: R1\n  Finesse condition: Cathy does not play card 3" in (
+    assert "  Conditional Finesse: R1 if Cathy does not play card 3" in (
         report_text.render_boundary(report)
     )
     assert all(not action["finesse_blocked"] for action in report.actions)

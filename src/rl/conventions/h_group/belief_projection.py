@@ -17,6 +17,7 @@ first half for equal owners. Return new values without changing input arrays.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -768,7 +769,7 @@ def _ordinary_literal(state, literal):
     return literal._replace(feasible=literal.feasible & ~conditional[..., None])
 
 
-@jax.jit
+@functools.partial(jax.jit, static_argnames=("project_observer_finesses",))
 def _project_convention_beliefs(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
@@ -777,6 +778,7 @@ def _project_convention_beliefs(
     unreachable: jax.Array,
     prepared_promises: promise_preparation.PreparedPromises | None,
     query_cache: grouped_query_cache.GroupedQueryCache | None,
+    *, project_observer_finesses: bool = False,
 ):
     """Check kept promises and calculate convention card notes.
 
@@ -793,6 +795,7 @@ def _project_convention_beliefs(
         prepared_promises: Optional bank with unchanged hands, memberships,
             Route cursors, and variant width; guard-only changes are allowed.
         query_cache: Previous completed owner queries at this physical boundary.
+        project_observer_finesses: Whether to retain observer certainty for reports.
 
     Returns:
         Updated query cache and (support, constraints, owner): grounding, useful-copy
@@ -822,7 +825,7 @@ def _project_convention_beliefs(
     # One scalar traversal keeps normal meanings separate from target omissions.
     grouped, comparisons = grouped_grounding.repair_owner_queries(
         state, grid, literal, physical_domains, unreachable, baseline, comparisons,
-        cache=query_cache,
+        cache=query_cache, project_observer_finesses=project_observer_finesses,
     )
     semantic_support = grouped.grounding
     owner = _project_owner_beliefs(
@@ -969,6 +972,7 @@ def project_prepared_beliefs_with_cache(
     *,
     prepared_promises: promise_preparation.PreparedPromises | None = None,
     query_cache: grouped_query_cache.GroupedQueryCache | None = None,
+    project_observer_finesses: bool = False,
 ):
     """Rebuild current convention beliefs from unchanged literal assignments.
 
@@ -982,6 +986,7 @@ def project_prepared_beliefs_with_cache(
         prepared_promises: Optional guard-only bank; memberships, cursors,
             contents, hand IDs, row mapping, and variant width must still match.
         query_cache: Previous complete queries at this unchanged physical boundary.
+        project_observer_finesses: Whether this report needs observer observations.
 
     Returns:
         Updated owner-query cache and fresh complete beliefs for the current state.
@@ -997,6 +1002,7 @@ def project_prepared_beliefs_with_cache(
     query_cache, (semantic_support, constraints, owner) = _project_convention_beliefs(
         state, grid, literal, physical_domains, unreachable, prepared_promises,
         query_cache,
+        project_observer_finesses=project_observer_finesses,
     )
     fallback = _literal_fallback(
         state, frames, literal_distinct, unreachable, subject
@@ -1014,4 +1020,6 @@ def project_prepared_beliefs_with_cache(
         hsm_types.GroundingProgram(state, physical_domains, unreachable),
     )
 
-    return query_cache, beliefs
+    return query_cache, beliefs.replace(
+        observation_masks=query_cache.support.observation_masks
+    )

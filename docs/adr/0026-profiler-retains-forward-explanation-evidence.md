@@ -54,8 +54,9 @@ meaning sets, paired conditions, public board facts, and the complete action
 catalogue with named rule flags and supporting checks. Identity sets use codes
 such as `["R1", "Y2"]`; every supported card meaning is present, including empty
 lists. Focus alternatives retain complete stable-card and seat/slot references.
-The terminal and live consumers derive their views from this snapshot; terminal
-action rows remain legal-only. Serialized reports do not duplicate the derived
+The terminal and live consumers derive all convention facts solely from this
+snapshot, including the observer evidence described below; terminal action rows
+remain legal-only. Serialized reports do not duplicate the derived
 `beliefs`, `actions`, `authority_hands`, or `game_state_rows` views.
 
 Legal clue action records additionally retain one optional `meaning_identities`
@@ -74,11 +75,19 @@ outside the semantic snapshot. Training's narrow interfaces are unchanged.
 Conditional Finesse is a structured profiler annotation from the shared
 response projection. It preserves a possible identity together with the Stable
 Card ID whose nonresponse would establish the obligation. The terminal displays
-`Finesse: R1` followed by `Finesse condition: Cathy does not play card x`.
-The live viewer uses only its existing finesse marker and identity notation,
-such as `[f][p1]`, without condition prose. Both consumers use shared host-side
-presentation records that retain each identity's associated condition. The annotation
-resolves `x` and the player name from the referenced card's current hand
+the condition inline, such as
+`Conditional Finesse: W1 if Donald does not play card 3`;
+established owner meanings retain the `Finesse` label. The live viewer excludes
+conditional records before collecting candidate identities or selecting a
+marker. A card with only conditional evidence receives an explicit empty note,
+clearing any obsolete marker, while independent established meanings remain
+visible. Established owner finesses retain the existing marker and identity
+notation, including while waiting for a prerequisite to become playable.
+When a real semantic transition establishes a conditional finesse, the existing
+snapshot-to-note path automatically supplies `Finesse` and the live marker;
+presentation adds no promotion state or inference. Both consumers use shared
+host-side presentation records that retain each identity's associated condition.
+The annotation resolves the card number and player name from the referenced card's current hand
 position and the report's seat mapping. Real transitions resolve conditions
 from their original card references before removal; presentation must never
 substitute an absent reference with Card 0, Card -1, or a replacement draw.
@@ -87,12 +96,66 @@ The canonical card's `conditions` list retains `meaning: finesse`, explicit
 `identities`, and a `condition` object containing `kind: non_response`,
 `card_id`, `seat`, and `hand_slot`. Projection and deduplication preserve each
 identity/condition association across observer variants. Independently unioned
-identity masks and blocker IDs cannot represent this meaning. The display marker
-does not establish unconditional identity knowledge, readiness, or a required
-response: those canonical semantic fields remain unchanged. Multiple displayed
-alternatives retain their separate identity/condition associations.
+identity masks and blocker IDs cannot represent this meaning. The conditional
+annotation does not establish unconditional identity knowledge, readiness, or a
+required response: those existing canonical semantic fields remain unchanged.
+Multiple displayed alternatives retain their separate
+identity/condition associations.
 
-This annotation adds no identity-only CardNoteKind channel, stored note
+Each canonical snapshot card may additionally contain a nonempty
+`observed_finesse` identity list, for example
+`{"card_id": 19, "observed_finesse": ["W1"]}`. The enclosing snapshot identifies
+the observer; the card supplies its stable identity and current seat and hand
+slot. A missing field means an empty observation set. Every certified nonempty
+observation is recorded, including when the owner already has an established
+finesse. The optional field retains `hsm-profiler-boundary-v11`.
+
+Game capture records this same canonical snapshot, and the approved-game
+verifier compares it in full. Observation evidence is not published in a
+separate report field or supplied separately to presentation consumers. The
+HSM computes results upstream; its fast execution paths do not serialize or
+deserialize JSON. Adding this field may produce approved-game differences only
+for new, nonempty observations; existing fields and action verdicts stay
+identical, and neither approved fixtures nor the verifier are changed to hide
+those differences.
+
+These observations certify a finesse supplier from the outer observer's
+information. The shared complete-explanation calculation combines independent
+connection evidence within each feasible explanation, then requires agreement
+across feasible explanations and the selected observer's active variants. A
+feasible explanation without the finesse vetoes certainty; an infeasible
+explanation contributes neither evidence nor a veto. Empty support, incomplete
+traversal, or capacity overflow produces no observation. A matching visible
+card without a retained connection is insufficient.
+
+The original boundary projection supplies observations through the existing
+profiler call. They add no persistent HSM state or second solver and are
+disabled for ordinary and selected-action classification. They do not transfer
+knowledge to a modeled owner, impose a response, narrow hidden cards, or change
+readiness. Existing prospective clue resolution continues to supply gotten
+status, focus, Good Touch, minimum value, and connector reuse through its shared
+clue context; an observation does not replace that context.
+
+Both presentation consumers read observations from the canonical card through
+the shared adapter. The terminal labels the selected observer's
+evidence separately, allowing both lines on the same card:
+
+```text
+Finesse (Donald’s observation): W1
+Conditional Finesse: W1 if Donald does not play card 3
+```
+
+An established owner finesse or an independently certified observer finesse
+qualifies for the live finesse marker. The example therefore supplies `[f][p1]`
+in Donald's notebook, preserving white-to-purple notation and known-trash
+precedence. A condition alone remains insufficient. The bridge targets the
+report's observer notebook and sends an explicit empty note when no eligible
+evidence remains, even if a conditional record survives. Observations follow
+their original card through hand movement, disappear with their supporting
+connection, and never transfer to replacement draws. Neither renderer nor
+bridge infers observations or maintains promotion state.
+
+Conditional and observed finesses add no identity-only CardNoteKind channel, stored note
 string, ownership enumeration, or public training mask. The same bounded
 response facts distinguish conditional meaning, established obligation, and
 required response across semantic consumers. The Conditional Finesse logic uses

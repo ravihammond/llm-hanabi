@@ -76,7 +76,7 @@ def _conditional_report(
 
 
 def _profile_current_boundary(
-    topology: Any, authority: Any, state: Any
+    topology: Any, authority: Any, state: Any, *, actions: tuple[int, ...] = (23,),
 ) -> report_lib.BoundaryReport:
     """Inspect an aligned current boundary through the public profiler seam.
 
@@ -84,6 +84,7 @@ def _profile_current_boundary(
         topology: Static five-player game layout.
         authority: Current batched engine facts.
         state: Matching HSM state with retained stable references.
+        actions: Real accepted actions leading to the constructed boundary.
 
     Returns:
         A completed report from one actual catalogue classification.
@@ -108,7 +109,8 @@ def _profile_current_boundary(
         topology=topology,
     )
     config = dataclasses.replace(
-        profiler_cases.boundary_config(), turn=1, preset_actions=(23,)
+        profiler_cases.boundary_config(), turn=int(raw_authority.turn),
+        preset_actions=actions,
     )
     projection, _ = boundary_inspection.project_boundary(
         config,
@@ -121,6 +123,14 @@ def _profile_current_boundary(
         0,
         acting_seat,
     )
+    # Report metadata follows the same actual observer as its canonical snapshot.
     return dataclasses.replace(
-        _conditional_report((), projection["snapshot"]), **projection
+        _conditional_report((), projection["snapshot"]),
+        turn=config.turn,
+        replay_boundary=config.turn,
+        played_actions=actions,
+        observer_seat=acting_seat,
+        acting_seat=acting_seat,
+        acting_roster_player=int(raw_authority.seat_order[acting_seat]),
+        **projection,
     )

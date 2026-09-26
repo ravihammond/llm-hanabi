@@ -17,6 +17,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import conditional_finesse
+from rl.conventions.h_group import finesse_observations
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import rule_hierarchy
@@ -115,6 +116,7 @@ class ProfilerEvidence(NamedTuple):
             applies the existing necessary-save exception for each action.
         meaning_identities: Recipient clue identity masks, reduced only across
             surviving actor interpretations and gated by universal giver proof.
+        observed_finesse_masks: Separate observer-certified identities [B, P, H].
     """
 
     rule_follows: jax.Array
@@ -150,6 +152,7 @@ class ProfilerEvidence(NamedTuple):
     side_bad_touch_card_ids: jax.Array
     necessary_save_exception: jax.Array
     meaning_identities: ClueMeaningMasks
+    observed_finesse_masks: jax.Array | None = None
 
 
 class ProfiledClassification(NamedTuple):
@@ -632,4 +635,5 @@ def profile_evidence(
         _profile_conditions(work.views),
         *_profile_additional_outcomes(work, known_playable),
         meanings,
+        finesse_observations.profile_masks(work.views),
     )

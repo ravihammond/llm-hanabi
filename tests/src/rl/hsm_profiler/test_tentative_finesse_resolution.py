@@ -4,15 +4,25 @@
 """Resolve a recipient's competing clues from the connecting player's response."""
 
 import dataclasses
+import json
 
+import jax
 import jax.numpy as jnp
 import pytest
 
+from hanabi_live import profiler_notes
 from rl.conventions.h_group import hsm_types
 from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import report as report_lib
+from rl.hsm_profiler import report_text
+from rl.hsm_profiler import snapshot_display
 from rl.hsm_profiler.runtime import BoundaryRuntime
 from tests.src.rl.conventions.h_group import semantic_test_fixtures
+from tests.src.rl.conventions.h_group.finesse_boundary_test_support import (
+    _reorder_current_hand,
+)
 from tests.src.rl.hsm_profiler import profiler_test_support
+from tests.src.rl.hsm_profiler import tentative_connection_test_support
 
 
 @pytest.fixture(scope="module")
@@ -40,6 +50,220 @@ def runtime(compiled_runtime: BoundaryRuntime) -> BoundaryRuntime:
     # Reset all authority and convention state while retaining compiled operations.
     compiled_runtime.reset(1)
     return compiled_runtime
+
+
+@pytest.mark.jax
+def test_donald_observes_emilys_finesse_without_resolving_her_knowledge(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Report Donald's connection separately from Emily's conditional knowledge.
+
+    Args:
+        runtime: Fresh seed-one game using shared compiled operations.
+    """
+    # Cathy's white clue identifies a connection Donald can see in Emily's hand.
+    for action in (28, 4, 21):
+        runtime.advance(action)
+    report = runtime.inspect()
+    emily = report.snapshot["hands"][4]["cards"][3]
+    donald = report.snapshot["hands"][3]["cards"][3]
+
+    # Capture and inspection must retain the same certified observer evidence.
+    assert runtime.snapshot() == report.snapshot
+    assert emily["observed_finesse"] == ["W1"]
+
+    # His observation must not settle what Emily knows about his unseen card.
+    assert emily["meanings"]["finesse"] == []
+    assert emily["ready"]["finesse"] == []
+    assert emily["conditions"] == [{
+        "meaning": "finesse", "identities": ["W1"],
+        "condition": {
+            "kind": "non_response", "card_id": donald["card_id"],
+            "seat": 3, "hand_slot": 3,
+        },
+    }]
+    assert report.snapshot["required_finesse_cards"] == []
+    # Rebuild both presentations from decoded JSON, without supplemental evidence.
+    document = json.loads(json.dumps(report_lib.structured_boundary(report)))
+    decoded = document["result"]["snapshot"]
+    assert "observed_finesses" not in document["result"]
+    rendered = dataclasses.replace(
+        report, snapshot=decoded, beliefs=snapshot_display.belief_rows(decoded)
+    )
+    output = report_text.render_boundary(rendered)
+    assert "Finesse (Donald’s observation): W1" in output
+    assert "Conditional Finesse: W1 if Donald does not play card 3" in output
+    assert profiler_notes.format_card_note(decoded["hands"][4]["cards"][3]) == "[f][p1]"
+
+
+@pytest.mark.jax
+def test_observation_projection_follows_the_original_card(runtime):
+    """Keep canonical evidence on the original card after its slot changes.
+
+    Args:
+        runtime: Reset seed-one runtime using the production snapshot projection.
+    """
+    # Establish the reported connection before rearranging its current hand.
+    for action in (28, 4, 21):
+        runtime.advance(action)
+    original = runtime.snapshot()["hands"][4]["cards"][3]["card_id"]
+    authority, runtime.state = _reorder_current_hand(
+        boundary_inspection.batch(runtime.authority), runtime.state,
+        4, (0, 1, 3, 2),
+    )
+    runtime.authority = jax.tree.map(lambda value: value[0], authority)
+
+    # Projection resolves the retained route against the current stable IDs.
+    hand = runtime.snapshot()["hands"][4]["cards"]
+    assert hand[2]["card_id"] == original
+    assert hand[2]["observed_finesse"] == ["W1"]
+    assert "observed_finesse" not in hand[3]
+
+
+@pytest.mark.jax
+def test_played_observation_does_not_transfer_to_the_replacement(runtime):
+    """Retire a played card's observation without marking its replacement draw.
+
+    Args:
+        runtime: Reset seed-one runtime following the real selected-action path.
+    """
+    # Donald's clue leaves Emily to supply the already observed white one.
+    for action in (28, 4, 21, 45):
+        runtime.advance(action)
+    supplier = runtime.snapshot()["hands"][4]["cards"][3]
+    assert runtime.advance(7) == {"follows": True, "violations": False}
+    after = runtime.snapshot()
+
+    # The original card leaves the hands, and a new draw receives its own facts.
+    assert all(
+        card["card_id"] != supplier["card_id"]
+        for hand in after["hands"] for card in hand["cards"]
+    )
+    replacement = after["hands"][4]["cards"][3]
+    assert "W1" not in replacement.get("observed_finesse", [])
+
+
+@pytest.mark.jax
+def test_predecessor_play_preserves_emilys_finesse(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Keep Emily's original G2 while she plays its prerequisite.
+
+    Args:
+        runtime: Fresh seed-one game using shared compiled operations.
+    """
+    # Donald's clue reaches Emily before her already-clued G1 has been played.
+    for action in (28, 4, 21, 45, 7, 6, 5, 33, 40):
+        runtime.advance(action)
+    before_report = runtime.inspect()
+    before = before_report.snapshot
+    original = before["hands"][4]["cards"][3]
+    assert original["meanings"]["finesse"] == ["G2"]
+    assert original["ready"]["finesse"] == []
+    assert "\n  Finesse: G2\n" in report_text.render_boundary(before_report)
+    assert profiler_notes.format_card_note(original) == "[f][g2]"
+
+    # Playing G1 moves the same G2 left without declining its blocked response.
+    assert runtime.advance(6) == {"follows": True, "violations": False}
+    assert int(runtime.state.hand_card_ids[0, 4, 2]) == original["card_id"]
+    views, _ = semantic_test_fixtures.project_views(
+        runtime.state, boundary_inspection.batch(runtime.authority),
+        jnp.asarray([[0]], dtype=jnp.int32), runtime.topology, all_outer=True,
+        variant_limit=runtime.state.variant_outer.shape[1],
+    )
+    meanings, ready = semantic_test_fixtures.observer_card_notes(views, 4)
+    assert int(meanings[4, 2, hsm_types.CardNoteKind.FINESSE]) == 1 << 11
+    assert int(ready[4, 2, 2]) == 1 << 11
+
+    # Alice still has no established fallback duty on her actual next turn.
+    after = runtime.inspect().snapshot
+    assert after["observer_seat"] == 0
+    assert after["hands"][0]["cards"][3]["meanings"]["finesse"] == []
+    assert after["required_finesse_cards"] == []
+    assert not bool(jnp.any(views.capacity_overflow))
+
+
+@pytest.mark.jax
+def test_alices_fallback_keeps_emilys_original_card_reference(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Keep Alice's conditional G2 paired with Emily across the prerequisite play.
+
+    Args:
+        runtime: Fresh seed-one game using shared compiled operations.
+    """
+    # Remember the two original cards before G1 changes Emily's hand coordinates.
+    for action in (28, 4, 21, 45, 7, 6, 5, 33, 40):
+        runtime.advance(action)
+    candidate = int(runtime.state.hand_card_ids[0, 0, 3])
+    blocker = int(runtime.state.hand_card_ids[0, 4, 3])
+    for blocker_slot in (3, 2):
+        if blocker_slot == 2:
+            runtime.advance(6)
+        views, _ = semantic_test_fixtures.project_views(
+            runtime.state, boundary_inspection.batch(runtime.authority),
+            jnp.asarray([[0]], dtype=jnp.int32), runtime.topology, all_outer=True,
+            variant_limit=runtime.state.variant_outer.shape[1],
+        )
+
+        # Alice's own variants retain a possibility, never an established duty.
+        active = views.variant_active[0] & (views.outer_observer[0] == 0)
+        conditions = views.conditional_finesses
+        pairs = set(zip(
+            conditions.card_ids[0, active, 0].reshape(-1).tolist(),
+            conditions.identity_masks[0, active, 0].reshape(-1).tolist(),
+            conditions.blocker_card_ids[0, active, 0].reshape(-1).tolist(),
+        ))
+        assert {pair for pair in pairs if pair[1] & (1 << 11)} == {
+            (candidate, 1 << 11, blocker)
+        }
+        notes, ready = semantic_test_fixtures.observer_card_notes(views, 0)
+        assert int(notes[0, 3, hsm_types.CardNoteKind.FINESSE]) == 0
+        assert int(ready[0, 3, 2]) == 0
+        assert int(notes[4, blocker_slot, hsm_types.CardNoteKind.FINESSE]) == 0
+        assert int(runtime.state.hand_card_ids[0, 4, blocker_slot]) == blocker
+        assert not bool(jnp.any(views.capacity_overflow))
+
+    # The acting-Alice snapshot resolves the same blocker to its current slot.
+    snapshot = runtime.inspect().snapshot
+    assert snapshot["hands"][0]["cards"][3]["conditions"] == [{
+        "meaning": "finesse", "identities": ["G2"],
+        "condition": {
+            "kind": "non_response", "card_id": blocker, "seat": 4, "hand_slot": 2,
+        },
+    }]
+    assert snapshot["required_finesse_cards"] == []
+    assert profiler_notes.format_card_note(snapshot["hands"][0]["cards"][3]) == ""
+    assert not next(row for row in snapshot["actions"] if row["action_id"] == 7)[
+        "follows"
+    ]
+
+
+@pytest.mark.jax
+def test_bobs_alternatives_keep_complete_observer_specific_connections(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Explain Bob's red and yellow alternatives without sharing private beliefs.
+
+    Args:
+        runtime: Fresh seed-one game using shared compiled operations.
+    """
+    # Reach Donald's clue through real actions before examining either observer.
+    for action in (28, 4, 21, 45, 7, 6, 5, 33, 40):
+        runtime.advance(action)
+    for before in (True, False):
+        if not before:
+            runtime.advance(6)
+        views, _ = semantic_test_fixtures.project_views(
+            runtime.state, boundary_inspection.batch(runtime.authority),
+            jnp.asarray([[0]], dtype=jnp.int32), runtime.topology, all_outer=True,
+            variant_limit=runtime.state.variant_outer.shape[1],
+        )
+
+        # Stable supplier references explain the same complete chains even
+        # though the actual actor changes from Emily to Alice after G1.
+        tentative_connection_test_support.assert_bob_connections(runtime, views, before)
+        assert int(jnp.argmax(runtime.authority.cur_player_idx)) == (4 if before else 0)
 
 
 @pytest.mark.jax
@@ -305,6 +529,37 @@ def _exchange_hidden_card(runtime, seat, slot, identity):
         deck=authority.deck.at[replacement].set(authority.player_hands[seat, slot]),
     )
     runtime.state = runtime.machine.initialize(boundary_inspection.batch(runtime.authority))
+
+
+@pytest.mark.jax
+def test_observation_does_not_depend_on_donalds_hidden_physical_card(runtime):
+    """Keep Donald's inference identical in two observationally equal deals.
+
+    Args:
+        runtime: Resettable seed-one game retaining compiled operations.
+    """
+    # Exchange only Donald's unseen card and an undrawn card, preserving copies.
+    reports = []
+    for identity in (7, 4):
+        runtime.reset(1)
+        _exchange_hidden_card(runtime, 3, 3, identity)
+        for action in (28, 4, 21):
+            runtime.advance(action)
+        reports.append(runtime.inspect())
+
+    # Physical truth changes, but neither Donald's inference nor his modeled
+    # Emily condition can use that hidden difference as evidence.
+    first, second = reports
+    assert first.snapshot["hands"][3]["cards"][3]["physical_identity"] == "Y3"
+    assert second.snapshot["hands"][3]["cards"][3]["physical_identity"] == "R5"
+    for report in reports:
+        emily = report.snapshot["hands"][4]["cards"][3]
+        assert emily["observed_finesse"] == ["W1"]
+        assert emily["meanings"]["finesse"] == []
+        assert emily["ready"]["finesse"] == []
+        assert report.snapshot["required_finesse_cards"] == []
+    assert first.snapshot["hands"][4] == second.snapshot["hands"][4]
+    assert first.snapshot["actions"] == second.snapshot["actions"]
 
 
 @pytest.mark.jax

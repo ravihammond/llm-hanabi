@@ -31,6 +31,8 @@ class GroupedSupport(NamedTuple):
         useful_masks: Additional useful-copy support on frame-card coordinates,
             or None when not requested. Union each complete choice's useful
             support separately; an identity useful in one choice remains useful.
+        observation_masks: Optional observer-established finesse masks [P, H]
+            for a scalar repair or [B, V, P, H] for the outer/self results.
     """
 
     grounding: copy_grounding.GroundedDomains
@@ -38,6 +40,7 @@ class GroupedSupport(NamedTuple):
     candidate_bits: jax.Array
     overflow: jax.Array
     useful_masks: jax.Array | None = None
+    observation_masks: jax.Array | None = None
 
 
 class GroupedQueryCache(NamedTuple):
@@ -60,6 +63,23 @@ _ROW_FIELDS = frozenset((
     "variant_outer", "variant_guard_masks",
     "route_variant_bits", "good_touch_variant_bits",
 ))
+
+
+def compatible_cache(cache, project_observer_finesses):
+    """Keep a cache only when its optional evidence matches the requested shape.
+
+    Args:
+        cache: Previous complete queries, or None before the first projection.
+        project_observer_finesses: Whether this projection retains observations.
+
+    Returns:
+        The unchanged cache, or None when the optional result shape differs.
+    """
+    # Normalize before constructing loops so every iteration has the same shape.
+    if cache is None:
+        return None
+    retained = cache.support.observation_masks is not None
+    return cache if retained == project_observer_finesses else None
 
 
 def empty_cache(state):
@@ -240,5 +260,8 @@ def owner_result(cache, game, variant, owner):
         cache.support.focus_masks[game, variant],
         cache.support.candidate_bits[game, variant],
         cache.support.overflow[coordinates],
+        observation_masks=None if cache.support.observation_masks is None else (
+            cache.support.observation_masks[game, variant]
+        ),
     )
     return support, cache.comparisons[coordinates]

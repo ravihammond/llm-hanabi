@@ -381,11 +381,10 @@ def _variant_belief_fields(
         literal_trash_masks=literal_trash,
         effective_route_indices=beliefs.effective_route_indices,
         gotten=jnp.where(active[..., None], gotten, False),
-        card_notes=_masked_card_notes(
-            beliefs.card_notes, active, literal_active
-        ),
+        card_notes=_masked_card_notes(beliefs.card_notes, active, literal_active),
         conditional_finesses=beliefs.conditional_finesses,
         grounding=beliefs.grounding,
+        observation_masks=beliefs.observation_masks,
     )
 
 
@@ -529,6 +528,7 @@ def project_prepared_actions_with_cache(
     variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
     prepared_promises: promise_preparation.PreparedPromises | None = None,
     query_cache=None,
+    project_observer_finesses: bool = False,
 ):
     """Project current convention interpretations at a prepared boundary.
 
@@ -541,6 +541,7 @@ def project_prepared_actions_with_cache(
         prepared_promises: Optional guard-only bank; memberships, cursors,
             contents, hand IDs, row mapping, and variant width must still match.
         query_cache: Complete previous owner queries at this unchanged boundary.
+        project_observer_finesses: Whether to retain observer certainty for reports.
 
     Returns:
         Updated owner-query cache and the existing (views, action facts) pair.
@@ -550,6 +551,7 @@ def project_prepared_actions_with_cache(
         state, prepared.literal, prepared.physical, prepared.subject,
         prepared.recipient, variant_limit,
         prepared_promises=prepared_promises, query_cache=query_cache,
+        project_observer_finesses=project_observer_finesses,
     )
     # Clue calculations use the same owner support as the projected meanings.
     gotten = route_state.effective_gotten(

@@ -20,6 +20,92 @@ from profiler_note_test_support import (
 pytestmark = pytest.mark.parametrize("unified", [False, True])
 
 
+def test_observed_finesse_clears_without_resolving_owner_condition(unified) -> None:
+    """Deliver observation, its removal, and later owner knowledge separately.
+
+    Args:
+        unified: Whether the game uses the unified live-session interface.
+    """
+    # The observer's attribution never replaces the owner's original condition.
+    conditional = {**card(4, 3), "card_id": 19}
+    conditional["conditions"] = [{
+        "meaning": "finesse", "identities": ["W1"],
+        "condition": {
+            "kind": "non_response", "card_id": 18, "seat": 3, "hand_slot": 3,
+        },
+    }]
+    observed = {**conditional, "observed_finesse": ["W1"]}
+    established = {**card(4, 3, "finesse", ["W1"]), "card_id": 19}
+    stages = [
+        (observed, "[f][p1]"),
+        (conditional, ""),
+        (established, "[f][p1]"),
+    ]
+
+    # Reports target each acting observer's notebook through the existing bridge.
+    with profiler_socket() as worker, note_authority() as authority:
+        with ProfilerReportBridge() as bridge:
+            client = profiler_control_client_factory(
+                ResearchControlClient, ProfilerTerminal(worker.address),
+                report_bridge=bridge,
+            )(base_url=authority.url, admin_token="test-token")
+            create_game(client, unified)
+            for turn, (reported_card, expected) in enumerate(stages):
+                assert worker.requests.get(timeout=2)["turn"] == turn
+                response = report(turn, [reported_card])
+                worker.responses.put(response)
+                payload = authority.updates.get(timeout=2)[2]
+                assert payload["observer_seat"] == turn
+                assert payload["notes"] == [{"order": 19, "note": expected}]
+                if turn < 2:
+                    authority.actions.append({
+                        "turn_index": turn, "type": 3, "target": turn + 1, "value": 1,
+                    })
+                    client.get_session_status("notes")
+
+    assert conditional["meanings"]["finesse"] == []
+    assert conditional["conditions"][0]["condition"]["card_id"] == 18
+
+
+def test_observed_finesse_follows_original_card_after_an_older_play(unified) -> None:
+    """Move the original marker without transferring it to the replacement draw.
+
+    Args:
+        unified: Whether the game uses the unified live-session interface.
+    """
+    # Bob's original card moves left when he plays his oldest card, native order 4.
+    original = {**card(1, 3), "card_id": 7, "observed_finesse": ["W1"]}
+    moved = {**original, "hand_slot": 2}
+    replacement = {**card(1, 3), "card_id": 20, "physical_identity": "W1"}
+    stages = [([original], [7]), ([original], [7]), ([moved, replacement], [7, 20])]
+    actions = [
+        {"turn_index": 0, "type": 3, "target": 1, "value": 1},
+        {"turn_index": 1, "type": 0, "target": 4, "value": 0},
+    ]
+
+    # The report keeps its stable ID while the bridge resolves current live orders.
+    with profiler_socket() as worker, note_authority() as authority:
+        with ProfilerReportBridge() as bridge:
+            client = profiler_control_client_factory(
+                ResearchControlClient, ProfilerTerminal(worker.address),
+                report_bridge=bridge,
+            )(base_url=authority.url, admin_token="test-token")
+            create_game(client, unified)
+            for turn, (cards, orders) in enumerate(stages):
+                assert worker.requests.get(timeout=2)["turn"] == turn
+                response = report(turn, cards)
+                worker.responses.put(response)
+                payload = authority.updates.get(timeout=2)[2]
+                assert payload["observer_seat"] == turn
+                assert payload["notes"] == [
+                    {"order": order, "note": "[f][p1]" if order == 7 else ""}
+                    for order in orders
+                ]
+                if turn < len(actions):
+                    authority.actions.append(actions[turn])
+                    client.get_session_status("notes")
+
+
 def create_game(client, unified, num_players=5) -> None:
     """Create the same seeded live game for each delivery scenario.
 
@@ -38,18 +124,27 @@ def create_game(client, unified, num_players=5) -> None:
     )
 
 
-def test_conditional_finesse_reaches_live_notes_without_condition_text(unified) -> None:
-    """Deliver only the finesse marker and candidates through the ordinary API.
+@pytest.mark.parametrize(
+    ("identity", "established_note"), [("G2", "[f][g2]"), ("W1", "[f][p1]")]
+)
+def test_conditional_finesse_suppression_promotion_and_clearing(
+    unified,
+    identity,
+    established_note,
+) -> None:
+    """Deliver each semantic stage to the same stable card's ordinary live note.
 
     Args:
         unified: Whether the live game uses the unified session interface.
+        identity: Identity whose conditional and established reports are delivered.
+        established_note: Expected live marker, including white-to-purple notation.
     """
-    # The report retains conditional evidence without an unconditional meaning.
-    emily_card = card(4, 3)
-    emily_card["conditions"] = [
+    # Each snapshot names the same stable card while only its evidence changes.
+    conditional = {**card(4, 3), "card_id": 19}
+    conditional["conditions"] = [
         {
             "meaning": "finesse",
-            "identities": ["W1"],
+            "identities": [identity],
             "condition": {
                 "kind": "non_response",
                 "card_id": 18,
@@ -58,12 +153,11 @@ def test_conditional_finesse_reaches_live_notes_without_condition_text(unified) 
             },
         },
     ]
-    response = report(0, [emily_card])
-    response["document"]["result"]["player_names_by_seat"] = [
-        "Alice", "Bob", "Cathy", "Donald", "Emily"
-    ]
+    established = {**card(4, 3, "finesse", [identity]), "card_id": 19}
+    cleared = {**card(4, 3), "card_id": 19}
+    stages = [(conditional, ""), (established, established_note), (cleared, "")]
 
-    # Complete the queued report and observe the real outgoing note batch.
+    # Complete successive reports through the existing live session and note API.
     with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
             client = profiler_control_client_factory(
@@ -72,17 +166,25 @@ def test_conditional_finesse_reaches_live_notes_without_condition_text(unified) 
                 report_bridge=bridge,
             )(base_url=authority.url, admin_token="test-token")
             create_game(client, unified)
-            worker.requests.get(timeout=2)
-            worker.responses.put(response)
-            notes = authority.updates.get(timeout=2)[2]["notes"]
+            for turn, (reported_card, expected) in enumerate(stages):
+                assert worker.requests.get(timeout=2)["turn"] == turn
+                worker.responses.put(report(turn, [reported_card]))
+                payload = authority.updates.get(timeout=2)[2]
+                assert payload["observer_seat"] == turn
+                assert payload["notes"] == [{"order": 19, "note": expected}]
+                if turn < 2:
+                    authority.actions.append(
+                        {
+                            "turn_index": turn,
+                            "type": 3,
+                            "target": turn + 1,
+                            "value": 1,
+                        }
+                    )
+                    client.get_session_status("notes")
 
-    assert notes == [
-        {
-            "order": 19,
-            "note": "[f][p1]",
-        },
-    ]
-    assert emily_card["meanings"]["finesse"] == []
+    # Sending the suppressed note cannot promote the report's conditional record.
+    assert conditional["meanings"]["finesse"] == []
 
 
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
@@ -181,11 +283,11 @@ def test_late_reports_keep_turn_order_and_boundary_card_orders(unified) -> None:
 
     assert bob["observer_seat"] == 1
     assert bob["notes"] == [
-        {"order": 6, "note": "rygpb1"},
-        {"order": 7, "note": "rygpb1"},
+        {"order": 6, "note": "r1,y1,g1,p1,b1"},
+        {"order": 7, "note": "r1,y1,g1,p1,b1"},
     ]
     assert cathy["observer_seat"] == 2
-    assert cathy["notes"] == [{"order": 6, "note": "rypb1"}, {"order": 20, "note": ""}]
+    assert cathy["notes"] == [{"order": 6, "note": "r1,y1,p1,b1"}, {"order": 20, "note": ""}]
 
 
 @pytest.mark.parametrize("failure", ["calculation", "delivery"])
@@ -324,7 +426,7 @@ def expected_initial_report(num_players):
         "observer_seat": 0,
         "notes": [
             {"order": 0, "note": ""},
-            {"order": 7 if num_players <= 3 else 6, "note": "[f][ry1]"},
+            {"order": 7 if num_players <= 3 else 6, "note": "[f][r1,y1]"},
         ],
         "action_snapshot": {
             "boundary": 0,

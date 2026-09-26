@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const conditionalFinesse = "[f][p1]";
+const establishedFinesse = "[f][p1]";
 
 /** Return a required setting without exposing its value in diagnostics. */
 function requiredEnvironment(name) {
@@ -149,16 +149,16 @@ async function validateFixture(page) {
   return fixture;
 }
 
-/** Verify exact candidates, purple mapping, finesse, and the trash icon. */
+/** Verify candidates, purple mapping, established finesse, and the trash icon. */
 async function verifyInitialMarkings(page, orders) {
   const candidates = await cardMarkings(page, orders.candidates);
   assert.deepEqual(candidates.possibilities, [[0, 1], [1, 2]]);
   assert.deepEqual(candidates.suitPipsVisible, ["Red", "Yellow"]);
   assert.deepEqual(candidates.rankPipsVisible, [1, 2]);
   assert(candidates.noteIndicatorVisible, "Candidate note indicator is hidden.");
-  // The compact note supplies the ordinary purple-one candidate and border.
+  // The established finesse supplies the purple-one candidate and border.
   const finesse = await cardMarkings(page, orders.finesse);
-  assert.equal(finesse.text, conditionalFinesse);
+  assert.equal(finesse.text, establishedFinesse);
   assert.deepEqual(finesse.possibilities, [[3, 1]]);
   assert.deepEqual(finesse.candidateSuits, ["Purple"]);
   assert.deepEqual(finesse.rankPipsVisible, [1]);
@@ -179,7 +179,7 @@ async function verifyPerspectives(page, fixture, observer, nextSeat, orders) {
   assert.equal(hidden.text, "");
   assert.equal(hidden.finesseVisible, false);
   assert.equal(hidden.noteIndicatorVisible, false);
-  const entries = [{ order: orders.otherHand, note: "[f] [rygpb1]" }];
+  const entries = [{ order: orders.otherHand, note: "[f] [r1,y1,g1,p1,b1]" }];
   await updateNotes(page, fixture, nextSeat, entries);
   assert((await cardMarkings(page, orders.otherHand)).finesseVisible);
   await selectPerspective(page, observer);
@@ -245,7 +245,7 @@ async function verifyRotation(page, fixture, observer, nextSeat, orders) {
     globalThis.state.unifiedController.viewedSeat === seat
     && globalThis.state.unifiedController.currentTurnSeat === seat
   ), nextSeat, { timeout: 10_000 });
-  await waitForNotes(page, [{ order: orders.otherHand, note: "[f] [rygpb1]" }]);
+  await waitForNotes(page, [{ order: orders.otherHand, note: "[f] [r1,y1,g1,p1,b1]" }]);
   assert.equal((await cardMarkings(page, orders.candidates)).text, "");
   await selectPerspective(page, observer);
   await waitForNotes(page, entries);
@@ -292,7 +292,7 @@ try {
   };
   const entries = [
     { order: orders.candidates, note: "r1,y2" },
-    { order: orders.finesse, note: conditionalFinesse },
+    { order: orders.finesse, note: establishedFinesse },
     { order: orders.trash, note: "trash" },
     { order: orders.otherHand, note: "p1" },
   ];

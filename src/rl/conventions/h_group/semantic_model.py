@@ -689,6 +689,7 @@ def _classify_action_matrix(
     report_actions_available: bool = False,
     complete_catalogue: bool = False,
     prepared_boundary: object | None = None,
+    project_observer_finesses: bool = False,
 ) -> ClassificationWork:
     """Read safe player views and classify the requested actions.
 
@@ -714,6 +715,7 @@ def _classify_action_matrix(
             every canonical ID and receives full authority legality.
         prepared_boundary: Optional opaque preparation for these same hands,
             engine boundary, and action IDs, shared with selected refinement.
+        project_observer_finesses: Whether to derive separate observer observations.
 
     Returns:
         ClassificationWork containing final [B, A] masks, shared boundary views,
@@ -729,6 +731,7 @@ def _classify_action_matrix(
     _, (views, clue_views, actions) = action_projection.project_response_boundary(
         state, prepared_boundary, all_outer=all_outer,
         variant_limit=variant_limit,
+        project_observer_finesses=project_observer_finesses,
     )
     context = _boundary_facts(views, action_projection.boundary_context(
         views, clue_views=clue_views,
@@ -749,14 +752,8 @@ def _classify_action_matrix(
         actor_only=not all_outer,
     )
     actions_available = _actions_available(
-        state,
-        authority_state,
-        action_ids,
-        work,
-        topology,
-        context,
-        report_actions_available,
-        complete_catalogue,
+        state, authority_state, action_ids, work, topology, context,
+        report_actions_available, complete_catalogue,
     )
     return _apply_early_game_check(work, actions_available)
 
@@ -841,6 +838,7 @@ def evaluate_actions_profiled(
         legal_mask,
         topology,
         report_actions_available=True,
+        project_observer_finesses=True,
     )
     return profiler_evidence.ProfiledClassification(
         work.result, profiler_evidence.profile_evidence(work)

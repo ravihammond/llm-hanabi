@@ -27,6 +27,7 @@ from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hand_geometry
+from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import play_semantics
@@ -180,9 +181,12 @@ def without_report_details(views: hsm_types.SafeProjection) -> hsm_types.SafePro
         Views retaining derived Trash notes and all action interpretation facts.
     """
     # Reports read the original boundary; action queries need only its conclusions.
-    return views.replace(card_notes=views.card_notes.replace(
-        redundancy_possible_masks=None, redundancy_useful_masks=None
-    ))
+    return views.replace(
+        card_notes=views.card_notes.replace(
+            redundancy_possible_masks=None, redundancy_useful_masks=None
+        ),
+        observation_masks=None,
+    )
 
 
 def _without_matching_buffers(
@@ -651,6 +655,7 @@ def action_grounding(
 def project_response_boundary(
     state, prepared, *, all_outer=True,
     variant_limit=hsm_types.MAX_OBSERVER_VARIANTS, query_cache=None,
+    project_observer_finesses=False,
 ):
     """Project original and prospective clue facts through one shared workspace.
 
@@ -660,14 +665,19 @@ def project_response_boundary(
         all_outer: Whether every observer is enabled for this caller.
         variant_limit: Number of stored observer rows to project.
         query_cache: Reusable complete owner queries at this literal boundary.
+        project_observer_finesses: Whether the original report needs observations.
 
     Returns:
         Latest exact cache and (original views, prospective views, action facts).
     """
     # Shape-only preparation lets both projections use the same compiled body.
+    query_cache = grouped_query_cache.compatible_cache(
+        query_cache, project_observer_finesses
+    )
     project = functools.partial(
         authority.project_prepared_actions_with_cache, prepared=prepared,
         all_outer=all_outer, variant_limit=variant_limit,
+        project_observer_finesses=project_observer_finesses,
     )
     shapes = jax.eval_shape(project, state, query_cache=query_cache)
     empty_cache, (empty_views, _) = jax.tree.map(

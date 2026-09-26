@@ -174,6 +174,7 @@ def _profile_catalogue(
     work = semantic_model._classify_action_matrix(
         state, authority, action_ids, legal_mask, topology,
         report_actions_available=True, complete_catalogue=True,
+        project_observer_finesses=True,
     )
     return profiler_evidence.ProfiledClassification(
         work.result, profiler_evidence.profile_evidence(work)

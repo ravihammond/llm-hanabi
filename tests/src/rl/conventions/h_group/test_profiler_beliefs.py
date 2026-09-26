@@ -351,7 +351,7 @@ def test_late_prefix_retains_partial_trash_without_marking_cards() -> None:
     ] == [
         "",
         "",
-        "rypb1",
+        "r1,y1,p1,b1",
         "",
     ]
     assert not any(row["known_trash"] for row in report.beliefs)

@@ -9,7 +9,7 @@ def _note(label: str, identities: list[str], **extra) -> dict:
     Args:
         label: Human meaning name.
         identities: Complete canonical identity codes.
-        **extra: An optional paired response condition.
+        **extra: Optional response condition or observer-evidence metadata.
 
     Returns:
         A transient presentation note, never an approved expectation.
@@ -73,10 +73,17 @@ def card_notes(card: dict) -> tuple[dict, ...]:
             label = labels.get(name, name.replace("_", " ").title())
             notes.append(_note(label, identities))
 
-        # A visible finesse keeps its condition, never unconditional knowledge.
+        # Keep unresolved alternatives distinct from established card meanings.
         if name == "finesse":
+            # The observer's attribution does not replace the owner's knowledge.
+            observed = card.get("observed_finesse", [])
+            if observed:
+                notes.append(_note("Finesse", observed, observation=True))
             notes.extend(
-                _note("Finesse", entry["identities"], condition=entry["condition"])
+                _note(
+                    "Conditional Finesse", entry["identities"],
+                    condition=entry["condition"],
+                )
                 for entry in card.get("conditions", [])
             )
     return tuple(notes)
@@ -90,12 +97,12 @@ def finesse_condition_text(condition: dict, names_by_seat: tuple[str, ...]) -> s
         names_by_seat: Physical-seat display names, or empty when unavailable.
 
     Returns:
-        A separate explanation of the response needed to establish the finesse.
+        The response clause needed to establish the modeled owner's finesse.
     """
     # Coordinates were resolved from the original card before presentation.
     seat = condition["seat"]
     name = names_by_seat[seat] if names_by_seat else f"Player {seat}"
-    return f"Finesse condition: {name} does not play card {condition['hand_slot']}"
+    return f"{name} does not play card {condition['hand_slot']}"
 
 
 def card_reference(card: dict) -> str:

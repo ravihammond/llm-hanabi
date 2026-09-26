@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import card_notes
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import finesse_observations
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group.grouped_query_cache import GroupedSupport
@@ -111,6 +112,7 @@ def repair_query_frame(
     bank, frame, literal, physical, unreachable, owner, *,
     omitted_card_id=None, forced_routes=None, project_duplicate_trash=False,
     feasibility_only=False, supporting_routes=None, stop_after_first=False,
+    project_observer_finesses=False,
 ):
     """Repair one canonical scalar query through the shared matching boundary.
 
@@ -130,6 +132,8 @@ def repair_query_frame(
             complete choice must contain at least one of these prescriptions.
         stop_after_first: Dynamic existence-only request using the ordinary result
             shape. True returns the first witness, not exhaustive support masks.
+        project_observer_finesses: Whether exhaustive ordinary queries retain
+            observer certainty. Response and existence queries cannot certify it.
 
     Returns:
         GroupedSupport by default, or (feasible, overflow) Boolean scalars when
@@ -156,7 +160,18 @@ def repair_query_frame(
         feasibility_only=feasibility_only,
         supporting_routes=supporting_routes,
         stop_after_first=stop_after_first,
+        project_observer_finesses=(
+            project_observer_finesses and supporting_routes is None
+        ),
     )
+    # A first witness establishes existence, never agreement across explanations.
+    if (
+        project_observer_finesses and not feasibility_only
+        and supporting_routes is None
+    ):
+        result = result._replace(observation_masks=jnp.where(
+            stop_after_first, jnp.uint32(0), result.observation_masks
+        ))
     # Support callers retain every published witness; existence needs no union.
     return result if feasibility_only else jax.lax.optimization_barrier(result)
 
@@ -221,7 +236,7 @@ def _repair_choice(
         project_duplicate_trash: Whether to calculate additional useful support.
 
     Returns:
-        Exact GroundedDomains and optional additional useful target support.
+        Exact grounding, optional useful support, and independent finesse meanings.
     """
     # Reuse the production compiler for useful copies and response obligations.
     chosen = state.replace(
@@ -250,7 +265,7 @@ def _repair_choice(
     useful = None if not project_duplicate_trash else _useful_card_support(
         chosen, grid, raw, repaired, unreachable
     )
-    return repaired, useful
+    return repaired, useful, raw.reason_masks[..., int(hsm_types.CardNoteKind.FINESSE)]
 
 
 def _repair_choice_support(
@@ -328,13 +343,14 @@ def _useful_card_support(state, grid, raw, repaired, unreachable):
     return jnp.where(grid.valid, useful, 0)[0, 0, 0] & eligible
 
 
-def _empty_support(literal, state, project_duplicate_trash):
+def _empty_support(literal, state, project_duplicate_trash, project_observer_finesses):
     """Allocate empty accumulators for one complete frame traversal.
 
     Args:
         literal: One-frame matching witness with leading [1, 1, 1] axes.
         state: One-game Route bank supplying fixed record dimensions.
         project_duplicate_trash: Whether to retain additional useful support.
+        project_observer_finesses: Whether to retain compact observer certainty.
 
     Returns:
         A scalar-frame GroupedSupport with no claimed identities or meanings.
@@ -351,10 +367,12 @@ def _empty_support(literal, state, project_duplicate_trash):
         jnp.zeros(state.route_candidate_counts.shape[1:], dtype=jnp.uint8),
         jnp.asarray(False),
         jnp.zeros((cards,), jnp.uint32) if project_duplicate_trash else None,
+        jnp.zeros(state.hand_card_ids.shape[1:], jnp.uint32)
+        if project_observer_finesses else None,
     )
 
 
-def _union_choice(accumulated, repaired, focus, candidates, useful):
+def _union_choice(accumulated, repaired, focus, candidates, useful, observations=None):
     """Accumulate only a complete feasible combination's support.
 
     Args:
@@ -363,6 +381,7 @@ def _union_choice(accumulated, repaired, focus, candidates, useful):
         focus: This choice's Route focus identities [R].
         candidates: This choice's original candidate bitsets [R, K].
         useful: Optional useful support on this choice's frame-card coordinates.
+        observations: Optional certified observations from this complete choice.
 
     Returns:
         Unioned GroupedSupport retaining one actual matching as a repair seed.
@@ -383,6 +402,9 @@ def _union_choice(accumulated, repaired, focus, candidates, useful):
         accumulated.overflow,
         None if useful is None else (
             accumulated.useful_masks | jnp.where(feasible, useful, 0)
+        ),
+        None if observations is None else finesse_observations.intersect_choice(
+            accumulated.observation_masks, observations, grounding.feasible, feasible
         ),
     )
 
@@ -437,7 +459,7 @@ def _repair_combination(
     """
     # All groups share one matching, including every remaining supplier.
     selected, local = group_choices.decode_choice(state, plan, index)
-    repaired, useful = _repair_choice(
+    repaired, useful, established = _repair_choice(
         state, grid, literal, physical, unreachable, owner, selected, local,
         omitted_card_id, project_duplicate_trash and not feasibility_only,
     )
@@ -459,16 +481,24 @@ def _repair_combination(
             accumulated, repaired, focus, candidates, selected,
             supporting_routes, plan.keys,
         )
-    return _union_choice(accumulated, repaired, focus, candidates, useful)
+    observations = None
+    if accumulated.observation_masks is not None:
+        observations = finesse_observations.choice_masks(
+            state, grid, repaired, physical, selected, established, owner
+        )
+    return _union_choice(accumulated, repaired, focus, candidates, useful, observations)
 
 
 @functools.partial(
-    jax.jit, static_argnames=("project_duplicate_trash", "feasibility_only")
+    jax.jit, static_argnames=(
+        "project_duplicate_trash", "feasibility_only", "project_observer_finesses",
+    )
 )
 def _repair_frame(
     state, grid, literal, physical, unreachable, owner, omitted_card_id,
     forced_choices, *, project_duplicate_trash, feasibility_only=False,
     supporting_routes=None, stop_after_first=False,
+    project_observer_finesses=False,
 ):
     """Stream complete conditional combinations through the existing matcher.
 
@@ -488,6 +518,7 @@ def _repair_frame(
             in each retained complete explanation.
         stop_after_first: Dynamic request for a first witness in the ordinary
             support shape; only feasibility and overflow are complete in this mode.
+        project_observer_finesses: Whether to derive complete observer observations.
 
     Returns:
         GroupedSupport, Boolean (feasible, overflow) for existence queries, or
@@ -524,7 +555,9 @@ def _repair_frame(
             (jnp.int32(0), jnp.asarray(False)),
         )
         return feasible, overflow
-    empty = _empty_support(literal, state, project_duplicate_trash)._replace(
+    empty = _empty_support(
+        literal, state, project_duplicate_trash, project_observer_finesses
+    )._replace(
         overflow=overflow
     )
     if supporting_routes is not None:
@@ -578,7 +611,7 @@ def _collect_support(repair, empty, count, stop_after_first, response_query):
     return jax.lax.while_loop(pending, advance, (jnp.int32(0), empty))[1]
 
 
-def _ordinary_owner_support(bank, geometry, original, physical):
+def _ordinary_owner_support(bank, geometry, original, physical, project_observer_finesses):
     """Project one inexpensive owner result before complete-group repair.
 
     Args:
@@ -586,6 +619,7 @@ def _ordinary_owner_support(bank, geometry, original, physical):
         geometry: Original outer-first owner frame.
         original: Ordinary semantic support for this frame.
         physical: Exact hand identities for the selected game.
+        project_observer_finesses: Whether to allocate separate observer evidence.
 
     Returns:
         Scalar support with full scratch Route dimensions and no overflow.
@@ -600,6 +634,8 @@ def _ordinary_owner_support(bank, geometry, original, physical):
     return GroupedSupport(
         original, focus, candidates, jnp.asarray(False),
         jnp.zeros_like(original.identity_masks),
+        jnp.zeros(bank.hand_card_ids.shape[1:], jnp.uint32)
+        if project_observer_finesses else None,
     )
 
 
@@ -680,6 +716,7 @@ def _repair_owner_query_mode(
         lambda: repair_query_frame(
             bank, frame, literal, physical, unreachable, owner,
             omitted_card_id=target, project_duplicate_trash=True,
+            project_observer_finesses=normal.observation_masks is not None,
         ),
         lambda: normal,
     )
@@ -703,7 +740,8 @@ def _repair_owner_query_mode(
 
 
 def _repair_owner_queries(
-    state, grid, literal, physical, unreachable, baseline, comparisons, index
+    state, grid, literal, physical, unreachable, baseline, comparisons, index,
+    project_observer_finesses=False,
 ):
     """Repair one owner and its target comparisons without expanding the bank.
 
@@ -716,6 +754,7 @@ def _repair_owner_queries(
         baseline: Existing inexpensive repair for unconditional frames.
         comparisons: Ordinary and useful target baselines [B, V, P, H, 2].
         index: Flattened game/variant/owner coordinate.
+        project_observer_finesses: Whether to retain observer certainty for reports.
 
     Returns:
         Original coordinates, scalar normal support, and target comparisons.
@@ -735,7 +774,9 @@ def _repair_owner_queries(
     original = jax.tree.map(
         lambda value: value[game, variant, owner], baseline
     )
-    ordinary = _ordinary_owner_support(bank, geometry, original, physical[game])
+    ordinary = _ordinary_owner_support(
+        bank, geometry, original, physical[game], project_observer_finesses
+    )
     membership = bank.route_variant_bits[0] != 0
     conditional = jnp.any(
         group_choices.conditional_membership(bank, membership[None])
@@ -825,12 +866,18 @@ def _retain_owner_support(accumulated, repaired, coordinates, route_owners):
             accumulated.candidate_bits[game, variant] | candidates
         ),
         accumulated.overflow.at[game, variant, owner].set(repaired.overflow),
+        observation_masks=None if accumulated.observation_masks is None else (
+            accumulated.observation_masks.at[game, variant].set(
+                accumulated.observation_masks[game, variant] | repaired.observation_masks
+            )
+        ),
     )
 
 
 def _owner_query_result(
     state, grid, literal, physical, unreachable, baseline, comparisons, index,
     reused_rows, cache,
+    project_observer_finesses=False,
 ):
     """Reuse an exactly equal previous owner query or complete its usual repair.
 
@@ -845,6 +892,7 @@ def _owner_query_result(
         index: Flattened current game, observer and owner coordinate.
         reused_rows: Proven previous observer indices, or None without caching.
         cache: Optional complete results from this same prepared boundary.
+        project_observer_finesses: Whether this projection needs observer certainty.
 
     Returns:
         Current coordinates, exact owner support and omitted-target comparisons.
@@ -853,6 +901,7 @@ def _owner_query_result(
     repair = functools.partial(
         _repair_owner_queries, state, grid, literal, physical, unreachable,
         baseline, comparisons, index,
+        project_observer_finesses,
     )
     if cache is None:
         return repair()
@@ -876,7 +925,8 @@ def _owner_query_result(
 
 
 def repair_owner_queries(
-    state, grid, literal, physical, unreachable, baseline, comparisons, *, cache=None
+    state, grid, literal, physical, unreachable, baseline, comparisons, *, cache=None,
+    project_observer_finesses=False,
 ):
     """Repair owner meanings and omitted targets through one scalar traversal.
 
@@ -889,6 +939,7 @@ def repair_owner_queries(
         baseline: Existing inexpensive repair for unconditional frames.
         comparisons: Ordinary and useful target baselines [B, V, P, H, 2].
         cache: Previous complete owner results at this same physical boundary.
+        project_observer_finesses: Whether to retain observer certainty for reports.
 
     Returns:
         GroupedSupport and target comparisons. Notes come only from normal
@@ -896,6 +947,7 @@ def repair_owner_queries(
     """
     # Stream native frames while keeping one compact Route-support bank.
     shape = literal.feasible.shape
+    cache = grouped_query_cache.compatible_cache(cache, project_observer_finesses)
     reused_rows = None if cache is None else grouped_query_cache.matching_rows(
         state, cache, shape[1]
     )
@@ -909,6 +961,8 @@ def repair_owner_queries(
             shape[:2] + state.route_candidate_counts.shape[1:], dtype=jnp.uint8
         ),
         jnp.zeros(shape, dtype=jnp.bool_),
+        observation_masks=jnp.zeros(shape[:2] + state.hand_card_ids.shape[1:], jnp.uint32)
+        if project_observer_finesses else None,
     )
 
     def repair(index, carry):
@@ -926,6 +980,7 @@ def repair_owner_queries(
         coordinates, repaired, owner_comparisons = _owner_query_result(
             state, grid, literal, physical, unreachable, baseline, compared, index,
             reused_rows, cache,
+            project_observer_finesses,
         )
         accumulated = _retain_owner_support(
             accumulated, repaired, coordinates, route_owners

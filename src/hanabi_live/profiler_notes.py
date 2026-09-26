@@ -12,17 +12,18 @@ def format_card_note(card: dict[str, Any]) -> str:
         card: One card from the canonical semantic snapshot.
 
     Returns:
-        Compact displayed candidates with the existing finesse marker.
+        Explicit displayed candidates with the existing finesse marker.
     """
     # A definite trash verdict already supplies the complete ordinary note.
     if card["known_trash"]:
         return "trash"
 
-    # Both viewers use the same paired presentation evidence from the report.
+    # Ordinary live notes can express established identities, not dependencies.
     notes = [
         note
         for note in snapshot_display.card_notes(card)
         if note["label"] not in {"Grounded", "Trash"}
+        and "condition" not in note
     ]
     identities = {
         identity
@@ -45,16 +46,11 @@ def format_identities(identities: set[str]) -> str:
         identities: Explicit color-and-rank codes from established meanings.
 
     Returns:
-        Comma-separated rank groups, with HSM white displayed as purple.
+        Comma-separated color-and-rank pairs, with HSM white displayed as purple.
     """
-    # Read one rank at a time so matching colors stay together in the note.
-    groups = []
-    for rank in range(1, 6):
-        colors = "".join(
-            display
-            for color, display in zip("RYGWB", "rygpb")
-            if f"{color}{rank}" in identities
-        )
-        if colors:
-            groups.append(f"{colors}{rank}")
-    return ",".join(groups)
+    return ",".join(
+        f"{display}{rank}"
+        for rank in range(1, 6)
+        for color, display in zip("RYGWB", "rygpb")
+        if f"{color}{rank}" in identities
+    )

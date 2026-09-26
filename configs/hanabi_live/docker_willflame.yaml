@@ -1,14 +1,17 @@
 mode: single_game
 players:
-      - human:
-              name: Ravi
-              location: local
-      - willflame:
-              name: Willflame 1
-              level: 1
-      - willflame:
-              name: Willflame 2
-              level: 1
-      - willflame:
-              name: Willflame 3
-              level: 1
+        - human:
+                  name: Ravi
+                  location: local
+        - willflame:
+                  name: Willflame 1
+                  level: 1
+        - willflame:
+                  name: Willflame 2
+                  level: 1
+        - willflame:
+                  name: Willflame 3
+                  level: 1
+        - willflame:
+                  name: Willflame 4
+                  level: 1

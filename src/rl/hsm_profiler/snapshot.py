@@ -164,6 +164,29 @@ def _card(
     }
 
 
+def _observed_finesse_fields(
+    masks: Any, seat: int, slot: int
+) -> dict[str, list[str]]:
+    """Project certified observer evidence for one occupied card.
+
+    Args:
+        masks: Host observation masks, or None when unavailable.
+        seat: Physical seat containing the card.
+        slot: Current hand position of the card.
+
+    Returns:
+        The observation field when certified identities exist.
+    """
+    # Read the completed evidence without adding another interpretation.
+    if masks is None:
+        return {}
+
+    identities = identity_codes(masks[0, seat, slot])
+
+    # Missing fields consistently represent an empty observation set.
+    return {"observed_finesse": identities} if identities else {}
+
+
 def _hands(
     authority: Any,
     hand_ids: Any,
@@ -200,6 +223,9 @@ def _hands(
                 conditions.get(int(card_id), []),
             )
             | _literal_knowledge(authority, seat, slot)
+            | _observed_finesse_fields(
+                evidence.observed_finesse_masks, seat, slot
+            )
             | {
                 "literal_clued": bool(literal_clued[seat, slot]),
             }

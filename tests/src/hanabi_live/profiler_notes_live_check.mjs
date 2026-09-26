@@ -59,23 +59,23 @@ try {
   assert.match(new URL(page.url()).pathname, /^\/unified-game\/\d+$/);
   await act(page, { type: 3, target: 1, value: 1 });
   console.log("Waiting for Bob's automatic turn-1 report.");
-  await waitForBelief(page, 1, 7, "rygpb1");
+  await waitForBelief(page, 1, 7, "r1,y1,g1,p1,b1");
   const turnOne = await bobCards(page);
-  assert.deepEqual(turnOne.map((card) => card.note), ["", "", "rygpb1", "rygpb1"]);
+  assert.deepEqual(turnOne.map((card) => card.note), ["", "", "r1,y1,g1,p1,b1", "r1,y1,g1,p1,b1"]);
   assert.deepEqual(turnOne.slice(2).map((card) => card.ranks), [[1], [1]]);
   await page.screenshot({ path: `${evidence}/bob-turn-1.png` });
   await act(page, { type: 0, target: 7 });
   console.log("Waiting for Cathy's automatic turn-2 report.");
-  await waitForBelief(page, 2, 6, "rypb1");
+  await waitForBelief(page, 2, 6, "r1,y1,p1,b1");
   const turnTwo = await bobCards(page);
   assert.deepEqual(turnTwo.map((card) => card.order), [4, 5, 6, 20]);
-  assert.deepEqual(turnTwo.map((card) => card.note), ["", "", "rypb1", ""]);
+  assert.deepEqual(turnTwo.map((card) => card.note), ["", "", "r1,y1,p1,b1", ""]);
   assert(turnTwo.every((card) => !card.trashVisible));
   await page.screenshot({ path: `${evidence}/cathy-turn-2.png` });
   await page.evaluate(() => globalThis.globals.elements.nameFrames[1].playerName.fire(
     "click", { evt: { button: 0 } },
   ));
-  await waitForBelief(page, 1, 6, "rygpb1");
+  await waitForBelief(page, 1, 6, "r1,y1,g1,p1,b1");
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ turnOne, turnTwo, savedBobPerspective: true, errors }));
 } finally {

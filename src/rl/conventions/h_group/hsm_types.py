@@ -505,6 +505,7 @@ class BeliefProjection:
             complete card assignment.
         grounding: Temporary assignments reused when checking actions.
         capacity_overflow: Conditional repair exhaustion per observer variant.
+        observation_masks: Optional observer-established finesse masks [B,V,P,H].
     """
 
     observer_identity_masks: jax.Array
@@ -519,6 +520,8 @@ class BeliefProjection:
     variant_feasible: jax.Array
     grounding: GroundingContext
     capacity_overflow: jax.Array
+
+    observation_masks: jax.Array | None = None
 
 
 @struct.dataclass
@@ -574,6 +577,7 @@ class SafeProjection:
         public_discards: Discarded-copy counts for each identity.
         public_tokens: Available clue tokens.
         grounding: Temporary card assignments reused by action checks.
+        observation_masks: Optional observer certainty, separate from owner notes.
     """
 
     outer_observer: jax.Array
@@ -601,6 +605,7 @@ class SafeProjection:
     public_discards: jax.Array
     public_tokens: jax.Array
     grounding: GroundingContext
+    observation_masks: jax.Array | None = None
 
 
 @struct.dataclass

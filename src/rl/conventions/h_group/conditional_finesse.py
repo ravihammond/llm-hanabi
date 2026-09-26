@@ -399,7 +399,7 @@ def _project_active_responses(state, grid, domains, physical_domains, omitted_ca
     ) & (cards[:, None, None] >= 0)
     positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
     own_index = jnp.max(jnp.where(own, positions, jnp.int8(-1)), axis=-1)
-    later = jnp.any(possible & (positions > own_index[..., None]), axis=-1)
+    later = has_later_supplier(possible, own_index)
     responds = jnp.any(own & possible, axis=-1) & ~later
     previous = possible & (positions < own_index[..., None])
     blocker_index = jnp.max(
@@ -421,6 +421,21 @@ def _project_active_responses(state, grid, domains, physical_domains, omitted_ca
     return PendingResponses(
         conditional, *_frame_required_card(possible, expanded_cards, required)
     )
+
+
+def has_later_supplier(possible, position):
+    """Check whether an original later supplier still explains this response.
+
+    Args:
+        possible: Supported candidates with the original window axis last.
+        position: Candidate position on the matching leading coordinates.
+
+    Returns:
+        Flags indicating that the candidate must still consider a later supplier.
+    """
+    # Owner inference and observer evidence must use the same original order.
+    positions = jnp.arange(possible.shape[-1], dtype=jnp.int8)
+    return jnp.any(possible & (positions > position[..., None]), axis=-1)
 
 
 def _window_card(cards, index):
