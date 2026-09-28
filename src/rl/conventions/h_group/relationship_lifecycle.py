@@ -616,6 +616,7 @@ def retract_impossible_routes(
         identities retain only their literal possibilities.
     """
     # Retire relationships whose focus or required original cards are gone.
+    original = state
     owner, _ = route_state.card_owner_and_slot(state.hand_card_ids)
     safe_focus = jnp.clip(
         state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1
@@ -635,4 +636,5 @@ def retract_impossible_routes(
     )
     missing = jnp.any(remaining & ~_remaining_candidate_exists(state, owner_masks), axis=2)
     impossible = (state.route_variant_bits != 0) & (~focus_live | missing)
-    return route_store.clear_route_rows(state, impossible)
+    changed = route_store.clear_route_rows(state, impossible)
+    return conditional_finesse.retain_explanations(original, changed)

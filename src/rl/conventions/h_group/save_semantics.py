@@ -19,7 +19,6 @@ from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
-from rl.conventions.h_group import route_state
 from rl.conventions.h_group import trash_semantics
 
 
@@ -34,7 +33,7 @@ class SaveProjection:
     Attributes:
         valid: Supported focus identities satisfying Save Principle.
         supported: Focus identities present in the recipient's prepared view.
-        protective: Identities protected by Play, five, two, or critical Save.
+        protective: Identities protected by uniquely visible Play or named Saves.
         five_class: Identities eligible for the rank-five Save class.
         two_class: Identities eligible for the rank-two Save class.
         critical_class: Identities eligible for the critical Save class.
@@ -126,6 +125,45 @@ def critical_identity_membership(
     )
 
 
+def _known_other_card_identities(view, focus_card_id):
+    """Find exact known identities of current cards other than the focus.
+
+    Args:
+        view: Safe projection containing only the subject's available knowledge.
+        focus_card_id: Stable focus card IDs shaped [rows].
+
+    Returns:
+        Identity masks shaped [rows, players * hand_size], zero for unknown or
+        absent cards.
+    """
+    # Read the held cards directly, excluding empty slots and the focus itself.
+    cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
+    domains = jnp.take_along_axis(
+        view.subject_identity_masks, jnp.maximum(cards, 0), axis=1, mode="clip"
+    )
+    other_live = (cards >= 0) & (cards != focus_card_id[:, None])
+
+    # A possible identity does not establish another observable copy.
+    exact = (domains != 0) & ((domains & (domains - 1)) == 0)
+    return jnp.where(other_live & exact, domains, jnp.uint32(0))
+
+
+def unique_visible_focus_lanes(view, pre):
+    """Find focus identities with no other copy known to the giver.
+
+    Args:
+        view: Original giver-safe projection before recipient interpretation.
+        pre: Matching clue inputs containing the focus card ID.
+
+    Returns:
+        Boolean uniqueness for each identity, shaped [rows, 25].
+    """
+    # Include every other hand slot; Play protection has no double-chop exception.
+    other = _known_other_card_identities(view, pre.focus_card_id)
+    duplicates = mask_reductions.union(other, axis=1)
+    return (duplicates[:, None] & hsm_types.IDENTITY_BITS) == 0
+
+
 def _two_save_eligible(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -146,30 +184,14 @@ def _two_save_eligible(
         Boolean eligibility shaped [rows, identities]. A known duplicate
         disallows the Save unless all known duplicate copies are on Chop.
     """
-    card_axis = jnp.arange(hsm_types.MAX_CARDS, dtype=jnp.int32)
-    card_owner, _ = route_state.card_owner_and_slot(view.hand_card_ids)
-    other_live = (card_owner >= 0) & (
-        card_axis[None, :] != pre.focus_card_id[:, None]
-    )
-    domains = view.subject_identity_masks
-    exact = (domains != 0) & ((domains & (domains - 1)) == 0)
-
-    hands = view.hand_card_ids
-    hand_size = hands.shape[2]
-    chop_slots = view.chop_slots
-    chop_cards = jnp.take_along_axis(
-        hands,
-        jnp.clip(chop_slots, 0, hand_size - 1)[..., None],
-        axis=2,
-    )[..., 0]
-    chop_cards = jnp.where(chop_slots < hand_size, chop_cards, -1)
-    card_is_chop = jnp.any(
-        card_axis[None, None, :] == chop_cards[:, :, None], axis=1
-    )
+    # Match each held slot to chop without building another stable-card lookup.
+    other = _known_other_card_identities(view, pre.focus_card_id)
+    slots = jnp.arange(view.hand_card_ids.shape[2])[None, None, :]
+    on_chop = slots == view.chop_slots[..., None]
     # The double-chop exception permits all duplicates on chop. Exactly the
     # identities with a known off-chop duplicate are therefore excluded.
     off_chop = mask_reductions.union(
-        jnp.where(other_live & exact & ~card_is_chop, domains, 0), axis=1
+        jnp.where(on_chop.reshape(other.shape), 0, other), axis=1
     )
     return (off_chop[:, None] & identity_bits[None]) == 0
 
@@ -234,13 +256,14 @@ def save_principle_lanes(
     play_lanes: jax.Array,
     good_touch: good_touch_semantics.GoodTouchProjection,
     delayed_play_lanes: jax.Array,
+    unique_visible_lanes: jax.Array,
 ) -> SaveProjection:
     """Check Save Principle for each possible focus identity.
 
     Read the focus identities, firework heights, remaining copies, and Trash
     facts. Check the Five Save, Two Save, and critical-card rules, and include
-    Play meanings as protective choices. Keep protective identities that also
-    pass the clue, Chop, and Good Touch checks.
+    Play meanings as protective choices. Preserve the named Save eligibility
+    rules while protecting uniquely visible useful Play identities on Chop.
 
     Args:
         view: Flattened safe views with public copy and firework facts.
@@ -249,6 +272,7 @@ def save_principle_lanes(
         good_touch: Good Touch projection for the same proposed clues.
         delayed_play_lanes: Boolean delayed Play support shaped [rows, 25],
             excluding those identities from two-Save eligibility.
+        unique_visible_lanes: Boolean giver-visible uniqueness shaped [rows, 25].
 
     Returns:
         SaveProjection containing [rows, 25] Boolean fields. Class eligibility
@@ -257,9 +281,8 @@ def save_principle_lanes(
     """
 
     # Read the focus identities, firework heights, remaining copies, and Trash facts.
-    supported = (
-        pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS
-    ) != 0
+    focus_mask = pre.focus_visible_identity_mask[:, None]
+    supported = (focus_mask & hsm_types.IDENTITY_BITS) != 0
     heights = view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
     playable = heights == hsm_types.IDENTITY_RANKS
     trash = trash_semantics.trash_identity_membership(view, pre.focus_card_id)
@@ -282,12 +305,15 @@ def save_principle_lanes(
         & (pre.action_kind[:, None] == int(hsm_types.ActionKind.REVEAL_RANK))
         & (pre.clue_value[:, None] == 1)
     )
-    protective = play_lanes | five_save | two_save | critical
-    base = _save_clue_eligible(view, pre, good_touch)
-    eligible = (
-        base[:, None] & supported & ~trash & _useful_focus_lanes(pre, good_touch)
-    )
-    valid = eligible & protective
+    # Narrow protection without changing the underlying Play or named Save meanings.
+    unique_play_lanes = play_lanes & unique_visible_lanes
+    protective = unique_play_lanes | five_save | two_save | critical
+    useful_focus = supported & ~trash & _useful_focus_lanes(pre, good_touch)
+    eligible = _save_clue_eligible(view, pre, good_touch)[:, None] & useful_focus
+    # Another trash discard never removes protection from a unique playable chop.
+    on_chop = _focus_on_chop(view, pre)[:, None]
+    play_protection = on_chop & unique_play_lanes & useful_focus
+    valid = (eligible & protective) | play_protection
     return SaveProjection(
         valid=valid,
         supported=supported,

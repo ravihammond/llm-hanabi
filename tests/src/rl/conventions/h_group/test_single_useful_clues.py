@@ -275,9 +275,10 @@ def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
     assert actions[2]["follows"] and actions[2]["known_trash"]
     assert after.hsm_call_count == 1
     assert not after.existing_capacity_overflow
-    assert after.hsm_state_bytes == 4982
+    assert after.hsm_state_bytes == 5046
     assert (
-        "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,G2,W2\nCard 3"
+        "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,G2,W2\n"
+        "  Clued ✓\nCard 3"
         in report_text.render_boundary(after)
     )
 
@@ -582,3 +583,192 @@ def test_single_useful_clue_overflow_commits_no_partial_meanings() -> None:
     assert jnp.array_equal(
         update.next_state.route_variant_bits, state.route_variant_bits
     )
+
+
+def completion_boundary(*, ambiguous_focus: bool = False) -> object:
+    """Arrange an off-chop blue five connected through a blue-four finesse.
+
+    Args:
+        ambiguous_focus: Whether the receiver can also interpret its focus as B4.
+
+    Returns:
+        A three-player boundary where blue one through three are already played.
+    """
+    # Bob supplies B4 from finesse position; Cathy's untouched chop is not blue.
+    authority = semantic_cases.authority_boundary(
+        3,
+        {0: (0, 5, 10, 15, 6), 1: (1, 7, 11, 16, 23),
+         2: (2, 17, 20, 24, 12)},
+        fireworks=(0, 0, 0, 0, 3),
+    )
+    if ambiguous_focus:
+        return authority
+
+    # Negative-four knowledge isolates the completion exception before ambiguity.
+    return authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 2, 3].set(
+            jnp.arange(25) % 5 != 3
+        )
+    )
+
+
+@pytest.mark.jax
+def test_off_chop_finesse_accounts_for_every_remaining_blue_identity() -> None:
+    """Accept the B4-to-B5 completion despite touching the receiver's trash B1."""
+    # Evaluate the blue clue with no chop protection available to excuse its side.
+    authority = completion_boundary()
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        machine.initialize(authority), authority, jnp.asarray([[19]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+
+    # The complete connection itself justifies Good Touch and retains delayed B5.
+    assert profiled.evidence.finesse_route.tolist() == [[True]]
+    assert int(profiled.evidence.meaning_identities.delayed_play[0, 0]) == 1 << 24
+    assert profiled.evidence.focus_good_touch.tolist() == [[True]]
+    assert profiled.evidence.save_principle.tolist() == [[False]]
+    assert profiled.evidence.good_touch.tolist() == [[True]]
+    assert profiled.evidence.minimum_value.tolist() == [[True]]
+    assert profiled.result.follows.tolist() == [[True]]
+    assert profiled.result.violations.tolist() == [[False]]
+    assert profiled.result.capacity_overflow.tolist() == [[False]]
+
+
+def _supported_completion_boundary(connection_kind: str, blocked: bool):
+    """Arrange a complete useful stack with the requested supplier knowledge.
+
+    Args:
+        connection_kind: Whether the supplier is a finesse, prompt, or known play.
+        blocked: Whether exhausted blue fours limit useful completion to B3.
+
+    Returns:
+        The authority boundary and its last useful blue identity index.
+    """
+    # An exhausted rank makes higher cards useless without demanding a final five.
+    authority = completion_boundary(ambiguous_focus=True)
+    supplier, focus = (21, 22) if blocked else (23, 24)
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[0, 1, 4].set(
+            semantic_cases.card(supplier)
+        ).at[0, 2, 3].set(semantic_cases.card(focus)),
+        card_knowledge=authority.card_knowledge.at[0, 2, 3].set(
+            jnp.arange(25) % 5 != supplier % 5
+        ),
+    )
+    if blocked:
+        authority = authority.replace(
+            fireworks=authority.fireworks.at[0, 4].set(jnp.arange(5) < 1),
+            score=authority.score - 2,
+            discard_pile=authority.discard_pile.at[0, :2, 4, 3].set(1),
+        )
+
+    # Existing color knowledge prompts; exact identity knowledge supplies a play.
+    if connection_kind != "finesse":
+        knowledge = (jnp.arange(25) >= 20 if connection_kind == "prompt"
+                     else jax.nn.one_hot(supplier, 25))
+        authority = authority.replace(
+            card_knowledge=authority.card_knowledge.at[0, 1, 4].set(knowledge),
+            colors_revealed=authority.colors_revealed.at[0, 1, 4, 4].set(1),
+        )
+    return authority, focus
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("connection_kind", "blocked"),
+    [("prompt", False), ("established", False), ("finesse", True),
+     ("prompt", True), ("established", True)],
+)
+def test_completion_uses_supported_connections_and_remaining_useful_ranks(
+    connection_kind: str, blocked: bool,
+) -> None:
+    """Accept supported completion through five or the last reachable useful rank.
+
+    Args:
+        connection_kind: Knowledge making the supplier a finesse, prompt, or play.
+        blocked: Whether exhausted blue fours prevent reaching blue five.
+    """
+    # All cases use an off-chop focus, so Save Principle cannot hide bad touch.
+    authority, focus = _supported_completion_boundary(connection_kind, blocked)
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        machine.initialize(authority), authority, jnp.asarray([[19]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+
+    # The connection covers every useful blue identity while the side stays trash.
+    assert profiled.evidence.good_touch.tolist() == [[True]]
+    assert profiled.evidence.focus_good_touch.tolist() == [[True]]
+    assert profiled.evidence.save_principle.tolist() == [[False]]
+    assert profiled.evidence.finesse_route.tolist() == [[connection_kind == "finesse"]]
+    assert profiled.evidence.prompt_route.tolist() == [[connection_kind == "prompt"]]
+    assert profiled.evidence.direct_route.tolist() == [[connection_kind == "established"]]
+    assert int(profiled.evidence.meaning_identities.delayed_play[0, 0]) == 1 << focus
+    assert profiled.result.follows.tolist() == [[True]]
+    assert profiled.result.violations.tolist() == [[False]]
+    assert profiled.result.capacity_overflow.tolist() == [[False]]
+
+
+@pytest.mark.jax
+def test_incomplete_stack_cannot_use_a_side_cards_negative_clue_as_completion():
+    """Reject side trash when B5 remains useful despite the side's negative five."""
+    # B3 connects to B4, but no part of the clue accounts for the still-useful B5.
+    authority = completion_boundary(ambiguous_focus=True)
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[0, 1, 4].set(
+            semantic_cases.card(22)
+        ).at[0, 2, 3].set(semantic_cases.card(23)),
+        fireworks=authority.fireworks.at[0, 4].set(jnp.arange(5) < 2),
+        score=authority.score - 1,
+        card_knowledge=authority.card_knowledge.at[0, 2, 3].set(
+            jnp.arange(25) % 5 != 2
+        ).at[0, 2, 2].set(jnp.arange(25) % 5 != 4),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        machine.initialize(authority), authority, jnp.asarray([[19]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+
+    # Narrowing one side card cannot manufacture proof that the stack is covered.
+    assert profiled.evidence.focus_good_touch.tolist() == [[True]]
+    assert profiled.evidence.save_principle.tolist() == [[False]]
+    assert profiled.evidence.good_touch.tolist() == [[False]]
+    assert profiled.result.follows.tolist() == [[False]]
+    assert profiled.result.violations.tolist() == [[True]]
+    assert profiled.result.capacity_overflow.tolist() == [[False]]
+
+
+@pytest.mark.jax
+def test_completion_requires_a_supported_missing_rank():
+    """Reject the blue-five clue when no player can supply its missing blue four."""
+    # A played B3 in the only finesse position cannot connect the off-chop B5.
+    authority = completion_boundary()
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[0, 1, 4].set(
+            semantic_cases.card(22)
+        )
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        machine.initialize(authority), authority, jnp.asarray([[19]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+
+    # Seeing the last blue identity does not prove the absent prerequisite.
+    assert profiled.evidence.finesse_route.tolist() == [[False]]
+    assert int(profiled.evidence.meaning_identities.delayed_play[0, 0]) == 0
+    assert profiled.evidence.good_touch.tolist() == [[False]]
+    assert profiled.evidence.save_principle.tolist() == [[False]]
+    assert profiled.result.follows.tolist() == [[False]]
+    assert profiled.result.violations.tolist() == [[True]]
+    assert profiled.result.capacity_overflow.tolist() == [[False]]

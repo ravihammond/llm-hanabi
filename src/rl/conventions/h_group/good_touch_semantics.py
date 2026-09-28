@@ -120,6 +120,8 @@ class GoodTouchContext:
             actor cards, shaped [T].
         existing_gotten_counts: Per-card possible identity counts shaped [T,
             25]; these are support counts rather than one physical assignment.
+        remaining_useful_mask: Useful identities not independently accounted
+            for by public progress or guaranteed existing promises, shaped [T].
         receiver_useful_masks: Useful support compatible with recipient
             visibility, shaped [T, P, H], unioned over compatible observer
             alternatives.
@@ -134,6 +136,7 @@ class GoodTouchContext:
     base_feasible: jax.Array
     actor_required_identity_mask: jax.Array
     existing_gotten_counts: jax.Array
+    remaining_useful_mask: jax.Array
     receiver_useful_masks: jax.Array
     capacity_overflow: jax.Array
     unresolved_response_masks: jax.Array
@@ -352,12 +355,12 @@ def selected_clue_geometry(
     )
 
 
-def _existing_gotten_counts(
+def _existing_gotten_facts(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
     grounding: _ActorGrounding,
-) -> jax.Array:
-    """Count possible identities among cards that already count as clued.
+) -> tuple[jax.Array, jax.Array]:
+    """Read possible counts and visible guarantees among already clued cards.
 
     Use the actor's solved hand possibilities and the exact identities of other
     visible cards. Put those possibilities under their Stable Card IDs, keep
@@ -370,9 +373,9 @@ def _existing_gotten_counts(
         grounding: Actor-first joint witness for the same rows.
 
     Returns:
-        Int8 counts shaped [T, 25], combining supported hidden actor cards with
-        singleton visible other-owner cards. A card can support multiple
-        identity counts; the result is not a single realized assignment.
+        Int8 possible counts [T, 25] and packed visible identity guarantees [T].
+        Hidden possibilities can contribute to several counts; only visible
+        singleton identities contribute to the separate guarantee mask.
     """
     cards = grounding.card_ids
     hand_size = cards.shape[-1]
@@ -404,7 +407,8 @@ def _existing_gotten_counts(
         lambda bit: jnp.sum((support & bit) != 0, axis=1, dtype=jnp.int8),
         hsm_types.IDENTITY_BITS,
     )
-    return counts.T
+    visible = mask_reductions.union(jnp.where(view.gotten, visible_support, 0), axis=1)
+    return counts.T, visible
 
 
 def _duplicate_membership(
@@ -700,6 +704,31 @@ def agreed_actor_proof_masks(view, pre, context, masks):
     return jnp.where(active[:, None], agreed, jnp.uint32(0))
 
 
+def _remaining_useful_mask(view, required, visible, unresolved):
+    """Keep useful identities that still need an independent promise.
+
+    Args:
+        view: Public stack heights and discarded-copy counts.
+        required: Identities guaranteed among the actor's protected cards.
+        visible: Exact identities already protected outside the actor's hand.
+        unresolved: Identity possibilities tied to unresolved response windows.
+
+    Returns:
+        Packed useful identities not accounted for before the new clue [T].
+    """
+    # Exhausted cards and ranks blocked above them need no future supplier.
+    unavailable = trash_semantics.unreachable_identity_mask(
+        view.public_fireworks, view.public_discards
+    )
+    available = identity_masks.pack_membership(
+        view.public_discards < hsm_types.IDENTITY_COPY_COUNTS
+    )
+    # Possible earlier responses cannot independently justify a new completion.
+    pending = mask_reductions.union(mask_reductions.union(unresolved, axis=-1), axis=-1)
+    accounted = (required | visible) & ~pending
+    return available & ~unavailable & ~accounted
+
+
 def good_touch_context(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -738,15 +767,18 @@ def good_touch_context(
     required, overflow = _required_actor_identities(
         grounding, actor_gotten, view, pre
     )
+    counts, visible = _existing_gotten_facts(view, pre, grounding)
+    unresolved = conditional_finesse.unresolved_response_masks(
+        view.conditional_finesses, view.hand_card_ids
+    )
     return GoodTouchContext(
         actor_identity_domains=grounding.identity_domains[..., :hand_size],
         base_feasible=grounding.feasible,
         actor_required_identity_mask=required,
         capacity_overflow=overflow,
-        unresolved_response_masks=conditional_finesse.unresolved_response_masks(
-            view.conditional_finesses, view.hand_card_ids
-        ),
-        existing_gotten_counts=_existing_gotten_counts(view, pre, grounding),
+        unresolved_response_masks=unresolved,
+        existing_gotten_counts=counts,
+        remaining_useful_mask=_remaining_useful_mask(view, required, visible, unresolved),
         receiver_useful_masks=_reduce_observer_variants(
             view,
             view.semantic_identity_masks

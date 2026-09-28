@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import (
+    group_choices,
     hsm_types,
     mask_reductions,
     observer_state,
@@ -558,6 +559,11 @@ def response_opportunity(
     required = jnp.any(
         candidate[:, None, :, None] == required_card_ids[:, :, None], axis=-1
     )
+    # A known duty in the acting player's original cohort remains a refusal,
+    # even when another observer still imagines a lower-focus alternative.
+    actor_view = (state.variant_outer[:, :required.shape[1]] == actor[:, None])
+    established = jnp.any(required & (actor_view & variant_active)[..., None], axis=1)
+    required |= established[:, None] & _linked_side_groups(state)[:, None]
     waiting = membership & variant_active[..., None] & ~required
     opportunity = pending & (first < cards.shape[-1])
     opportunity &= (candidate >= 0) & (candidate_owner == actor[:, None])
@@ -644,6 +650,75 @@ def resolved_clue_responses(views, required_card_ids) -> ClueResponses:
         jnp.any(eligible),
         lambda: _resolved_clue_window(views, candidate, eligible),
         lambda: empty,
+    )
+
+
+def _linked_side_groups(state):
+    """Find same-stack recipient explanations with different side promises.
+
+    Args:
+        state: Stored clue groups and their exact useful-card memberships.
+
+    Returns:
+        Boolean route flags for same-stack groups with linked side facts.
+    """
+    # Compare only the recipient's own alternatives. Different outside observers
+    # can know different cards without creating a linked focus/side choice.
+    owners, _ = route_state.card_owner_and_slot(state.hand_card_ids)
+    rows = jnp.arange(state.variant_outer.shape[0])[:, None]
+    focus = state.route_focus_card_id
+    recipient = owners[rows, jnp.maximum(focus, 0)]
+    variants = jnp.arange(state.variant_outer.shape[1], dtype=jnp.uint32)
+    recipient_bits = mask_reductions.union(jnp.where(
+        state.variant_outer[:, None] == recipient[..., None],
+        jnp.uint32(1) << variants, 0,
+    ), -1)
+    keys = group_choices.group_keys(state)
+    members = mask_reductions.lookup(keys, state.route_variant_bits, keys)
+    members &= recipient_bits
+    meanings = mask_reductions.lookup(keys, state.route_identity_mask, keys)
+    # Completion and its lower fallback belong to one stack. Rank-clue choices
+    # across different colors keep their existing response treatment.
+    colors = jnp.uint32(31) << (jnp.arange(5, dtype=jnp.uint32) * 5)
+    same_stack = jnp.sum((meanings[..., None] & colors) != 0, axis=-1) == 1
+    alternatives = (meanings & (meanings - jnp.uint32(1))) != 0
+
+    # A same-hand side fact belonging to some, but not all, alternatives must
+    # disappear together with the focus explanation that promised it.
+    cards = state.good_touch_card_id
+    side_owner = owners[rows, jnp.maximum(cards, 0)]
+    side = (cards[:, None] >= 0) & (cards[:, None] != focus[..., None])
+    side &= side_owner[:, None] == recipient[..., None]
+    overlap = members[..., None] & state.good_touch_variant_bits[:, None]
+    return (focus >= 0) & same_stack & alternatives & jnp.any(
+        side & (overlap != 0) & (overlap != members[..., None]), axis=-1
+    )
+
+
+def retain_explanations(original, changed):
+    """Retire linked side meanings when a conditional focus explanation disappears.
+
+    Args:
+        original: Routes and memberships before support or public-identity cleanup.
+        changed: The same bank after unsupported routes have been removed.
+
+    Returns:
+        Updated bank without orphan guards or useful-touch facts from lost groups.
+    """
+    # Finishing a played focus is ordinary lifecycle, not contradictory evidence.
+    # Only a still-held focus's rejected conditional explanation retires its group.
+    focus = original.route_focus_card_id
+    live = jnp.any(original.hand_card_ids.reshape(focus.shape[0], -1)[:, None]
+                   == focus[..., None], axis=-1) & (focus >= 0)
+    conditional = original.route_prerequisite_kinds == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+    relevant = live & jnp.any(conditional, axis=-1) & _linked_side_groups(original)
+    keys = group_choices.group_keys(original)
+    relevant = mask_reductions.lookup(keys, relevant.astype(jnp.uint32), keys) != 0
+    width = original.variant_outer.shape[1]
+    membership = observer_state.variant_membership(original.route_variant_bits, width)
+    keep = observer_state.variant_membership(changed.route_variant_bits, width)
+    return observer_state.retain_route_groups(
+        changed, keys, membership & relevant[:, None], keep & relevant[:, None]
     )
 
 

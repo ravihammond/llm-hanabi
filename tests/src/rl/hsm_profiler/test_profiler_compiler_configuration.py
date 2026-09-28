@@ -13,7 +13,7 @@ from rl.hsm_profiler import compiler_configuration
 from rl.hsm_profiler.configuration import parse_args
 
 _DEFAULT_PASS = "--xla_disable_hlo_passes=while-loop-invariant-code-motion"
-_DEFAULT_SPLIT = "--xla_cpu_parallel_codegen_split_count=2"
+_DEFAULT_SPLIT = "--xla_cpu_parallel_codegen_split_count=4"
 _DEFAULT_BACKEND = "--xla_backend_extra_options=--enable-misched=false"
 _DEFAULT_FLAGS = f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_BACKEND}"
 

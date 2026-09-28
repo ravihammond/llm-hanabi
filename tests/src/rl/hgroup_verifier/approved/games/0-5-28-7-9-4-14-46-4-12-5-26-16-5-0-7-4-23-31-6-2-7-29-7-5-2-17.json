@@ -18550,7 +18550,7 @@
               "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -18589,7 +18589,7 @@
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
+          "save_principle": false,
           "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": true,
@@ -22532,7 +22532,7 @@
               "violations": false
             },
             "save_principle": {
-              "follows": false,
+              "follows": true,
               "violations": false
             },
             "early_game": {
@@ -22565,7 +22565,7 @@
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
-          "save_principle": false,
+          "save_principle": true,
           "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
@@ -26963,7 +26963,7 @@
               "violations": false
             },
             "save_principle": {
-              "follows": false,
+              "follows": true,
               "violations": false
             },
             "early_game": {
@@ -26996,7 +26996,7 @@
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
-          "save_principle": false,
+          "save_principle": true,
           "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
@@ -35643,7 +35643,7 @@
               "violations": false
             },
             "save_principle": {
-              "follows": false,
+              "follows": true,
               "violations": false
             },
             "early_game": {
@@ -35676,7 +35676,7 @@
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
-          "save_principle": false,
+          "save_principle": true,
           "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
@@ -93168,7 +93168,7 @@
               "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -93207,7 +93207,7 @@
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
+          "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
@@ -97559,7 +97559,7 @@
               "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -97598,7 +97598,7 @@
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
+          "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,

@@ -22,6 +22,8 @@ from rl.game import game_seed
 from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import rule_hierarchy
+from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import compilation
 from tests.src.rl.conventions.h_group import (
@@ -773,20 +775,26 @@ def test_literal_clue_releases_incompatible_variant_capacity() -> None:
 
 
 @pytest.mark.jax
-def test_capacity_filters_connections_after_ambiguous_supplier() -> None:
-    """Check complete connection meanings after an ambiguous supplier.
+@pytest.mark.parametrize("supplier_role", ["prompt", "finesse"])
+def test_capacity_filters_connections_after_ambiguous_supplier(
+    supplier_role: str,
+) -> None:
+    """Keep feasible side meanings with the publicly justified supplier role.
 
-    Add a G2/G4 promise and a possible G2 Finesse while most interpretation
-    slots are occupied. Apply the clue and check both valid supplier choices
-    while excluding a Finesse identity that cannot complete the connection.
+    Args:
+        supplier_role: Prompt for an ambiguous clued G2, or Finesse when the
+            clued card is known G4 and therefore cannot supply G2.
     """
 
-    # Resolve the ambiguous supplier before checking which complete connections occupy
-    # storage.
+    # A possible Prompt takes priority: imagining that its card is G4 cannot
+    # justify a Finesse. Rule out that Prompt publicly in the separate blind case.
     machine, before, state = _conditional_side_boundary(22)
     state = _fill_actor_variants(state, 27)
+    prompted = supplier_role == "prompt"
+    green_two, green_four = 1 << 11, 1 << 13
     before, state = _add_observer_promise(
-        before, state, 2, 13, (1 << 11) | (1 << 13)
+        before, state, 2, 11 if prompted else 13,
+        green_two | green_four if prompted else green_four,
     )
     before = before.replace(
         fireworks=before.fireworks.at[0, 2, 1].set(0),
@@ -804,8 +812,227 @@ def test_capacity_filters_connections_after_ambiguous_supplier() -> None:
     observer = views.variant_active[0] & (views.outer_observer[0] == 1)
     clued = views.semantic_identity_masks[0, :, 1, 2]
     finesse = views.semantic_identity_masks[0, :, 1, 4]
-    assert bool(jnp.any(observer & (clued == 1 << 11)))
-    assert bool(jnp.any(observer & (clued == 1 << 13) & (finesse == 1 << 11)))
-    assert not bool(
-        jnp.any(observer & (clued == 1 << 13) & ((finesse & 1) != 0))
+    assert bool(jnp.any(observer))
+    assert bool(jnp.all(clued[observer] == (green_two if prompted else green_four)))
+    notes = views.card_notes.masks[0, observer, 1]
+    assert bool(jnp.all(
+        notes[:, 2, hsm_types.CardNoteKind.PROMPT] == (green_two if prompted else 0)
+    ))
+    assert bool(jnp.all(
+        notes[:, 4, hsm_types.CardNoteKind.FINESSE] == (0 if prompted else green_two)
+    ))
+    if not prompted:
+        assert bool(jnp.all(finesse[observer] == green_two))
+
+    # Tight capacity must still retain both older-blue explanations and attach
+    # the side's useful promise only to the interpretation with no older B3.
+    blue = views.semantic_identity_masks[0, observer, 1, 1]
+    assert int(jnp.bitwise_or.reduce(blue)) == (1 << 22) | (1 << 23)
+    side = views.card_notes.masks[0, observer, 2, 1, hsm_types.CardNoteKind.GOOD_TOUCH]
+    assert bool(jnp.all(side == jnp.where(blue == 1 << 22, 0, 1 << 22)))
+
+
+def _completion_transition(*, fallback: bool = False):
+    """Give the ambiguous blue clue before its supplier takes a turn.
+
+    Args:
+        fallback: Whether the physical focus and side are B4 and B5 instead.
+
+    Returns:
+        The machine, authority after the clue, and selected clue update.
+    """
+    # Keep Cathy's own cards hidden while Bob can distinguish his response duty.
+    authority = test_single_useful_clues.completion_boundary(ambiguous_focus=True)
+    if fallback:
+        authority = authority.replace(
+            player_hands=authority.player_hands.at[0, 2, 3].set(
+                semantic_cases.card(23)
+            ).at[0, 2, 2].set(semantic_cases.card(24))
+        )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    after, clue = semantic_cases.selected_turn(
+        machine.initialize(authority), authority, 19, num_players=3
     )
+    assert clue.follows.tolist() == [True]
+    assert clue.capacity_overflow.tolist() == [False]
+    return machine, after, clue
+
+
+def _completion_views(machine, authority, state):
+    """Read each observer's complete retained completion interpretations.
+
+    Args:
+        machine: Three-player HSM owning the stored interpretations.
+        authority: Matching batched engine boundary.
+        state: Convention state after the clue or response.
+
+    Returns:
+        Observer views without merging the focus and side meanings.
+    """
+    # Preserve each interpretation so opposite side meanings cannot hide in a union.
+    views, _ = semantic_cases.project_views(
+        state, authority, jnp.asarray([[0]]), machine.topology,
+        all_outer=True, variant_limit=hsm_types.MAX_OBSERVER_VARIANTS,
+    )
+    assert not bool(jnp.any(views.capacity_overflow))
+    return views
+
+
+@pytest.mark.jax
+def test_completion_keeps_focus_and_side_meanings_in_the_same_interpretation():
+    """Keep B5 with a trash side and B4 with a useful B5 side separately."""
+    # Cathy sees Bob's potential B4 but has no negative-four clue on her own focus.
+    machine, authority, clue = _completion_transition()
+    views = _completion_views(machine, authority, clue.next_state)
+    recipient = views.variant_active[0] & (views.outer_observer[0] == 2)
+    focus = views.semantic_identity_masks[0, :, 2, 3]
+    connected = recipient & (focus == 1 << 24)
+    fallback = recipient & (focus == 1 << 23)
+    notes = views.card_notes.masks[0, :, 2]
+
+    # Each surviving focus identity must retain its matching side consequence.
+    assert bool(jnp.any(connected)) and bool(jnp.any(fallback))
+    assert bool(jnp.all((connected | fallback)[recipient]))
+    assert bool(jnp.all(notes[connected, 2, hsm_types.CardNoteKind.GOOD_TOUCH] == 0))
+    assert bool(jnp.all(
+        notes[fallback, 2, hsm_types.CardNoteKind.GOOD_TOUCH] == 1 << 24
+    ))
+    # B5 becomes impossible beside the sole B5 focus, rather than becoming Trash.
+    side_support = views.semantic_identity_masks[0, connected, 2, 2]
+    assert bool(jnp.all(side_support != 0))
+    assert bool(jnp.all((side_support & (1 << 24)) == 0))
+    assert bool(jnp.all(
+        (side_support & ~notes[connected, 2, hsm_types.CardNoteKind.TRASH]) == 0
+    ))
+    assert not bool(jnp.any(views.card_notes.ready_masks[0, recipient, 2, 3]))
+
+
+@pytest.mark.jax
+def test_successful_completion_response_resolves_focus_and_side_together():
+    """Resolve the connected B5 and trash side when Bob supplies his B4."""
+    # Respond through the real engine so board, card movement, and HSM agree.
+    machine, authority, clue = _completion_transition()
+    authority, response = semantic_cases.selected_turn(
+        clue.next_state, authority, 9, num_players=3
+    )
+    assert response.follows.tolist() == [True]
+    views = _completion_views(machine, authority, response.next_state)
+    recipient = views.variant_active[0] & (views.outer_observer[0] == 2)
+    notes = views.card_notes.masks[0, :, 2]
+
+    # The resolved five is ready, and its side never inherits fallback's promise.
+    assert bool(jnp.any(recipient))
+    assert bool(jnp.all(notes[recipient, 3, hsm_types.CardNoteKind.PLAY] == 1 << 24))
+    assert bool(jnp.all(notes[recipient, 2, hsm_types.CardNoteKind.GOOD_TOUCH] == 0))
+    assert bool(jnp.all(
+        views.card_notes.ready_masks[0, recipient, 2, 3, 0] == 1 << 24
+    ))
+
+
+@pytest.mark.jax
+def test_completion_refusal_does_not_establish_the_direct_fallback():
+    """Keep the connected interpretation when its established supplier refuses."""
+    # Bob sees the actual B5, so discarding instead of supplying B4 is a refusal.
+    machine, authority, clue = _completion_transition()
+    authority, refusal = semantic_cases.selected_turn(
+        clue.next_state, authority, 0, num_players=3
+    )
+    assert refusal.follows.tolist() == [False]
+    assert refusal.violations.tolist() == [True]
+    views = _completion_views(machine, authority, refusal.next_state)
+    recipient = views.variant_active[0] & (views.outer_observer[0] == 2)
+    focus = views.card_notes.masks[0, :, 2, 3, hsm_types.CardNoteKind.PLAY]
+
+    # A violation provides no permission to replace B5 with an automatic B4 play.
+    assert bool(jnp.any(recipient & ((focus & (1 << 24)) != 0)))
+    assert not bool(jnp.all(focus[recipient] == 1 << 23))
+
+
+@pytest.mark.jax
+def test_permitted_nonresponse_keeps_the_direct_focus_and_useful_side():
+    """Resolve the B4 focus and B5 side when Bob has no established duty."""
+    # Bob sees Cathy's physical B4 and can leave his tentative response unanswered.
+    machine, authority, clue = _completion_transition(fallback=True)
+    inspected = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        clue.next_state, authority, jnp.asarray([[0]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    response_rule = int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
+    assert not bool(inspected.evidence.rule_violations[0, 0, response_rule])
+    authority, waited = semantic_cases.selected_turn(
+        clue.next_state, authority, 0, num_players=3
+    )
+    views = _completion_views(machine, authority, waited.next_state)
+    recipient = views.variant_active[0] & (views.outer_observer[0] == 2)
+    notes = views.card_notes.masks[0, :, 2]
+
+    # The ordinary fallback preserves its useful side instead of making it Trash.
+    assert bool(jnp.any(recipient))
+    assert bool(jnp.all(notes[recipient, 3, hsm_types.CardNoteKind.PLAY] == 1 << 23))
+    assert bool(jnp.all(notes[recipient, 2, hsm_types.CardNoteKind.GOOD_TOUCH] == 1 << 24))
+    assert bool(jnp.all(
+        views.card_notes.ready_masks[0, recipient, 2, 3, 0] == 1 << 23
+    ))
+
+
+def _completion_with_available_facts(available: int):
+    """Leave a chosen number of useful-fact rows for an ambiguous completion.
+
+    Args:
+        available: Number of initially free Good Touch rows.
+
+    Returns:
+        The machine, authority, and state with useful but full existing storage.
+    """
+    # Repeated valid R1 facts occupy storage without conflicting with blue meanings.
+    authority = test_single_useful_clues.completion_boundary(ambiguous_focus=True)
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    occupied = hsm_types.MAX_GOOD_TOUCH_FACTS - available
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, :occupied].set(
+            state.hand_card_ids[0, 0, 0]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :occupied].set(1),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :occupied].set(7),
+    )
+    return machine, authority, state
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("available", [2, 3, 4], ids=["overflows", "exact-fit", "fits"])
+def test_completion_capacity_counts_distinct_facts_before_atomic_advancement(available):
+    """Count separate focus meanings and side promises before accepting a clue.
+
+    Args:
+        available: Two rows overflow; three exactly fit, and four leave room.
+    """
+    # A recipient's B4 and B5 focus alternatives need distinct retained fact rows.
+    machine, authority, state = _completion_with_available_facts(available)
+    overflow = available == 2
+    actions = jnp.arange(machine.topology.action_count)[None]
+    catalogue = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(state, authority, actions, actions == 19, machine.topology)
+    narrow = jax.jit(machine.evaluate_actions)(
+        state, authority, jnp.asarray([[19]]), jnp.asarray([[True]]),
+    )
+    assert bool(catalogue.result.capacity_overflow[0, 19]) is overflow
+    assert narrow.capacity_overflow.tolist() == [[overflow]]
+    assert bool(catalogue.result.follows[0, 19]) is not overflow
+    assert narrow.follows.tolist() == [[not overflow]]
+
+    # The real commit agrees and cannot leave half of an explanation in storage.
+    _, selected = semantic_cases.selected_turn(state, authority, 19, num_players=3)
+    assert selected.capacity_overflow.tolist() == [overflow]
+    assert selected.follows.tolist() == [not overflow]
+    assert selected.violations.tolist() == [False]
+    if overflow:
+        assert selected.next_state.capacity_overflow.tolist() == [True]
+        for field in state.__dataclass_fields__:
+            if field.startswith(("route_", "good_touch_")):
+                assert jnp.array_equal(
+                    getattr(selected.next_state, field), getattr(state, field)
+                )

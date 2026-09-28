@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import group_choices
+from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
@@ -163,4 +164,5 @@ def retain_supported_routes(state, prepared):
         route_candidate_card_ids=cards,
         capacity_overflow=overflow,
     )
-    return route_store.clear_route_rows(changed, memberships == 0)
+    changed = conditional_finesse.retain_explanations(state, changed)
+    return route_store.clear_route_rows(changed, changed.route_variant_bits == 0)

@@ -315,6 +315,8 @@ def test_required_finesse_blocks_the_complete_legal_catalogue(final_turn):
     assert legal.tolist() == [expected_legal]
     assert bool(profiled.evidence.known_trash[0, 0])
     assert bool(profiled.evidence.five_save_meaning[0, 19])
+    # The independent protection fact survives even when a required response wins.
+    assert bool(profiled.evidence.save_principle[0, 19])
     expected_follow = [False] * 9 + [True] + [False] * 11
     assert profiled.result.follows.tolist() == [expected_follow]
     violations = [True] * 9 + [False] + [True] * 5

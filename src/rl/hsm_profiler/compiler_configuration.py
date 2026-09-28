@@ -8,7 +8,7 @@ _DEFAULT_PASS_SELECTION = "--xla_disable_hlo_passes=while-loop-invariant-code-mo
 _PASS_SELECTION_FLAGS = {"--xla_disable_hlo_passes", "--xla_enable_hlo_passes_only"}
 _DEFAULT_FLAGS = (
     _DEFAULT_PASS_SELECTION,
-    "--xla_cpu_parallel_codegen_split_count=2",
+    "--xla_cpu_parallel_codegen_split_count=4",
     "--xla_backend_extra_options=--enable-misched=false",
 )
 
@@ -21,7 +21,7 @@ def configure_compiler() -> None:
     directories, including empty values, and inherited compiler flags verbatim.
     Default CPU execution to one worker unless PJRT_NPROC or NPROC is provided.
     An explicit pass policy owns all compiler flags; otherwise retain explicit
-    code-generation splits and backend options while defaulting to two
+    code-generation splits and backend options while defaulting to four
     compilation partitions without LLVM's pre-register-allocation scheduler.
     Repeated calls leave the same environment across every computation mode.
 

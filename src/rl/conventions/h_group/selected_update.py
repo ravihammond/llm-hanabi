@@ -11,7 +11,6 @@ finished games with reset state.
 
 from __future__ import annotations
 
-import functools
 from typing import TYPE_CHECKING
 
 import jax
@@ -20,6 +19,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_update
+from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import deferred_finesse
 from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import game_topology
@@ -28,7 +28,6 @@ from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
 from rl.conventions.h_group import response_queries
 from rl.conventions.h_group import route_state
-from rl.conventions.h_group import route_store
 from rl.conventions.h_group import route_support
 from rl.conventions.h_group import trash_semantics
 
@@ -79,53 +78,6 @@ def _overflow_by_outer(
     )
 
 
-def _gather_selected_variant(
-    tree: object,
-    parent: jax.Array,
-    batch_size: int,
-    variants: int,
-) -> object:
-    """Choose one parent interpretation per game from a state tree.
-
-    Visit each array in the flattened tree and restore its separate game and
-    interpretation dimensions. Select the requested parent for each game and
-    return the selected arrays in the same tree structure.
-
-    Args:
-        tree: PyTree whose array leaves have leading dimension B*V.
-        parent: In-range selected parent indices shaped [B].
-        batch_size: Number B of games represented in tree.
-        variants: Number V of variants per game.
-
-    Returns:
-        The same PyTree structure with each array's first axis reduced to B,
-        preserving trailing dimensions and non-array empty tree nodes.
-    """
-    # Gather each game's requested parent interpretation.
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-
-    def select(value: jax.Array) -> jax.Array:
-        """Take one parent interpretation from each game's array values.
-
-        Reshape the leading rows into games and interpretations while keeping
-        the remaining dimensions. Use the captured parent index for each game to
-        select its values.
-
-        Args:
-            value: Array shaped [B*V, ...] using the enclosing game/variant
-                counts.
-
-        Returns:
-            An array shaped [B, ...] using the enclosing per-game parent
-            indices.
-        """
-        # Select that parent while preserving every trailing fact dimension.
-        reshaped = value.reshape((batch_size, variants) + value.shape[1:])
-        return reshaped[batch, parent]
-
-    return jax.tree.map(select, tree)
-
-
 def advance_early_game(
     state: hsm_types.HSMState, transition: object
 ) -> hsm_types.HSMState:
@@ -150,99 +102,6 @@ def advance_early_game(
         early_game_active=state.early_game_active
         & ~transition.discarded_unclued
     )
-
-
-def _apply_clue_group(
-    item: int,
-    current: hsm_types.HSMState,
-    *,
-    work: semantic_model.ClassificationWork,
-    flat_memberships: jax.Array,
-    group_count: int,
-    touch_identity_masks: jax.Array,
-    filters: jax.Array,
-    recipient_masks: jax.Array,
-    follows: jax.Array,
-    ordered: jax.Array,
-    clue_group_id: jax.Array,
-) -> hsm_types.HSMState:
-    """Apply one clue meaning group using its parent interpretation.
-
-    Read this group's ordered entry and identify its parent interpretation.
-    Gather the parent's clue analysis, recipient identities, and touch
-    identities. Apply the group's memberships and restrictions only for a valid
-    entry with an active parent when the actor classified the action as
-    following.
-
-    Args:
-        item: Scalar loop index into the final axis of ordered.
-        clue_group_id: Shared persistent group ID for this accepted clue.
-        current: Batched state carrying previous groups' updates.
-        work: Selected-action classification with shape [B, 1, V].
-        flat_memberships: Allocated uint32 child bitsets shaped [B, V*G].
-        group_count: Number G of groups per parent variant.
-        touch_identity_masks: Useful-touch masks shaped [B*V, G, H].
-        filters: Focus identity filters shaped [B, V, G].
-        recipient_masks: Recipient-hand support shaped [B*V, H].
-        follows: Boolean parent-following flags shaped [B, V].
-        ordered: Child indices shaped [B, MAX_OBSERVER_VARIANTS], with V*G
-            sentinels for unused entries.
-
-    Returns:
-        A new state with this child's trusted facts inserted. Sentinel entries
-        are disabled; storage failures are recorded for the caller's rollback.
-        This function is the state-carry body of a bounded JAX fori_loop.
-    """
-    # Recover the group's parent before inserting its trusted meaning.
-    batch_size, _, variants = work.shape
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-    candidate = ordered[:, item]
-    valid = candidate < flat_memberships.shape[1]
-    safe_candidate = jnp.where(valid, candidate, 0)
-    parent = safe_candidate // group_count
-    group = safe_candidate % group_count
-    pre = _gather_selected_variant(
-        work.variants.pre, parent, batch_size, variants
-    )
-    analysis = _gather_selected_variant(
-        work.variants.analysis, parent, batch_size, variants
-    )
-    recipient = _gather_selected_variant(
-        recipient_masks, parent, batch_size, variants
-    )
-    touches = _gather_selected_variant(
-        touch_identity_masks, parent, batch_size, variants
-    )
-    return clue_update.apply_following_clue(
-        current,
-        pre,
-        analysis,
-        valid & follows[batch, parent],
-        flat_memberships[batch, safe_candidate],
-        touches[batch, group],
-        filters[batch, parent, group],
-        recipient,
-        clue_group_id,
-    )
-
-
-def _insert_allocated_groups(state, ordered, candidate_count, apply):
-    """Insert allocated meanings before returning to the persistent row limit.
-
-    Args:
-        state: Prepared state with allocated observer memberships.
-        ordered: Sorted nonempty membership coordinates followed by sentinels.
-        candidate_count: Sentinel identifying unused membership coordinates.
-        apply: Function inserting one allocated group's accepted meanings.
-
-    Returns:
-        Original-width state, with overflow if the complete result cannot fit.
-    """
-    # Shared rows can be freed only after their last observer is updated.
-    working = route_store.extend_routes(state, hsm_types.MAX_CONNECTION_LANES + 4)
-    allocated_count = jnp.max(jnp.sum(ordered < candidate_count, axis=1))
-    updated = jax.lax.fori_loop(0, allocated_count, apply, working)
-    return route_store.fit_routes(updated, state.route_variant_bits.shape[1])
 
 
 def _apply_following_views(
@@ -284,39 +143,10 @@ def _apply_following_views(
     flat_accepted = (
         selected_accepted[flat_batch] & valid_outer & flat_pre.active & retained
     )
-    clue_projection = work.variants.clue_projection
-    follows = flat_follows.reshape(batch_size, variants)
-    prepared, memberships, filters, recipient_masks, touch_identity_masks = (
-        clue_update.prepare_following_clue_variants(
-            state,
-            flat_pre,
-            clue_projection,
-            flat_accepted,
-            flat_follows,
-            batch_size,
-        )
+    return clue_storage.insert_clue(
+        state, flat_pre, work.variants.analysis, work.variants.clue_projection,
+        flat_accepted, flat_follows,
     )
-    flat_memberships = memberships.reshape(batch_size, -1)
-    candidate_count = flat_memberships.shape[1]
-    candidates = jnp.arange(candidate_count, dtype=jnp.int32)
-    ordered = jnp.sort(
-        jnp.where(flat_memberships != 0, candidates[None, :], candidate_count),
-        axis=1,
-    )[:, : hsm_types.MAX_OBSERVER_VARIANTS]
-
-    apply = functools.partial(
-        _apply_clue_group,
-        work=work,
-        flat_memberships=flat_memberships,
-        group_count=memberships.shape[2],
-        touch_identity_masks=touch_identity_masks,
-        filters=filters,
-        recipient_masks=recipient_masks,
-        follows=follows,
-        ordered=ordered,
-        clue_group_id=route_store.available_group_id(prepared),
-    )
-    return _insert_allocated_groups(prepared, ordered, candidate_count, apply)
 
 
 def _advance_public_registry(state, transition, actor):
@@ -521,7 +351,7 @@ def selected_lifecycle(
     """
     # Reuse classification's observer facts for the real transition.
     batch_size = state.hand_card_ids.shape[0]
-    selected_pre = _gather_selected_variant(
+    selected_pre = clue_storage.select_parent(
         work.variants.pre,
         jnp.zeros((batch_size,), dtype=jnp.int32),
         batch_size,

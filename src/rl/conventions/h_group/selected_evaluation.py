@@ -96,12 +96,14 @@ class ActionProgress(NamedTuple):
 
     cursor: object
     available: object
+    pending: object
     done: object
     evidence: ActionEvidence
 
 
 @functools.partial(jax.jit, static_argnames=("topology",))
-def _evaluate_action(boundary, query, original_trust, initial, alternative, topology):
+def _evaluate_action(boundary, query, original_trust, initial, alternative, topology,
+                     check_capacity=True):
     """Interpret one action against the unchanged projected boundary.
 
     Args:
@@ -111,6 +113,7 @@ def _evaluate_action(boundary, query, original_trust, initial, alternative, topo
         initial: Whether this boundary establishes the original action decision.
         alternative: Whether only actor interpretations decide availability.
         topology: Static game geometry.
+        check_capacity: Whether this visit must prove complete storage admission.
 
     Returns:
         Action-local evidence without a second copy of its shared player views.
@@ -121,6 +124,7 @@ def _evaluate_action(boundary, query, original_trust, initial, alternative, topo
         alternative, semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
         original_giver_trust=original_trust, establish_giver_trust=initial,
         include_context_overflow=~initial,
+        check_capacity=check_capacity,
     )
     return ActionEvidence(pre.replace(view=None), analysis, projection, value)
 
@@ -160,6 +164,7 @@ def _next_action(progress, original, candidates, enabled):
     """
     # Skip illegal columns and games already served by an earlier following action.
     outstanding = enabled & ~progress.available
+    outstanding &= jnp.where(jnp.any(progress.pending), progress.pending, True)
     eligible = jnp.any(candidates.legal & outstanding[:, None], axis=0)
     positions = jnp.arange(eligible.size)
     cursor = jnp.min(jnp.where(
@@ -195,17 +200,25 @@ def _visit_action(progress, original, candidates, enabled, calculate, restore):
     """
     # The previous action's evidence is never read, so its buffers can be reused.
     query, cursor, alternative = _next_action(progress, original, candidates, enabled)
-    evidence = calculate(query, alternative=alternative)
-    available = jax.lax.cond(
+    checking = jnp.any(progress.pending)
+    evidence = calculate(
+        query, alternative=alternative, check_capacity=~alternative | checking
+    )
+    found = jax.lax.cond(
         alternative,
-        lambda: progress.available | early_game_semantics.actions_available(
+        lambda: early_game_semantics.actions_available(
             complete_ordinary(
                 restore(evidence, available=progress.available), query.ids, query.legal
             )
         ),
-        lambda: progress.available,
+        lambda: jnp.zeros_like(progress.available),
     )
-    return ActionProgress(cursor + 1, available, ~alternative, evidence)
+    # A preliminary witness repeats this cursor with full admission. Only that
+    # confirmation can end a game's search; the original action is always exact.
+    pending = found & ~checking
+    available = progress.available | (found & checking)
+    cursor += jnp.where(jnp.any(pending), 0, 1)
+    return ActionProgress(cursor, available, pending, ~alternative, evidence)
 
 
 def _evaluate_actions(
@@ -236,7 +249,8 @@ def _evaluate_actions(
     template = jax.eval_shape(calculate, original, alternative=jnp.bool_(False))
     empty = jax.tree.map(lambda value: jnp.zeros(value.shape, value.dtype), template)
     progress = ActionProgress(
-        jnp.int32(0), jnp.zeros_like(enabled), jnp.bool_(False), empty
+        jnp.int32(0), jnp.zeros_like(enabled), jnp.zeros_like(enabled),
+        jnp.bool_(False), empty
     )
     completed = jax.lax.while_loop(
         lambda current: ~current.done,

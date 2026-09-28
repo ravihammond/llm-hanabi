@@ -25,7 +25,7 @@ class RuleKind(enum.IntEnum):
 
     Use each integer to select one entry in the last dimension of a
     rule-result array. The values also set display order; final decisions
-    give any Violation priority over every Follow result.
+    give any unexcused Violation priority over every Follow result.
     """
 
     FOCUSED_CLUE = 0
@@ -94,8 +94,8 @@ def reduce_hierarchy(
     Args:
         rule_follow: Boolean Follow facts with a final axis in RuleKind
             order.
-        rule_violation: Boolean Violation facts with the same shape as
-            rule_follow.
+        rule_violation: Boolean unexcused Violation facts, after per-interpretation
+            exceptions, with the same shape as rule_follow.
 
     Returns:
         HierarchyResult with the rule axis removed. Any Violation suppresses

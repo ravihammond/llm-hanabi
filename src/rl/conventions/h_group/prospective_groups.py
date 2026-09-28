@@ -8,91 +8,10 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import clue_routes
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import route_replacement
-from rl.conventions.h_group import route_store
 from rl.conventions.h_group import semantic_queries
-
-
-def _replacement_fits(pre, grounding, meanings, available, row):
-    """Count a tight clue's current records using the committed insertion policy.
-
-    Args:
-        pre: Flattened candidate facts identifying the focus and active rows.
-        grounding: Original shared route bank and candidate coordinates.
-        meanings: Direct, connected, and Save alternatives for these candidates.
-        available: Globally unused route slots for each candidate.
-        row: Candidate and observer coordinate being checked.
-
-    Returns:
-        Whether this observer's net additional records fit the available space.
-    """
-    # Inspect one observer bank; never replicate storage across the catalogue.
-    game, variant = grounding.query_coordinates[row]
-    bank = grouped_grounding.select_query_bank(grounding.program.state, game, variant)
-    original_count = jnp.sum(bank.route_variant_bits != 0)
-    working = route_store.extend_routes(bank, hsm_types.MAX_CONNECTION_LANES + 4)
-    incoming = jax.tree.map(lambda value: value[row][None], meanings)
-    all_identities = jnp.full((1,), (1 << hsm_types.NUM_IDENTITIES) - 1, jnp.uint32)
-    working = clue_routes.insert_group(
-        working, pre.focus_card_id[row][None], incoming,
-        jnp.ones((1,), jnp.bool_), jnp.ones((1,), jnp.uint32),
-        all_identities, all_identities, route_store.available_group_id(bank),
-    )
-    additional = jnp.sum(working.route_variant_bits != 0) - original_count
-    return ~working.capacity_overflow[0] & (additional <= available[row])
-
-
-def replacement_capacity(pre, grounding, direct, plan, save, ordinary):
-    """Check replacement storage when a clue may reclaim or split old records.
-
-    Args:
-        pre: Candidate facts identifying the focus and active rows.
-        grounding: Original shared route bank and candidate coordinates.
-        direct: Proposed immediate Play identities.
-        plan: Proposed complete connection prescriptions.
-        save: Proposed protective meanings.
-        ordinary: Existing free-slot admission result for each candidate.
-
-    Returns:
-        Admission flags accounting for replacement and equivalent-group reuse.
-    """
-    # Query a small card lookup instead of expanding records across the catalogue.
-    if grounding.program is None:
-        return ordinary
-    splits = route_replacement.candidate_split_memberships(grounding.program.state)
-    game, variant = grounding.query_coordinates.T
-    focus = jnp.clip(pre.focus_card_id, 0, hsm_types.MAX_CARDS - 1)
-    observer_bit = jnp.left_shift(jnp.uint32(1), variant.astype(jnp.uint32))
-    may_split = (splits[game, focus] & observer_bit) != 0
-    needed = (~ordinary | may_split) & pre.active & (pre.action_kind >= 2)
-    meanings = clue_routes.FocusMeanings(direct, plan, save)
-
-    def inspect(row):
-        """Inspect only a candidate that needs to reclaim existing records.
-
-        Args:
-            row: Flattened candidate and observer coordinate.
-
-        Returns:
-            This candidate's capacity result without mutating persistent state.
-        """
-        # Both paths return a Boolean; the temporary bank never escapes.
-        return jax.lax.cond(
-            needed[row],
-            lambda: _replacement_fits(
-                pre, grounding, meanings, pre.view.route_slots_available, row
-            ),
-            lambda: ordinary[row],
-        )
-
-    return jax.lax.cond(
-        jnp.any(needed), lambda: jax.lax.map(inspect, jnp.arange(ordinary.size)),
-        lambda: ordinary,
-    )
 
 
 def _write_touches(bank, cards, masks):
@@ -169,7 +88,7 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
 
 
 def _repair_incoming(
-    program, query, cards, touches, focus, unconditional, plan, touch_baseline,
+    program, query, cards, touches, filters, focus, unconditional, plan, touch_baseline,
     retained_conditional,
 ):
     """Require each new meaning to fit a complete retained explanation.
@@ -178,7 +97,8 @@ def _repair_incoming(
         program: Shared original game, Route, and physical-card bank.
         query: Scalar prepared recipient MatchingQuery.
         cards: Recipient Stable Card IDs [H].
-        touches: New trusted useful-touch masks [H].
+        touches: Group promises followed by independent touch masks [G+1, H].
+        filters: Focus identities belonging to each proposed group [G].
         focus: Incoming canonical focus Stable Card ID.
         unconditional: Incoming immediate Play and Save union.
         plan: All incoming connection prescriptions.
@@ -194,7 +114,6 @@ def _repair_incoming(
     game, variant = query.coordinates
     retained_routes = program.state.route_identity_mask.shape[1]
     bank = grouped_grounding.prepare_query_bank(program.state, game, variant)
-    bank = _write_touches(bank, cards, touches)
     frame = semantic_queries._query_frame(
         bank, query.owner, query.domains, query.valid, query.capacities
     )
@@ -208,13 +127,13 @@ def _repair_incoming(
     return _repair_incoming_queries(
         incoming, frame, literal, program.physical[game][None],
         program.unreachable[game][None], query.owner, retained_routes, forced,
-        touch_baseline, retained_conditional,
+        touch_baseline, retained_conditional, cards, touches, filters, focus,
     )
 
 
 def _repair_incoming_queries(
     bank, frame, literal, physical, unreachable, owner, retained_routes, forced,
-    touch_baseline, retained_conditional,
+    touch_baseline, retained_conditional, cards, touches, filters, focus,
 ):
     """Check independent touches and incoming meanings through one repair loop.
 
@@ -229,6 +148,10 @@ def _repair_incoming_queries(
         forced: Boolean Route mask selecting the incoming extension.
         touch_baseline: Ordinary independent-touch feasibility.
         retained_conditional: Whether touches require retained-group repair.
+        cards: Recipient Stable Card IDs [H].
+        touches: Group promises followed by independent touch masks [G+1, H].
+        filters: Focus identity groups [G].
+        focus: Incoming stable focus card ID.
 
     Returns:
         Immediate/Save support, per-connection support, independent touch
@@ -241,24 +164,31 @@ def _repair_incoming_queries(
         touch_baseline,
         jnp.asarray(False),
     )
+    # Identical side consequences still use one union query. Only a meaningful
+    # side difference requires the bounded sequence of separate explanations.
+    distinct = jnp.any((filters != 0)[:, None] & (cards != focus)[None] & (
+        touches[:-1] != touches[-1]
+    ))
+    filters = jnp.where(distinct, filters, jnp.where(
+        jnp.arange(filters.size) == 0, hsm_types.FULL_IDENTITY_MASK, 0
+    ))
+    touches = jnp.where(distinct, touches, touches[-1])
 
     def repair(index, accumulated):
         """Check touches before collecting each incoming meaning's support.
 
         Args:
-            index: Zero for independent touches or one for incoming meanings.
+            index: Zero for independent touches, then one index per meaning group.
             accumulated: Separate support masks, touch validity, and overflow.
 
         Returns:
             Updated answers without retaining banks or matching workspaces.
         """
         unconditional, connections, touch_feasible, overflow = accumulated
-        checking_meanings = index == 1
-        # Incoming facts apply to both checks; incoming Routes apply only later.
-        selected = bank.replace(
-            route_variant_bits=jnp.where(
-                checking_meanings | ~forced[None], bank.route_variant_bits, 0
-            )
+        checking_meanings = index > 0
+        group = jnp.maximum(index - 1, 0)
+        selected = _select_incoming_group(
+            bank, cards, touches, filters, group, forced, checking_meanings,
         )
         result = grouped_grounding.repair_query_frame(
             selected, frame, literal, physical, unreachable, owner,
@@ -267,25 +197,56 @@ def _repair_incoming_queries(
         )
         # Touches need only existence; meanings still collect complete support.
         # Never use touch support as the witness or prerequisite for meanings.
+        incoming = result.focus_masks[retained_routes:]
         return (
-            jnp.where(
-                checking_meanings, result.focus_masks[retained_routes], unconditional
-            ),
-            jnp.where(
-                checking_meanings, result.focus_masks[retained_routes + 1:], connections
-            ),
-            jnp.where(checking_meanings, touch_feasible, result.grounding.feasible),
+            unconditional | jnp.where(checking_meanings, incoming[0], 0),
+            connections | jnp.where(checking_meanings, incoming[1:], 0),
+            jnp.where(checking_meanings,
+                      touch_feasible | (distinct & jnp.any(incoming != 0)),
+                      result.grounding.feasible),
             overflow | result.overflow,
         )
 
     # Ordinary touch feasibility is already exact without retained group repair.
     start = jnp.where(retained_conditional, jnp.int32(0), jnp.int32(1))
     # An empty incoming group adds no constraints beyond the completed touch proof.
-    end = 1 + jnp.any(forced & (bank.route_variant_bits[0] != 0)).astype(jnp.int32)
+    count = jnp.max(jnp.where(filters != 0, jnp.arange(filters.size) + 1, 0))
+    end = 1 + jnp.where(jnp.any(forced & (bank.route_variant_bits[0] != 0)), count, 0)
     return jax.lax.fori_loop(start, end, repair, initial)
 
 
-def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditional, baseline):
+def _select_incoming_group(bank, cards, touches, filters, group, forced, meanings):
+    """Pair one group's focus restrictions with that group's side promises.
+
+    Args:
+        bank: One scalar retained bank with reserved incoming routes.
+        cards: Recipient stable card IDs.
+        touches: Meaning-group touches followed by the independent touch vector.
+        filters: Focus restrictions for those meaning groups.
+        group: Selected meaning-group index.
+        forced: Incoming-route flags on the full route axis.
+        meanings: Whether to enable incoming meanings rather than touches alone.
+
+    Returns:
+        A temporary bank containing precisely this query's correlated facts.
+    """
+    # Retained routes never inherit the new focus filter. The independent query
+    # has no incoming routes, while each meaning keeps its own exact touches.
+    bank = _write_touches(bank, cards, jnp.where(meanings, touches[group], touches[-1]))
+    masks = bank.route_identity_mask & jnp.where(
+        forced[None], filters[group], hsm_types.FULL_IDENTITY_MASK
+    )
+    return bank.replace(
+        route_identity_mask=masks,
+        route_variant_bits=jnp.where(
+            (meanings | ~forced[None]) & (masks != 0), bank.route_variant_bits, 0
+        ),
+    )
+
+
+def accepted_meanings(
+    pre, analysis, grounding, recipient, touches, filters, unconditional, baseline,
+):
     """Use joint group repair only where relationships require it.
 
     Args:
@@ -293,7 +254,8 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         analysis: Incoming clue meanings and complete connection prescriptions.
         grounding: Original shared constraints and recipient matching geometry.
         recipient: Prepared literal recipient witness.
-        touches: Trusted incoming useful-touch masks [N, H].
+        touches: Group promises followed by independent touch masks [N, G+1, H].
+        filters: Focus restrictions for each proposed group [N, G].
         unconditional: Packed immediate Play and Save unions [N].
         baseline: Ordinary unconditional support and independent touch validity.
 
@@ -334,7 +296,7 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         return jax.lax.cond(
             required[row],
             lambda: _repair_incoming(
-                program, query, cards[row], touches[row], pre.focus_card_id[row],
+                program, query, cards[row], touches[row], filters[row], pre.focus_card_id[row],
                 unconditional[row], plan, baseline[1][row], conditional[row],
             ),
             lambda: (baseline[0][row], jnp.zeros_like(plan.identity_mask),

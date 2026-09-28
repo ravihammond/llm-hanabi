@@ -871,19 +871,18 @@ def test_duplicate_trash_is_certain_where_the_identity_is_possible(
 def test_good_touch_uses_pre_clue_recipient_trash_knowledge(
     known_before: bool,
 ) -> None:
-    """Check that a clue cannot create its own side-touch excuse.
+    """Keep prior-trash Good Touch separate from independent chop protection.
 
     Give a red clue touching an R2 focus and a played R1 side card. Vary whether
-    the recipient already knows the side is Trash, then check that only prior
-    knowledge makes the clue follow.
+    the recipient already knows the side is Trash. Prior knowledge determines
+    Good Touch, while the valid chop Play permits either clue.
 
     Args:
         known_before: Whether the side card is already known to be the played R1
             before the clue.
     """
 
-    # Inspect the recipient’s knowledge before the clue and reject a side-touch excuse
-    # created by that clue.
+    # Preserve the recipient's uncertainty until the proposed red clue is assessed.
     environment = jaxmarl.make(
         "hanabi", num_agents=2, shuffle_player_order=False
     )
@@ -902,13 +901,19 @@ def test_good_touch_uses_pre_clue_recipient_trash_knowledge(
     machine = h_group.HSM(game_topology.Topology.standard(2))
     state = machine.initialize(authority)
 
-    result = jax.jit(machine.evaluate_actions)(
-        state, authority, jnp.asarray([[10]]), jnp.asarray([[True]])
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        state, authority, jnp.asarray([[10]]), jnp.asarray([[True]]),
+        machine.topology,
     )
 
-    assert result.follows.tolist() == [[known_before]]
-    assert result.violations.tolist() == [[not known_before]]
-    assert result.capacity_overflow.tolist() == [[False]]
+    # Chop protection excuses bad side touch without rewriting its independent fact.
+    assert profiled.evidence.good_touch.tolist() == [[known_before]]
+    assert profiled.evidence.save_principle.tolist() == [[True]]
+    assert profiled.result.follows.tolist() == [[True]]
+    assert profiled.result.violations.tolist() == [[False]]
+    assert profiled.result.capacity_overflow.tolist() == [[False]]
 
 
 def _duplicate_discard_case(mixed_support: bool) -> tuple[object, ...]:

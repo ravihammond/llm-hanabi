@@ -239,8 +239,9 @@ def passed_clue_state(state, views, response):
         jnp.zeros_like(opportunity),
     )
     complete = ~state.capacity_overflow[:, None] & ~views.capacity_overflow
-    return _retain_explanations(
-        state, membership, membership & ~(missed & complete[..., None])
+    return observer_state.retain_route_groups(
+        state, group_choices.group_keys(state), membership,
+        membership & ~(missed & complete[..., None]),
     )
 
 
@@ -291,29 +292,6 @@ def _missed_responses(state, views, response, keys, opportunity, answered):
     return opportunity & tentative & ~answered
 
 
-def _retain_explanations(state, membership, keep):
-    """Remove rejected meanings and any variants that lost an entire clue group.
-
-    Args:
-        state: Original route, guard, and Good Touch storage.
-        membership: Original usable route memberships shaped [B, V, R].
-        keep: Surviving route memberships on the same coordinates.
-
-    Returns:
-        State retaining coherent route, guard, and Good Touch memberships.
-    """
-    # An explanation may lose a sibling, but may not silently lose its whole clue.
-    keys = jnp.broadcast_to(group_choices.group_keys(state)[:, None], membership.shape)
-    surviving_group = mask_reductions.lookup(keys, keep.astype(jnp.uint32), keys) != 0
-    retained_variants = ~jnp.any(membership & ~surviving_group, axis=-1)
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(membership.shape[1], dtype=jnp.uint32))
-    removed = mask_reductions.union(
-        jnp.where(membership & ~keep, bits[None, :, None], jnp.uint32(0)), axis=1
-    )
-    changed = state.replace(route_variant_bits=state.route_variant_bits & ~removed)
-    return observer_state.retain_variants(changed, retained_variants, membership.shape[1])
-
-
 def resolve_responses(state, views, response, action_kind, card_id, transition):
     """Retain clue explanations consistent with an original finesse response.
 
@@ -351,7 +329,7 @@ def resolve_responses(state, views, response, action_kind, card_id, transition):
     failed = jnp.any(overflow | views.capacity_overflow, axis=-1)
     complete = enabled[:, None] & ~failed[:, None]
     keep = membership & (~complete[..., None] | compatible)
-    retained = _retain_explanations(state, membership, keep).replace(
+    retained = observer_state.retain_route_groups(state, keys, membership, keep).replace(
         capacity_overflow=state.capacity_overflow | failed
     )
     resolved, parents = response_partitions.preserve_correlations(

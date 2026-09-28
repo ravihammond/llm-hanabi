@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import clue_analysis
+from rl.conventions.h_group import clue_completion
 from rl.conventions.h_group import clue_meaning_groups
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import good_touch_semantics
@@ -60,18 +61,17 @@ def _touch_identity_masks(
         useful-touch promise is created for that slot.
     """
     geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
-    useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
     accepted = geometry.newly_touched & good_touch_trusted[:, None]
     # The zero-filter lane checks Good Touch without imposing a focus meaning.
     focus_filters = jnp.where(
         identity_filters != 0, identity_filters, hsm_types.FULL_IDENTITY_MASK
     )
-    focus = geometry.card_ids[:, None] == pre.focus_card_id[:, None, None]
-    restrictions = jnp.where(
-        focus, focus_filters[..., None], hsm_types.FULL_IDENTITY_MASK
-    )
+    useful = clue_completion.touch_masks(pre, analysis, focus_filters)
+    # Independent touch queries retain the original, unconditioned side facts.
+    useful = jnp.where(identity_filters[..., None] == 0,
+                       analysis.good_touch.useful_identity_masks[:, None, 0], useful)
     return jnp.where(
-        accepted[:, None], useful[:, None] & restrictions, jnp.uint32(0)
+        accepted[:, None], useful & recipient_masks[:, None], jnp.uint32(0)
     )
 
 
@@ -301,7 +301,7 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
     )
 
 
-def _accepted_meanings(pre, analysis, grounding, recipient, touches):
+def _accepted_meanings(pre, analysis, grounding, recipient, touches, filters):
     """Validate each meaning with its own complete assignment support.
 
     Args:
@@ -309,7 +309,8 @@ def _accepted_meanings(pre, analysis, grounding, recipient, touches):
         analysis: Incoming immediate, Save, and connected meanings.
         grounding: Shared original constraints and matching geometry.
         recipient: Prepared literal recipient witness.
-        touches: Independent trusted useful-touch masks [N, H].
+        touches: Group promises followed by independent touch masks [N, G+1, H].
+        filters: Proposed focus meaning groups [N, G].
 
     Returns:
         Unconditional masks, connection masks, touch feasibility, and overflow.
@@ -321,10 +322,10 @@ def _accepted_meanings(pre, analysis, grounding, recipient, touches):
         jnp.where(lanes, hsm_types.IDENTITY_BITS, 0), axis=-1
     )
     baseline = _ordinary_meaning_support(
-        pre, grounding, recipient, touches, unconditional
+        pre, grounding, recipient, touches[:, -1], unconditional
     )
     return prospective_groups.accepted_meanings(
-        pre, analysis, grounding, recipient, touches, unconditional, baseline,
+        pre, analysis, grounding, recipient, touches, filters, unconditional, baseline,
     )
 
 
@@ -381,9 +382,6 @@ def project_clue_promises(
     guards, valid, filters, _ = clue_meaning_groups.semantic_partitions(
         pre, analysis, pre.active
     )
-    guards = guards[:, :semantic_group_limit]
-    valid = valid[:, :semantic_group_limit]
-    filters = filters[:, :semantic_group_limit]
     literal_guards, literal_feasible, observer_applies = (
         recipient_grounding.literal_observer_guards(pre, grounding, recipient)
     )
@@ -396,15 +394,16 @@ def project_clue_promises(
         pre, analysis, recipient_masks, promise_filters, good_touch_trusted
     )
     unconditional, connections, touch_feasible, overflow = _accepted_meanings(
-        pre, analysis, grounding, recipient, touch_identity_masks[:, -1]
+        pre, analysis, grounding, recipient, touch_identity_masks,
+        jnp.where(valid, filters, 0),
     )
     supported = unconditional | mask_reductions.union(connections, axis=-1)
     filters &= supported[:, None]
     valid &= (filters != 0) & recipient.feasible[:, None] & ~overflow[:, None]
     return hsm_types.CluePromiseProjection(
-        guards,
-        valid,
-        filters,
+        guards[:, :semantic_group_limit],
+        valid[:, :semantic_group_limit],
+        filters[:, :semantic_group_limit],
         literal_guards, literal_feasible, observer_applies,
         recipient_masks, recipient.feasible,
         touch_identity_masks[:, :semantic_group_limit],
@@ -440,37 +439,41 @@ def _reject_unsafe_connections(
     )
     return analysis.replace(
         good_touch_follow=analysis.good_touch_follow & ~connection_bad,
-        good_touch_violation=analysis.good_touch_violation | connection_bad,
+        unexcused_good_touch_violation=(
+            analysis.unexcused_good_touch_violation | connection_bad
+        ),
     )
 
 
 def condition_clue_analysis(
     analysis: clue_analysis.ClueAnalysis,
     projection: hsm_types.CluePromiseProjection,
+    pre: hsm_types.PreAction,
 ) -> clue_analysis.ClueAnalysis:
     """Remove clue meanings that have no valid card assignment.
 
-    Narrow immediate Plays and Saves by their unconditional support, and each
-    connection by its own complete assignment support. Keep Good Touch following
-    only when its independent promise check succeeds, and add a violation when
-    an earlier following result fails that check.
+    Narrow immediate Plays and named Saves by their unconditional support, and
+    each connection by its complete assignment support. Preserve chop protection
+    from either accepted kind of meaning. Keep Good Touch following only when
+    its independent promise check succeeds.
 
     Args:
         analysis: Unconditioned clue evidence with N flattened rows.
         projection: Prospective promise results for those same rows and
             meanings.
+        pre: Original clue geometry used to apply only validated completion facts.
 
     Returns:
         New ClueAnalysis restricted to identities in valid projection groups.
         Direct Play, connections, and every Save class lose unsupported lanes;
-        original focus support remains for classification. Independent Good
+        aggregate protection retains accepted connected Plays. Original focus
+        support remains for classification. Independent Good
         Touch infeasibility removes its Follow and adds a Violation when it
         previously followed. The original analysis and capacity evidence are
         unchanged.
     """
 
-    # Narrow immediate Plays and Saves by their unconditional support, and each connection
-    # by its own complete assignment support.
+    # Keep each meaning's support separate before combining chop protection.
     supported = mask_reductions.union(
         jnp.where(projection.valid, projection.identity_filters, 0), axis=-1
     )
@@ -480,9 +483,16 @@ def condition_clue_analysis(
     masks = plan.identity_mask & projection.connection_masks & supported[:, None]
     plan = plan.replace(valid=plan.valid & (masks != 0), identity_mask=masks)
     connected = mask_reductions.union(jnp.where(plan.valid, masks, 0), axis=-1)
+    completion = analysis.completion_focus_mask & connected
+    good_touch = clue_completion.project_good_touch(
+        pre.view, pre, analysis.good_touch, completion
+    )
+    # A connected play protects chop without becoming an unconditional Save.
+    connected_lanes = (connected[:, None] & hsm_types.IDENTITY_BITS) != 0
+    protected_lanes = allowed | connected_lanes
     save = analysis.save.replace(
-        valid=analysis.save.valid & allowed,
-        protective=analysis.save.protective & allowed,
+        valid=analysis.save.valid & protected_lanes,
+        protective=analysis.save.protective & protected_lanes,
         five_class=analysis.save.five_class & allowed,
         two_class=analysis.save.two_class & allowed,
         critical_class=analysis.save.critical_class & allowed,
@@ -497,13 +507,14 @@ def condition_clue_analysis(
         capacity_ok=analysis.capacity_ok & ~projection.capacity_overflow,
         direct_play_lanes=analysis.direct_play_lanes & allowed,
         connection_plan=plan,
-        connection_lanes=(connected[:, None] & hsm_types.IDENTITY_BITS) != 0,
+        connection_lanes=connected_lanes,
+        completion_focus_mask=completion,
+        good_touch=good_touch,
         save=save,
         good_touch_follow=(
-            analysis.good_touch_follow & projection.good_touch_feasible
-        ),
-        good_touch_violation=(
-            analysis.good_touch_violation | good_touch_failed
+            good_touch.follow & projection.good_touch_feasible
         ),
     )
+    # Only protection that survives assignment validation can excuse side touches.
+    conditioned = clue_analysis.apply_save_exception(conditioned, good_touch_failed)
     return _reject_unsafe_connections(conditioned)

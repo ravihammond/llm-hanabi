@@ -13,175 +13,100 @@ rows; insertion uses one row per game.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import clue_routes
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import identity_masks
+from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
-from rl.conventions.h_group import route_state
-from rl.conventions.h_group import route_store
 
 
-def _recipient_focus_support(
-    pre: hsm_types.PreAction,
-    identity_filter: jax.Array,
-    recipient_masks: jax.Array,
-) -> jax.Array:
-    """Read the recipient's possible focus identities for this group.
+class ClueInsertion(NamedTuple):
+    """Carry only validated facts needed to store a clue's explanations.
 
-    Find the focus card's current hand slot through its Stable Card ID. Read
-    that slot from the recipient's identity masks, then keep only identities
-    allowed by the group's focus filter.
-
-    Args:
-        pre: One focused PreAction per game, with current hand IDs [B, P, H].
-        identity_filter: uint32 group focus-identity filters shaped [B].
-        recipient_masks: uint32 recipient-hand support shaped [B, H].
-
-    Returns:
-        uint32 support shaped [B]. The focus slot is found through Stable Card
-        IDs and clipped before gathering; callers must disable missing focuses.
+    Attributes:
+        active: Active clue rows [N].
+        focus: Stable focus card IDs [N].
+        cards: Recipient stable card IDs [N, H].
+        meanings: Accepted direct, connected, and named Save focus meanings.
+        recipient_support: Recipient focus possibilities [N].
+        touches: Validated useful-card promises [N, G, H].
+        filters: Focus identities for each group [N, G].
     """
 
-    # Find the focus card's current hand slot through its Stable Card ID.
-    _, slots = route_state.card_owner_and_slot(pre.view.hand_card_ids)
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    focus_slot = slots[
-        batch, jnp.clip(pre.focus_card_id, 0, hsm_types.MAX_CARDS - 1)
-    ]
-    support = jnp.take_along_axis(
-        recipient_masks,
-        jnp.clip(focus_slot, 0, recipient_masks.shape[1] - 1)[:, None],
-        axis=1,
-    )[:, 0]
-    return support & identity_filter
+    active: jax.Array
+    focus: jax.Array
+    cards: jax.Array
+    meanings: clue_routes.FocusMeanings
+    recipient_support: jax.Array
+    touches: jax.Array
+    filters: jax.Array
 
 
-def _insert_good_touch_facts(
-    state: hsm_types.HSMState,
-    pre: hsm_types.PreAction,
-    enabled: jax.Array,
-    variant_bits: jax.Array,
-    touch_masks: jax.Array,
-) -> hsm_types.HSMState:
-    """Add useful-card promises for the recipient's touched slots.
-
-    Read the recipient's current Stable Card IDs, then visit each hand slot. For
-    an enabled slot with a nonempty validated identity mask, add or merge a Good
-    Touch fact using the exact child membership bits.
+def prepare_insertion(pre, analysis, projection):
+    """Prepare compact insertion facts once, before visiting observer children.
 
     Args:
-        state: Batched state with compact Good Touch storage.
-        pre: One clue PreAction per game, identifying the recipient hand.
-        enabled: Boolean insertion gates shaped [B].
-        variant_bits: uint32 exact child membership bitsets shaped [B].
-        touch_masks: uint32 validated useful-identity masks shaped [B, H].
+        pre: Original clue and observer coordinates [N].
+        analysis: Validated focus and connection meanings.
+        projection: Exact recipient support and group-specific useful promises.
 
     Returns:
-        A new state after a bounded JAX loop over recipient hand slots. Each
-        nonempty enabled mask becomes a fact for that slot's Stable Card ID.
-        Identical facts merge memberships; insufficient storage records
-        overflow.
+        Compact facts with the same N parent rows and existing group axes.
     """
+    # Only the recipient's cards and focus support are needed inside insertion.
+    rows = jnp.arange(pre.active.size)
+    target = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
+    cards = pre.view.hand_card_ids[rows, target]
+    focus = (cards == pre.focus_card_id[:, None]) & (cards >= 0)
+    support = mask_reductions.union(jnp.where(
+        focus, projection.recipient_masks, jnp.uint32(0)
+    ), axis=-1)
+    return ClueInsertion(
+        pre.active & (pre.action_kind >= 2), pre.focus_card_id, cards,
+        clue_routes.FocusMeanings(
+            analysis.direct_play_lanes, analysis.connection_plan, analysis.save
+        ),
+        support, projection.touch_identity_masks, projection.identity_filters,
+    )
 
-    # Read the recipient's current Stable Card IDs, then visit each hand slot.
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    max_player = pre.view.hand_card_ids.shape[1] - 1
-    target = jnp.clip(pre.target_player.astype(jnp.int32), 0, max_player)
-    cards = pre.view.hand_card_ids[batch, target]
 
-    def insert(slot: int, carry: hsm_types.HSMState) -> hsm_types.HSMState:
-        """Add the useful-card fact for the current recipient slot.
+def _insert_good_touch_facts(state, cards, enabled, variant_bits, touch_masks):
+    """Store useful-card promises using their exact child memberships.
 
-        Read the captured card ID and useful-identity mask at this slot. Pass
-        them to the shared Good Touch store only when the slot is enabled and
-        its mask is nonempty, then return the carried state.
+    Args:
+        state: Bounded convention storage for B games.
+        cards: Recipient stable card IDs [B, H].
+        enabled: Following clue flags [B].
+        variant_bits: Allocated child memberships [B].
+        touch_masks: This group's validated useful identities [B, H].
+
+    Returns:
+        Updated storage with merged facts or an explicit capacity failure.
+    """
+    # Visit recipient slots without gathering full hands or matching evidence.
+    def insert(slot, carry):
+        """Merge one recipient slot's useful promise into bounded storage.
 
         Args:
-            slot: Scalar hand-slot index supplied by the enclosing JAX loop.
-            carry: Batched state after earlier recipient slots were processed.
+            slot: Recipient hand position.
+            carry: Storage after earlier recipient slots.
 
         Returns:
-            A new state with the slot's enabled, nonempty fact merged or stored
-            using the captured exact variant membership.
+            Storage with this fact inserted and any overflow retained.
         """
-
-        # Read the captured card ID and useful-identity mask at this slot.
+        # Identical card-and-mask facts share storage across interpretations.
         return observer_state.insert_good_touch_facts(
-            carry,
-            valid=enabled & (touch_masks[:, slot] != 0),
-            card_id=cards[:, slot],
-            identity_mask=touch_masks[:, slot],
+            carry, valid=enabled & (touch_masks[:, slot] != 0),
+            card_id=cards[:, slot], identity_mask=touch_masks[:, slot],
             variant_bits=variant_bits,
         )
 
     return jax.lax.fori_loop(0, cards.shape[1], insert, state)
-
-
-def _apply_identity_group(
-    state: hsm_types.HSMState,
-    pre: hsm_types.PreAction,
-    analysis: clue_analysis.ClueAnalysis,
-    variant_bits: jax.Array,
-    follows: jax.Array,
-    touch_identity_masks: jax.Array,
-    identity_filter: jax.Array,
-    recipient_masks: jax.Array,
-    group_id: jax.Array,
-) -> hsm_types.HSMState:
-    """Add the facts and Routes for one accepted focus-identity group.
-
-    Enable only following active clues with allocated child memberships. Read
-    the recipient's focus support, add the group's useful-touch facts, then add
-    its direct Play, connection, and Save Routes.
-
-    Args:
-        state: Batched state with child memberships already allocated.
-        pre: One selected parent PreAction per game.
-        analysis: Corresponding parent ClueAnalysis with B rows.
-        variant_bits: uint32 allocated child memberships shaped [B].
-        follows: Boolean trusted-following gates shaped [B].
-        touch_identity_masks: Validated useful-touch masks shaped [B, H].
-        identity_filter: uint32 group focus-identity filters shaped [B].
-        recipient_masks: uint32 accepted recipient-hand support shaped [B, H].
-        group_id: Shared clue-group IDs shaped [B].
-
-    Returns:
-        A new state with useful-touch facts followed by focus Routes. Insertion
-        requires follows, an active clue row, and nonzero child membership.
-        Capacity failures remain sticky for the enclosing atomic update.
-    """
-
-    # Enable only following active clues with allocated child memberships.
-    enabled = (
-        follows & pre.active & (pre.action_kind >= 2) & (variant_bits != 0)
-    )
-    recipient_support = _recipient_focus_support(
-        pre, identity_filter, recipient_masks
-    )
-    state = _insert_good_touch_facts(
-        state,
-        pre,
-        enabled,
-        variant_bits,
-        touch_identity_masks,
-    )
-    return clue_routes.insert_group(
-        state,
-        pre.focus_card_id,
-        clue_routes.FocusMeanings(
-            analysis.direct_play_lanes, analysis.connection_plan, analysis.save
-        ),
-        enabled,
-        variant_bits,
-        identity_filter,
-        recipient_support,
-        group_id,
-    )
 
 
 def retain_literal_clue_knowledge(
@@ -316,51 +241,30 @@ def prepare_following_clue_variants(
     )
 
 
-def apply_following_clue(
-    state: hsm_types.HSMState,
-    pre: hsm_types.PreAction,
-    analysis: clue_analysis.ClueAnalysis,
-    follows: jax.Array,
-    membership: jax.Array,
-    touch_identity_masks: jax.Array,
-    identity_filter: jax.Array,
-    recipient_masks: jax.Array,
-    group_id: jax.Array,
-) -> hsm_types.HSMState:
-    """Add the stored meanings of one prepared clue child.
-
-    Pass the selected parent's analysis and the child's memberships, focus
-    filter, and useful-card masks to the shared group insertion helper. It adds
-    the enabled facts and Routes and records any storage failure in the returned
-    state.
+def apply_following_clue(state, insertion, follows, membership, group, group_id):
+    """Store one allocated explanation using its validated compact facts.
 
     Args:
-        state: Batched state with exact child memberships already allocated.
-        pre: One selected parent PreAction per game.
-        analysis: Corresponding parent ClueAnalysis with B leading rows.
-        follows: Boolean trusted-following gates shaped [B].
-        membership: uint32 exact allocated child memberships shaped [B].
-        touch_identity_masks: Validated useful-touch masks shaped [B, H].
-        identity_filter: uint32 child focus-identity filters shaped [B].
-        recipient_masks: uint32 accepted recipient-hand support shaped [B, H].
-        group_id: Shared clue-group IDs shaped [B].
+        state: Bounded storage with child memberships already allocated.
+        insertion: Selected parent insertion facts, one row per game.
+        follows: Following parent flags [B].
+        membership: Exact allocated child memberships [B].
+        group: Selected meaning-group positions [B].
+        group_id: Shared clue-group IDs [B].
 
     Returns:
-        A new state with enabled active clue meanings merged or inserted into
-        compact facts and Routes. Empty memberships insert nothing. Storage
-        failures set overflow; the caller owns complete semantic rollback.
+        Storage containing this group's useful promises and focus routes.
+        Failure sets overflow; the enclosing update owns atomic rollback.
     """
-
-    # Pass the selected parent's analysis and the child's memberships, focus filter, and
-    # useful-card masks to the shared group insertion helper.
-    return _apply_identity_group(
-        state,
-        pre,
-        analysis,
-        membership,
-        follows,
-        touch_identity_masks,
-        identity_filter,
-        recipient_masks,
-        group_id,
+    # Select the matching focus filter and side promises together.
+    rows = jnp.arange(follows.size)
+    identity_filter = insertion.filters[rows, group]
+    touches = insertion.touches[rows, group]
+    enabled = follows & insertion.active & (membership != 0)
+    state = _insert_good_touch_facts(
+        state, insertion.cards, enabled, membership, touches
+    )
+    return clue_routes.insert_group(
+        state, insertion.focus, insertion.meanings, enabled, membership,
+        identity_filter, insertion.recipient_support & identity_filter, group_id,
     )

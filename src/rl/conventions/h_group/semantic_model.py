@@ -176,7 +176,8 @@ def _clue_rule_bits(
         only clue-related rule columns populated. Focused Clue follows when all
         supported focus identities are recognized and violates when none are;
         mixed support remains undecided. Insufficient clue capacity suppresses
-        these bits. Active actor filtering occurs during variant reduction.
+        these bits. Good Touch violations remain independent of Save protection;
+        exceptions and active actor filtering apply during variant reduction.
     """
     # Keep clue meaning evidence separate from response-priority vetoes.
     supported = analysis.supported_focus_lanes
@@ -204,13 +205,15 @@ def _clue_rule_bits(
         is_clue & focus_valid & analysis.good_touch_follow & capacity_ok
     )
     follows = follows.at[:, int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)].set(
-        jnp.any(analysis.save.valid & recognized, axis=1) & capacity_ok
+        clue_analysis.save_principle_follow(analysis) & capacity_ok
     )
     violations = violations.at[:, int(rule_hierarchy.RuleKind.FOCUSED_CLUE)].set(
         focus_violation
     )
     violations = violations.at[:, int(rule_hierarchy.RuleKind.GOOD_TOUCH)].set(
-        focus_valid & analysis.good_touch_violation & capacity_ok
+        focus_valid & capacity_ok & (
+            analysis.good_touch.violation | analysis.unexcused_good_touch_violation
+        )
     )
     return follows, violations
 
@@ -270,15 +273,37 @@ def _variant_rules(
     return rule_follow, rule_violation, reasons
 
 
+def _decision_rule_violations(variant_work):
+    """Apply side-touch protection without changing independent rule evidence.
+
+    Args:
+        variant_work: Rule evidence and conditioned clue facts for each variant.
+
+    Returns:
+        Per-variant rule violations that still prevent the action from following.
+    """
+    # Protection belongs to one interpretation and cannot excuse failed proofs.
+    analysis = variant_work.analysis
+    excused = (
+        analysis.side_bad_save_override
+        & ~analysis.unexcused_good_touch_violation
+    )
+
+    # Keep the original facts intact for the canonical snapshot and its consumers.
+    violations = variant_work.rule_violations
+    good_touch = int(rule_hierarchy.RuleKind.GOOD_TOUCH)
+    return violations.at[:, good_touch].set(violations[:, good_touch] & ~excused)
+
+
 def _reduce_variants(
     variant_work: _VariantWork, shape: tuple[int, int, int]
 ) -> hsm_types.HSMClassification:
     """Combine rule results from the actor's active variants.
 
-    Keep Follow only when every active actor variant agrees, and keep a
-    Violation when any active actor variant establishes it. Apply the rule
-    priorities, then clear both result masks if a relevant variant reports
-    insufficient storage.
+    Resolve side-touch protection within each actor variant. Keep Follow only
+    when every active actor variant agrees, and keep a Violation when any
+    active actor variant establishes an unexcused failure. Apply rule priorities,
+    then clear both masks if a relevant variant reports insufficient storage.
 
     Args:
         variant_work: Rule evidence and safe facts with N flattened rows.
@@ -291,15 +316,14 @@ def _reduce_variants(
         such variant sets overflow and suppresses both classification masks for
         that action.
     """
-    # Only the acting player's surviving interpretations decide
-    # classification.
+    # Resolve protection inside each interpretation before combining actor views.
     batch_size, action_width, _ = shape
     flat_active = variant_work.pre.active & (
         variant_work.pre.view.outer_observer == variant_work.pre.view.subject_player
     )
     active = flat_active.reshape(shape)
     rules_shape = shape + (len(rule_hierarchy.RuleKind),)
-    rule_violations = variant_work.rule_violations.reshape(rules_shape)
+    rule_violations = _decision_rule_violations(variant_work).reshape(rules_shape)
     universal = rule_hierarchy.all_actor_variants(
         variant_work.rule_follows, variant_work.pre, shape
     )
@@ -354,6 +378,7 @@ def _classify_projected_actions(
     context: _BoundaryFacts,
     *,
     actor_only: bool = False,
+    check_capacity: bool = True,
 ) -> ClassificationWork:
     """Classify prepared actions before the Early Game discard check.
 
@@ -372,6 +397,7 @@ def _classify_projected_actions(
         actor_only: Whether only actor classifications are needed. When true,
             deactivate non-actor observers and keep one unsplit clue group; this
             work cannot supply receiver children during advancement.
+        check_capacity: Whether the candidate needs complete storage admission.
 
     Returns:
         ClassificationWork with boolean result masks [B, A], flattened variant
@@ -386,7 +412,8 @@ def _classify_projected_actions(
         topology,
         context.clue_context,
         actor_only,
-        semantic_group_limit=(1 if actor_only else clue_promises.MAX_SEMANTIC_GROUPS),
+        semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
+        check_capacity=check_capacity,
     )
     return _complete_action_classification(
         views, pre, analysis, clue_projection, value, action_ids, legal_mask, context
@@ -449,6 +476,47 @@ def _complete_action_classification(
         jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
         context.response,
     )
+
+
+def _qualifying_action(views, actions, ids, legal, topology, context):
+    """Find a semantic witness before proving that its complete storage fits.
+
+    Args:
+        views: Already solved boundary views shared by both checks.
+        actions: One candidate action per game.
+        ids: Matching canonical action identifiers.
+        legal: Enabled authority-legal candidates.
+        topology: Static game geometry.
+        context: Shared boundary convention facts.
+
+    Returns:
+        Per-game availability after ordinary semantics and exact admission.
+    """
+    # Most candidates fail ordinary rules. Only possible witnesses need every
+    # observer's storage proof; both passes use the same convention classifier.
+    def inspect(stage, possible):
+        """Complete one proof stage for candidates still able to qualify.
+
+        Args:
+            stage: Zero for semantics, one for full storage admission.
+            possible: Games whose candidate survived the preceding stage.
+
+        Returns:
+            Games whose candidate also passes this stage.
+        """
+        # An empty first result skips the more expensive second classification.
+        return jax.lax.cond(
+            jnp.any(possible),
+            lambda: early_game_semantics.actions_available(
+                _classify_projected_actions(
+                    views, actions, ids, legal & possible[:, None], topology,
+                    context, actor_only=True, check_capacity=stage != 0,
+                )
+            ),
+            lambda: possible,
+        )
+
+    return jax.lax.fori_loop(0, 2, inspect, jnp.any(legal, axis=1))
 
 
 def _scan_actions_available(
@@ -522,16 +590,9 @@ def _scan_actions_available(
         outstanding = enabled & ~available
         found = jax.lax.cond(
             jnp.any(tile_legal & outstanding[:, None]),
-            lambda: early_game_semantics.actions_available(
-                _classify_projected_actions(
-                    views,
-                    tile_actions,
-                    tile_ids,
-                    tile_legal & outstanding[:, None],
-                    topology,
-                    context,
-                    actor_only=True,
-                )
+            lambda: _qualifying_action(
+                views, tile_actions, tile_ids, tile_legal & outstanding[:, None],
+                topology, context,
             ),
             lambda: jnp.zeros_like(available),
         )

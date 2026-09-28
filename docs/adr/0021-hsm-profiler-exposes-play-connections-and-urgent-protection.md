@@ -10,7 +10,7 @@ amended_by:
 # HSM Profiler Exposes Play Connections and Urgent Protection
 
 ADR 0024 retains zero-based HSM Hand Slots and compact explanations for Play
-Connections and urgent protection only in Boundary Catalogue Inspection when
+Connections and chop protection only in Boundary Catalogue Inspection when
 those facts are relevant to an action.
 
 Discard, play, and clue-focus card coordinates use zero-based HSM Hand Slots;
@@ -26,11 +26,25 @@ also require a new Prompt report Prompt. Direct evidence for a play action
 still requires current Play readiness. The existing mechanism labels and
 clue explanations remain unchanged.
 
-Save Principle represents urgent protection under the Level-1 hierarchy. Good
-Touch independently evaluates newly touched cards. An urgent save with an
-exact, valid focus may excuse side Bad Touch only when no clean opposite
-color or rank clue protects the same focus. Focus Bad Touch is never excused,
-and any remaining violation wins in the final classification.
+Save Principle independently records a supported Play or Save focused on chop.
+Play protection requires the focus identity to have no other copy observable to
+the giver, including another slot in the recipient's hand. Named Saves retain
+their existing eligibility, including Two Save's double-chop exception.
+Save Principle eligibility stays outside comparisons of stored clue meanings,
+so it cannot split otherwise identical Play prescriptions.
+Good Touch independently evaluates newly touched cards. Its rule-level Violation
+remains true when Save Principle excuses a bad side touch; only the final verdict
+applies that exception, separately within each interpretation. Valid chop protection
+excuses side Bad Touch even when a clean opposite color or rank clue exists;
+known Trash elsewhere does not disable a valid chop Play. Named Save subtypes
+retain their own eligibility rules. Focus Bad Touch and unsafe connections are
+never excused. A required finesse still overrides the clue, while its factual
+Save Principle flag remains true. Every other remaining violation wins in the
+final classification. This amends the previous urgent-only, clean-alternative
+restriction without changing the profiler's fields or presentation.
+Losing Save protection does not veto an independently valid clue. In particular,
+the existing Good Touch exception for a sole useful focus identity and its
+redundant side copy remains unchanged.
 
 Exact explanation rows, masks, colors, and tensor projections are private
 presentation details. ADR 0022 limits the presented catalogue to legal actions.

@@ -70,6 +70,8 @@ def test_save_does_not_rescue_a_speculative_giver_connection(save_class):
     assert int(meanings.immediate_play[0, 0]) == immediate
     assert int(meanings.delayed_play[0, 0]) == 0
     assert int(getattr(meanings, f"{save_class}_save")[0, 0]) == saved
+    # Each genuine named Save also supplies independent chop protection.
+    assert result.evidence.save_principle.tolist() == [[True]]
 
 
 def _multistage_giver_boundary(known):

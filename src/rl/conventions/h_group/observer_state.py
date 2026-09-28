@@ -628,6 +628,31 @@ def retain_variants(
     )
 
 
+def retain_route_groups(state, keys, membership, keep):
+    """Retire an interpretation when none of its original clue explanations survive.
+
+    Args:
+        state: Current route, guard, and useful-touch storage.
+        keys: Original clue-group and focus keys [B, R].
+        membership: Original relevant route memberships [B, V, R].
+        keep: Surviving memberships on the same coordinates.
+
+    Returns:
+        State retaining coherent routes, hand guards, and useful-touch facts.
+    """
+    # Losing one alternative is harmless; losing an entire clue explanation
+    # also invalidates the side promises and hand assumptions attached to it.
+    keys = jnp.broadcast_to(keys[:, None], membership.shape)
+    surviving = mask_reductions.lookup(keys, keep.astype(jnp.uint32), keys) != 0
+    retained = ~jnp.any(membership & ~surviving, axis=-1)
+    bits = jnp.uint32(1) << jnp.arange(membership.shape[1], dtype=jnp.uint32)
+    removed = mask_reductions.union(jnp.where(
+        membership & ~keep, bits[None, :, None], jnp.uint32(0)
+    ), axis=1)
+    changed = state.replace(route_variant_bits=state.route_variant_bits & ~removed)
+    return retain_variants(changed, retained, membership.shape[1])
+
+
 def condition_revealed_variants(
     state: hsm_types.HSMState,
     *,

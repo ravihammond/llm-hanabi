@@ -837,6 +837,56 @@ def test_selected_chop_checks_alternatives_independently_in_a_batch():
 
 
 @pytest.mark.jax
+def test_available_clue_requires_storage_before_blocking_early_chop():
+    """Confirm each game's useful clue fits before counting it as available."""
+    # The same R1 clue is useful in both games. Repeated valid R4 facts leave
+    # no free promise row in the first game and exactly one in the second.
+    original = semantic_cases.authority_boundary(
+        2, {0: (3, 8, 13, 18, 23), 1: (0, 9, 14, 19, 24)},
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    authority = jax.tree.map(lambda value: jnp.concatenate((value, value)), original)
+    authority = authority.replace(
+        info_tokens=jnp.zeros_like(authority.info_tokens).at[:, 0].set(1),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(2))
+    state = machine.initialize(authority)
+    occupied = jnp.arange(hsm_types.MAX_GOOD_TOUCH_FACTS)[None] < (
+        hsm_types.MAX_GOOD_TOUCH_FACTS - jnp.arange(2)[:, None]
+    )
+    state = state.replace(
+        good_touch_card_id=jnp.where(
+            occupied, state.hand_card_ids[:, 0, 0, None], state.good_touch_card_id
+        ),
+        good_touch_identity_mask=jnp.where(occupied, jnp.uint32(1 << 3), 0),
+        good_touch_variant_bits=jnp.where(occupied, jnp.uint32(3), 0),
+    )
+
+    # The ordinary unclued R4 remains chop despite its retained useful promise.
+    # A preliminary R1 witness must not bypass the first game's failed admission.
+    actions = jnp.zeros((2, 1), dtype=jnp.int32)
+    legal = jnp.ones_like(actions, dtype=jnp.bool_)
+    profiled = _discard_catalogue(2)(state, authority, actions, legal)
+    candidate = jax.jit(machine.evaluate_actions)(state, authority, actions, legal)
+    assert profiled.evidence.chop.tolist() == [[True], [True]]
+    assert profiled.evidence.actions_available.tolist() == [False, True]
+    assert candidate.follows.tolist() == [[True], [False]]
+    assert candidate.violations.tolist() == [[False], [True]]
+    assert candidate.capacity_overflow.tolist() == [[False], [False]]
+    for observed, expected in zip(
+        jax.tree.leaves(candidate), jax.tree.leaves(profiled.result)
+    ):
+        assert jnp.array_equal(observed, expected)
+
+    # Real advancement uses the same confirmed availability for each game.
+    _, selected = semantic_cases.selected_turn(state, authority, 0, num_players=2)
+    for field in ("follows", "violations", "capacity_overflow"):
+        assert jnp.array_equal(
+            getattr(selected, field), getattr(candidate, field)[:, 0]
+        )
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize(
     "action_ids, expected_follows",
     [

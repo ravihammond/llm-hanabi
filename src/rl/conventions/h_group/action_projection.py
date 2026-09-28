@@ -24,6 +24,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
+from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hand_geometry
@@ -127,7 +128,7 @@ def _clue_boundary_views(views, context):
     return apply_clue_responses(views, context.responses)
 
 
-def build_clue_pre(views, context, actions, legal_mask, actor_only):
+def build_clue_pre(views, context, actions, legal_mask, actor_only, check_capacity=True):
     """Prepare clue focus while keeping non-clue rows on the original boundary.
 
     Args:
@@ -136,6 +137,7 @@ def build_clue_pre(views, context, actions, legal_mask, actor_only):
         actions: Decoded action facts with game and action axes.
         legal_mask: Authority legality and request enablement.
         actor_only: Whether only acting-observer interpretations are requested.
+        check_capacity: Whether admission needs every observer's storage facts.
 
     Returns:
         Action facts whose focus and views share the same clue consequences.
@@ -151,7 +153,9 @@ def build_clue_pre(views, context, actions, legal_mask, actor_only):
         views.variant_active.shape[1],
     )).reshape(-1) & pre.view.variant_active
     giver = pre.view.outer_observer == pre.view.subject_player
-    return pre.replace(active=active & (~jnp.asarray(actor_only) | giver))
+    tight = check_capacity & clue_storage.needs_full_views(views.grounding.program.state)
+    tight = jnp.repeat(tight, legal_mask.shape[1] * views.variant_active.shape[1])
+    return pre.replace(active=active & (~jnp.asarray(actor_only) | giver | tight))
 
 
 def _empty_last_axis(value: jax.Array) -> jax.Array:
@@ -582,7 +586,7 @@ def condition_action_clues(
         literal_overflow=literal_overflow,
         semantic_group_limit=semantic_group_limit,
     )
-    return clue_promises.condition_clue_analysis(analysis, projection), projection
+    return clue_promises.condition_clue_analysis(analysis, projection, pre), projection
 
 
 def action_grounding(
@@ -676,7 +680,8 @@ def project_response_boundary(
     )
     project = functools.partial(
         authority.project_prepared_actions_with_cache, prepared=prepared,
-        all_outer=all_outer, variant_limit=variant_limit,
+        all_outer=all_outer | clue_storage.needs_full_views(state)[:, None],
+        variant_limit=variant_limit,
         project_observer_finesses=project_observer_finesses,
     )
     shapes = jax.eval_shape(project, state, query_cache=query_cache)
@@ -822,6 +827,7 @@ def prepare_action_clues(
     original_giver_trust=None,
     establish_giver_trust=True,
     include_context_overflow=False,
+    check_capacity=True,
 ):
     """Prepare exact clue evidence for catalogue or scheduled action requests.
 
@@ -837,14 +843,15 @@ def prepare_action_clues(
         establish_giver_trust: Whether this request may establish new trust.
         include_context_overflow: Whether required-identity overflow belongs in
             the conditional projection instead of the original boundary views.
+        check_capacity: Whether to finish storage admission for this candidate.
 
     Returns:
-        Action facts, conditioned meanings, promise projection, and raw Minimum
+        Action facts, conditioned meanings, promise projection, and Minimum
         Value. Each request uses its own recipient restrictions and witnesses.
     """
     # Keep unchanged boundary facts separate from the action's fresh proof.
     shape = legal_mask.shape + (views.variant_active.shape[1],)
-    pre = build_clue_pre(views, context, actions, legal_mask, actor_only)
+    pre = build_clue_pre(views, context, actions, legal_mask, actor_only, check_capacity)
     clue_views = _clue_boundary_views(views, context)
     context = expand_action_context(
         context.good_touch, views.variant_active.shape, legal_mask.shape[1]
@@ -856,10 +863,6 @@ def prepare_action_clues(
     analysis = clue_analysis.analyze_clue(
         pre.view, pre, topology, context,
         recipient_grounding.interpretation_pre(pre, recipient, masks),
-        grounding,
-    )
-    value = rule_hierarchy.all_actor_variants(
-        early_game_semantics.minimum_clue_value(pre, analysis), pre, shape
     )
     analysis, projection = condition_action_clues(
         clue_views,
@@ -874,5 +877,11 @@ def prepare_action_clues(
         semantic_group_limit=semantic_group_limit,
         original_giver_trust=original_giver_trust,
         establish_giver_trust=establish_giver_trust,
+    )
+    analysis = clue_storage.condition_capacity(
+        grounding.program.state, pre, analysis, projection, legal_mask.shape,
+        enabled=check_capacity)
+    value = rule_hierarchy.all_actor_variants(
+        early_game_semantics.minimum_clue_value(pre, analysis, projection), pre, shape
     )
     return pre, analysis, projection, value

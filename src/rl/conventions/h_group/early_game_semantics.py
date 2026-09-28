@@ -17,13 +17,15 @@ import jax.numpy as jnp
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import mask_reductions
 
 if TYPE_CHECKING:
     from rl.conventions.h_group import semantic_model
 
 
 def minimum_clue_value(
-    pre: hsm_types.PreAction, analysis: clue_analysis.ClueAnalysis
+    pre: hsm_types.PreAction, analysis: clue_analysis.ClueAnalysis,
+    projection: hsm_types.CluePromiseProjection,
 ) -> jax.Array:
     """Check whether a clue gets a new useful card or Finesse step.
 
@@ -33,7 +35,8 @@ def minimum_clue_value(
 
     Args:
         pre: Flattened safe action inputs, one row per action interpretation.
-        analysis: Canonical clue analysis before final promise conditioning.
+        analysis: Canonical clue analysis after final promise conditioning.
+        projection: The same validated interpretation groups used for advancement.
 
     Returns:
         Boolean [rows] Minimum Value facts. A clue qualifies through a newly
@@ -44,9 +47,17 @@ def minimum_clue_value(
     # Find newly touched recipient cards that can be useful and are not known Trash.
     geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
     good_touch = analysis.good_touch
+    useful = good_touch.useful_identity_masks[:, 1]
+    # Completion's side consequences come from the accepted group, just as they
+    # do for storage. Ordinary clues retain their independent value diagnostic.
+    validated = mask_reductions.union(jnp.where(
+        projection.valid[..., None], projection.touch_identity_masks, 0
+    ), axis=1)
+    useful = jnp.where(analysis.completion_focus_mask[:, None] != 0,
+                       useful & validated, useful)
     newly_useful = (
         geometry.newly_touched
-        & (good_touch.useful_identity_masks[:, 1] != 0)
+        & (useful != 0)
         & ~good_touch.known_trash_by_card
     )
     plan = analysis.connection_plan

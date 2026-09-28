@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import connection_semantics
+from rl.conventions.h_group import clue_completion
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
@@ -58,7 +59,7 @@ def _stage_promises(view, pre, plan):
     return masks, trash, fallback
 
 
-def _safe_lane(values, literal_domains, new, existing_counts):
+def _safe_lane(values, literal_domains, new, existing_counts, completed):
     """Keep a complete connection's focus meanings that need no bad supplier.
 
     Args:
@@ -66,6 +67,7 @@ def _safe_lane(values, literal_domains, new, existing_counts):
         literal_domains: Literal side-touch identities shaped [rows, hand size].
         new: Newly useful literal side cards, shaped like literal_domains.
         existing_counts: Pre-clue protected-card counts shaped [rows, 25].
+        completed: Focus identities whose explanation accounts for the side stack.
 
     Returns:
         Accepted focus identity masks, preserving the lower recipient fallback.
@@ -78,12 +80,18 @@ def _safe_lane(values, literal_domains, new, existing_counts):
     bad, _ = good_touch_semantics.useful_card_masks(
         domains, newly_useful, existing_counts, trash_masks
     )
+    # Completion excuses a collision with a redundant side, never an unsafe
+    # supplier or a duplicate of an independent promise or another stage.
+    stage_bad, _ = good_touch_semantics.useful_card_masks(
+        stage_masks, stage_masks != 0, existing_counts, trash
+    )
 
     # A lower fallback promises only the focus itself, so it needs no extra supplier.
     bad_stage = bad[:, new.shape[-1]:] != 0
     self_supply = jnp.where(fallback, stage_masks, jnp.uint32(0))
     rejected = mask_reductions.union(
-        jnp.where(bad_stage, focus[:, None] & ~self_supply, jnp.uint32(0)),
+        jnp.where(bad_stage, focus[:, None] & ~self_supply & ~completed[:, None], 0)
+        | jnp.where(stage_bad != 0, focus[:, None] & ~self_supply, 0),
         axis=-1,
     )
     return focus & ~rejected
@@ -117,10 +125,11 @@ def safe_focus_masks(
     literal_domains = jnp.where(focused, jnp.uint32(0), geometry.source_identity_masks)
     new = geometry.newly_touched & ~good_touch.known_trash_by_card & ~focused
     stages, trash, fallback = _stage_promises(view, pre, plan)
+    completed = clue_completion.completed_focus_masks(view, pre, plan, geometry, context)
     values = (plan.identity_mask, stages, trash, fallback)
     accepted = jax.lax.map(
         lambda lane: _safe_lane(
-            lane, literal_domains, new, context.existing_gotten_counts
+            lane, literal_domains, new, context.existing_gotten_counts, completed
         ),
         jax.tree.map(lambda value: jnp.swapaxes(value, 0, 1), values),
     )

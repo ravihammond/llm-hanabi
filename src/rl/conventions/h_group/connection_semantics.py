@@ -951,8 +951,8 @@ def _conditional_focus_masks(pre, plan, lower, identity_mask):
 def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
     """Mark every identity that has a valid connection plan.
 
-    Compare each valid plan's retained focus mask with the full list of card
-    identities. Combine matching plans into one true-or-false flag per identity.
+    Combine valid plans while their identities remain packed, then expand that
+    union into one true-or-false flag per identity.
 
     Args:
         plan: Connection plan with identity_mask and valid shaped [T, L].
@@ -960,14 +960,12 @@ def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
     Returns:
         Boolean supported-identity membership shaped [T, 25].
     """
-    # Expose supported focus meanings on the shared identity axis.
-    return jnp.any(
-        plan.valid[:, :, None]
-        & (
-            (plan.identity_mask[:, :, None] & hsm_types.IDENTITY_BITS) != 0
-        ),
+    # Union compact masks before expanding, avoiding a plan-by-identity array.
+    supported = mask_reductions.union(
+        jnp.where(plan.valid, plan.identity_mask, jnp.uint32(0)),
         axis=1,
     )
+    return (supported[:, None] & hsm_types.IDENTITY_BITS) != 0
 
 
 def unique_connection_count(plan: ConnectionPlan) -> jax.Array:
