@@ -136,6 +136,16 @@ readiness. Existing prospective clue resolution continues to supply gotten
 status, focus, Good Touch, minimum value, and connector reuse through its shared
 clue context; an observation does not replace that context.
 
+ADR 0027's deferred-finesse establishment is a real selected-transition rule,
+not an observation-label promotion. When the owner supplies the connection's
+established prerequisite and the complete observer-safe proof establishes the
+remaining original supplier, ordinary retained routes express the owner's
+known obligation. The canonical card then carries its existing `finesse` and
+stage-gated readiness meanings. Gotten status, clue planning, and action
+verdicts consume that same route-derived knowledge. No new snapshot field,
+display category, JSON round-trip, or presentation inference is introduced;
+genuinely conditional connections retain their existing representation.
+
 Both presentation consumers read observations from the canonical card through
 the shared adapter. The terminal labels the selected observer's
 evidence separately, allowing both lines on the same card:

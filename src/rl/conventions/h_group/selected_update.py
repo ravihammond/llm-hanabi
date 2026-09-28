@@ -20,11 +20,13 @@ import jax.numpy as jnp
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_update
+from rl.conventions.h_group import deferred_finesse
 from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
+from rl.conventions.h_group import response_queries
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 from rl.conventions.h_group import route_support
@@ -499,6 +501,8 @@ def selected_lifecycle(
     each game. Remove impossible interpretations, update Routes using each
     view's selected candidates, and end Early Game when the public transition
     calls for it. Return the updated state and the selected action fields.
+    Establish deferred same-owner obligations from their original complete proof
+    before returning the surviving connections.
 
     Args:
         state: Batched state at the selected-action boundary.
@@ -529,6 +533,12 @@ def selected_lifecycle(
     )
     # Resolve once, before public progress or clue refinement changes the cohort.
     if resolve_response:
+        eligible = deferred_finesse.eligible_routes(
+            state, work.views, selected_pre, transition
+        )
+        evidence, overflow = response_queries.deferred_suppliers(
+            state, work.views, eligible, (selected_pre.actor, selected_pre.card_id)
+        )
         working, parents = finesse_resolution.resolve_responses(
             working, work.views, work.response,
             selected_pre.action_kind, selected_pre.card_id, transition,
@@ -544,6 +554,10 @@ def selected_lifecycle(
         & (working.variant_outer[:, :work.shape[2]] >= 0),
         jax.tree.map(lambda value: _response_parent_values(value, parents), work.response),
     )
+    if resolve_response:
+        lifecycle = deferred_finesse.establish(
+            state, lifecycle, parents, evidence, overflow, transition
+        )
     lifecycle = advance_early_game(lifecycle, transition)
     return lifecycle, selected_pre, parents
 

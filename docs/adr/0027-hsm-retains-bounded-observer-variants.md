@@ -47,6 +47,24 @@ Minimum Value, including Save Principle clues.
 Successful intermediate dependencies advance the Route rather than completing
 its focus. This adds no persistent state or public note kind.
 
+A successful established Play prerequisite can establish its owner's deferred
+finesse on a different original card. The original, observer-safe complete
+explanations must agree on that owner's unique visible supplier; an earlier
+unresolved blocker, competing visible supplier, unsupported connection, or
+incomplete proof prevents establishment. A later hypothetical supplier in the
+observer's hidden hand does not prevent this inference: the convention assumes
+the owner knows the established deferred obligation. The finesse must have
+been unready before the prerequisite play. Failed or unrelated plays, and a
+prerequisite supplied by another owner, do not establish it.
+
+The real transition narrows the existing original response window for only
+the proven observer memberships. Stable card references, other prerequisites,
+unrelated alternatives, and candidate positions remain intact. Ordinary
+promise compilation then establishes the finesse, readiness, gotten status,
+and reusable supplier evidence; neither presentation nor a separate belief
+path promotes it. Refinement shares the existing atomic allocation and
+overflow rollback and adds no persistent history or state fields.
+
 Clue planning can reuse a conditional response when giving the clue passes the
 actor's current response opportunity and leaves exactly one supported supplier
 in the complete original window. Planning and real advancement share the same

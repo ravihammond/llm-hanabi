@@ -33,6 +33,8 @@ class GroupedSupport(NamedTuple):
             support separately; an identity useful in one choice remains useful.
         observation_masks: Optional observer-established finesse masks [P, H]
             for a scalar repair or [B, V, P, H] for the outer/self results.
+        deferred_candidates: Optional original candidate bits [R] agreed across
+            complete explanations of a same-owner prerequisite play.
     """
 
     grounding: copy_grounding.GroundedDomains
@@ -41,6 +43,7 @@ class GroupedSupport(NamedTuple):
     overflow: jax.Array
     useful_masks: jax.Array | None = None
     observation_masks: jax.Array | None = None
+    deferred_candidates: jax.Array | None = None
 
 
 class GroupedQueryCache(NamedTuple):

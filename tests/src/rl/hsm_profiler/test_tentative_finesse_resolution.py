@@ -178,16 +178,22 @@ def test_predecessor_play_preserves_emilys_finesse(
     # Alice still has no established fallback duty on her actual next turn.
     after = runtime.inspect().snapshot
     assert after["observer_seat"] == 0
+    # Alice retains the same established supplier after its prerequisite succeeds.
+    emily_g2 = after["hands"][4]["cards"][2]
+    assert emily_g2["card_id"] == original["card_id"]
+    assert emily_g2["meanings"]["finesse"] == ["G2"]
+    assert emily_g2["ready"]["finesse"] == ["G2"]
+    assert profiler_notes.format_card_note(emily_g2) == "[f][g2]"
     assert after["hands"][0]["cards"][3]["meanings"]["finesse"] == []
     assert after["required_finesse_cards"] == []
     assert not bool(jnp.any(views.capacity_overflow))
 
 
 @pytest.mark.jax
-def test_alices_fallback_keeps_emilys_original_card_reference(
+def test_alices_fallback_resolves_when_emily_supplies_the_prerequisite(
     runtime: BoundaryRuntime,
 ) -> None:
-    """Keep Alice's conditional G2 paired with Emily across the prerequisite play.
+    """Resolve Alice's conditional G2 when Emily establishes her original supplier.
 
     Args:
         runtime: Fresh seed-one game using shared compiled operations.
@@ -214,29 +220,51 @@ def test_alices_fallback_keeps_emilys_original_card_reference(
             conditions.identity_masks[0, active, 0].reshape(-1).tolist(),
             conditions.blocker_card_ids[0, active, 0].reshape(-1).tolist(),
         ))
-        assert {pair for pair in pairs if pair[1] & (1 << 11)} == {
-            (candidate, 1 << 11, blocker)
-        }
+        expected = {(candidate, 1 << 11, blocker)} if blocker_slot == 3 else set()
+        assert {pair for pair in pairs if pair[1] & (1 << 11)} == expected
         notes, ready = semantic_test_fixtures.observer_card_notes(views, 0)
         assert int(notes[0, 3, hsm_types.CardNoteKind.FINESSE]) == 0
         assert int(ready[0, 3, 2]) == 0
-        assert int(notes[4, blocker_slot, hsm_types.CardNoteKind.FINESSE]) == 0
+        assert int(notes[4, blocker_slot, hsm_types.CardNoteKind.FINESSE]) == (
+            0 if blocker_slot == 3 else 1 << 11
+        )
         assert int(runtime.state.hand_card_ids[0, 4, blocker_slot]) == blocker
         assert not bool(jnp.any(views.capacity_overflow))
 
-    # The acting-Alice snapshot resolves the same blocker to its current slot.
+    # The acting-Alice snapshot now relies on Emily without retaining a fallback.
     snapshot = runtime.inspect().snapshot
-    assert snapshot["hands"][0]["cards"][3]["conditions"] == [{
-        "meaning": "finesse", "identities": ["G2"],
-        "condition": {
-            "kind": "non_response", "card_id": blocker, "seat": 4, "hand_slot": 2,
-        },
-    }]
+    assert snapshot["hands"][0]["cards"][3]["conditions"] == []
     assert snapshot["required_finesse_cards"] == []
     assert profiler_notes.format_card_note(snapshot["hands"][0]["cards"][3]) == ""
     assert not next(row for row in snapshot["actions"] if row["action_id"] == 7)[
         "follows"
     ]
+
+
+@pytest.mark.jax
+def test_deferred_finesse_stays_established_for_bob_and_cathy(runtime):
+    """Preserve the established green connection through both later perspectives.
+
+    Args:
+        runtime: Fresh seed-one game with shared production executables.
+    """
+    # Emily supplies G1 before Alice gives Donald the same five-save as the report.
+    for action in (28, 4, 21, 45, 7, 6, 5, 33, 40, 6):
+        runtime.advance(action)
+    original = runtime.snapshot()["hands"][4]["cards"][2]["card_id"]
+
+    # Bob and then Cathy keep the same G2 supplier and the connected G3 focus.
+    for action, observer, bob_slot in ((42, 1, 3), (5, 2, 2)):
+        assert runtime.advance(action) == {"follows": True, "violations": False}
+        snapshot = runtime.inspect().snapshot
+        emily = snapshot["hands"][4]["cards"][2]
+        bob = snapshot["hands"][1]["cards"][bob_slot]
+        assert snapshot["observer_seat"] == observer
+        assert emily["card_id"] == original
+        assert emily["meanings"]["finesse"] == ["G2"]
+        assert emily["ready"]["finesse"] == ["G2"]
+        assert bob["meanings"]["play"] == ["G3"]
+        assert bob["meanings"]["good_touch"] == ["G3"]
 
 
 @pytest.mark.jax

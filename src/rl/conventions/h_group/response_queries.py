@@ -10,6 +10,7 @@ from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import semantic_queries
 
 
@@ -94,3 +95,138 @@ def supported_explanations(state, views, supporting, enabled):
     supported, witnesses, overflow = jax.lax.map(visit, jnp.arange(enabled.size))
     shape = enabled.shape + unchanged.shape
     return supported.reshape(shape), witnesses.reshape(shape), overflow.reshape(enabled.shape)
+
+
+def _deferred_support(state, views, eligible, played, game, variant):
+    """Prove a deferred supplier in the original outer observer's own frame.
+
+    Args:
+        state: Original shared connection bank.
+        views: Original literal matching witnesses and safe geometry.
+        eligible: Successful prerequisite route flags [B, R].
+        played: Acting seats and original played cards, each [B].
+        game: Original game index.
+        variant: Original observer variant index.
+
+    Returns:
+        Agreed original supplier bits [R] and explicit traversal overflow.
+    """
+    # Hide the observer's entire hand, using their own saved matching witness.
+    bank = grouped_grounding.select_query_bank(state, game, variant)
+    grounding = views.grounding
+    owner = bank.variant_outer[0, 0]
+    frame = semantic_queries._query_frame(
+        bank, owner, grounding.observer_domains[game, variant],
+        grounding.observer_valid[game, variant],
+        grounding.observer_capacities[game, variant],
+    )
+    literal = copy_grounding.GroundedDomains(
+        frame.domains,
+        grounding.observer_feasible[game, variant][None, None, None],
+        grounding.observer_matching[game, variant][None, None, None],
+    )
+    result = grouped_grounding.repair_query_frame(
+        bank, frame, literal, grounding.program.physical[game][None],
+        grounding.program.unreachable[game][None], owner,
+        forced_routes=eligible[game],
+        deferred_play=tuple(value[game] for value in played),
+    )
+    complete = result.grounding.feasible & ~result.overflow
+    candidates = jnp.where(eligible[game] & complete, result.deferred_candidates, 0)
+    return candidates, result.overflow
+
+
+def deferred_suppliers(state, views, eligible, played):
+    """Check complete explanations only for real deferred prerequisite plays.
+
+    Args:
+        state: Original shared routes and observer memberships.
+        views: Original observer-safe boundary and saved matching witnesses.
+        eligible: Original successful prerequisite route flags [B, R].
+        played: Acting seats and original played card IDs, each [B].
+
+    Returns:
+        Agreed supplier bits [B, V, R] and proof overflow [B, V].
+    """
+    # Ordinary turns bypass the extra proof entirely, retaining no history.
+    variants = views.variant_active.shape[1]
+    enabled = views.variant_active & ~views.capacity_overflow
+    enabled &= views.outer_observer != played[0][:, None]
+    membership = observer_state.variant_membership(state.route_variant_bits, variants)
+    enabled &= ~state.capacity_overflow[:, None] & jnp.any(
+        membership & eligible[:, None], axis=-1
+    )
+    empty = jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint8)
+
+    def visit(index):
+        """Read one original observer without copying the bank across variants.
+
+        Args:
+            index: Flattened original game and observer coordinate.
+
+        Returns:
+            This observer's compact supplier agreement and traversal overflow.
+        """
+        # Each scalar repair finishes before the next observer is considered.
+        game, variant = index // variants, index % variants
+        return jax.lax.cond(
+            enabled[game, variant],
+            lambda: _deferred_support(state, views, eligible, played, game, variant),
+            lambda: (empty, jnp.asarray(False)),
+        )
+
+    def collect():
+        """Complete supplier agreement only when an original play needs proof.
+
+        Returns:
+            Candidate agreement and overflow on original observer coordinates.
+        """
+        # Ordinary actions need neither observer visits nor consensus reduction.
+        evidence, overflow = jax.lax.map(visit, jnp.arange(enabled.size))
+        evidence = evidence.reshape(enabled.shape + empty.shape)
+        agreed = _agreed_deferred_candidates(evidence, views)
+        return agreed, overflow.reshape(enabled.shape)
+
+    return jax.lax.cond(
+        jnp.any(enabled), collect,
+        lambda: (jnp.zeros(enabled.shape + empty.shape, jnp.uint8),
+                 jnp.zeros(enabled.shape, jnp.bool_)),
+    )
+
+
+def _agreed_deferred_candidates(evidence, views):
+    """Require an observer's live interpretations to agree on the supplier.
+
+    Args:
+        evidence: Complete explanation agreement for each original variant.
+        views: Original active variants and their physical outer observers.
+
+    Returns:
+        Supplier bits [B, V, R], empty where any live interpretation disagrees.
+    """
+    # Each observer has one public conclusion, even when their hidden hand still
+    # admits several variants. A live interpretation without this duty vetoes it.
+    variants = evidence.shape[1]
+
+    def agree(index):
+        """Intersect one observer's original live proofs without expanding banks.
+
+        Args:
+            index: Original flattened game and variant coordinate.
+
+        Returns:
+            Supplier bits shared by every live interpretation of this observer.
+        """
+        # Inactive interpretations are neutral, while overflow proves nothing.
+        game, variant = index // variants, index % variants
+        same = views.variant_active[game] & (
+            views.outer_observer[game] == views.outer_observer[game, variant]
+        )
+        agreed = jnp.bitwise_and.reduce(jnp.where(
+            same[:, None], evidence[game], jnp.uint8(255)
+        ), axis=0)
+        complete = jnp.any(same) & ~jnp.any(same & views.capacity_overflow[game])
+        return jnp.where(complete, agreed, jnp.uint8(0))
+
+    indices = jnp.arange(evidence.shape[0] * variants)
+    return jax.lax.map(agree, indices).reshape(evidence.shape)

@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import card_notes
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import deferred_finesse
 from rl.conventions.h_group import finesse_observations
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_query_cache
@@ -112,7 +113,7 @@ def repair_query_frame(
     bank, frame, literal, physical, unreachable, owner, *,
     omitted_card_id=None, forced_routes=None, project_duplicate_trash=False,
     feasibility_only=False, supporting_routes=None, stop_after_first=False,
-    project_observer_finesses=False,
+    project_observer_finesses=False, deferred_play=None,
 ):
     """Repair one canonical scalar query through the shared matching boundary.
 
@@ -134,6 +135,7 @@ def repair_query_frame(
             shape. True returns the first witness, not exhaustive support masks.
         project_observer_finesses: Whether exhaustive ordinary queries retain
             observer certainty. Response and existence queries cannot certify it.
+        deferred_play: Optional actor and original played card for deferred proof.
 
     Returns:
         GroupedSupport by default, or (feasible, overflow) Boolean scalars when
@@ -163,6 +165,7 @@ def repair_query_frame(
         project_observer_finesses=(
             project_observer_finesses and supporting_routes is None
         ),
+        deferred_play=deferred_play,
     )
     # A first witness establishes existence, never agreement across explanations.
     if (
@@ -343,7 +346,10 @@ def _useful_card_support(state, grid, raw, repaired, unreachable):
     return jnp.where(grid.valid, useful, 0)[0, 0, 0] & eligible
 
 
-def _empty_support(literal, state, project_duplicate_trash, project_observer_finesses):
+def _empty_support(
+    literal, state, project_duplicate_trash, project_observer_finesses,
+    deferred_play=None,
+):
     """Allocate empty accumulators for one complete frame traversal.
 
     Args:
@@ -351,6 +357,7 @@ def _empty_support(literal, state, project_duplicate_trash, project_observer_fin
         state: One-game Route bank supplying fixed record dimensions.
         project_duplicate_trash: Whether to retain additional useful support.
         project_observer_finesses: Whether to retain compact observer certainty.
+        deferred_play: Optional same-owner prerequisite evidence request.
 
     Returns:
         A scalar-frame GroupedSupport with no claimed identities or meanings.
@@ -369,10 +376,15 @@ def _empty_support(literal, state, project_duplicate_trash, project_observer_fin
         jnp.zeros((cards,), jnp.uint32) if project_duplicate_trash else None,
         jnp.zeros(state.hand_card_ids.shape[1:], jnp.uint32)
         if project_observer_finesses else None,
+        jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint8)
+        if deferred_play is not None else None,
     )
 
 
-def _union_choice(accumulated, repaired, focus, candidates, useful, observations=None):
+def _union_choice(
+    accumulated, repaired, focus, candidates, useful, observations=None,
+    deferred_candidates=None,
+):
     """Accumulate only a complete feasible combination's support.
 
     Args:
@@ -382,6 +394,7 @@ def _union_choice(accumulated, repaired, focus, candidates, useful, observations
         candidates: This choice's original candidate bitsets [R, K].
         useful: Optional useful support on this choice's frame-card coordinates.
         observations: Optional certified observations from this complete choice.
+        deferred_candidates: Optional certified deferred supplier bits [R].
 
     Returns:
         Unioned GroupedSupport retaining one actual matching as a repair seed.
@@ -405,6 +418,10 @@ def _union_choice(accumulated, repaired, focus, candidates, useful, observations
         ),
         None if observations is None else finesse_observations.intersect_choice(
             accumulated.observation_masks, observations, grounding.feasible, feasible
+        ),
+        None if deferred_candidates is None else finesse_observations.intersect_choice(
+            accumulated.deferred_candidates, deferred_candidates,
+            grounding.feasible, feasible,
         ),
     )
 
@@ -435,7 +452,7 @@ def _union_response(accumulated, repaired, focus, candidates, selected, supports
 def _repair_combination(
     index, accumulated, *, state, grid, literal, physical, unreachable, owner,
     omitted_card_id, project_duplicate_trash, feasibility_only, supporting_routes,
-    plan,
+    plan, deferred_play=None,
 ):
     """Compile one complete explanation and add only its compatible support.
 
@@ -453,6 +470,7 @@ def _repair_combination(
         feasibility_only: Whether one complete witness suffices.
         supporting_routes: Optional prescriptions explaining a public response.
         plan: Prepared complete group and candidate choices.
+        deferred_play: Optional actor and played card for deferred supplier proof.
 
     Returns:
         Accumulated ordinary or response support, or this choice's feasibility.
@@ -486,7 +504,12 @@ def _repair_combination(
         observations = finesse_observations.choice_masks(
             state, grid, repaired, physical, selected, established, owner
         )
-    return _union_choice(accumulated, repaired, focus, candidates, useful, observations)
+    deferred = None if deferred_play is None else deferred_finesse.choice_candidates(
+        state, candidates, deferred_play,
+    )
+    return _union_choice(
+        accumulated, repaired, focus, candidates, useful, observations, deferred
+    )
 
 
 @functools.partial(
@@ -498,7 +521,7 @@ def _repair_frame(
     state, grid, literal, physical, unreachable, owner, omitted_card_id,
     forced_choices, *, project_duplicate_trash, feasibility_only=False,
     supporting_routes=None, stop_after_first=False,
-    project_observer_finesses=False,
+    project_observer_finesses=False, deferred_play=None,
 ):
     """Stream complete conditional combinations through the existing matcher.
 
@@ -519,6 +542,7 @@ def _repair_frame(
         stop_after_first: Dynamic request for a first witness in the ordinary
             support shape; only feasibility and overflow are complete in this mode.
         project_observer_finesses: Whether to derive complete observer observations.
+        deferred_play: Optional actor and played card for deferred supplier proof.
 
     Returns:
         GroupedSupport, Boolean (feasible, overflow) for existence queries, or
@@ -542,7 +566,7 @@ def _repair_frame(
         physical=physical, unreachable=unreachable, owner=owner,
         omitted_card_id=omitted_card_id, project_duplicate_trash=project_duplicate_trash,
         feasibility_only=feasibility_only, supporting_routes=supporting_routes,
-        plan=plan,
+        plan=plan, deferred_play=deferred_play,
     )
 
     enabled = literal.feasible[0, 0, 0] & ~plan.overflow
@@ -556,7 +580,8 @@ def _repair_frame(
         )
         return feasible, overflow
     empty = _empty_support(
-        literal, state, project_duplicate_trash, project_observer_finesses
+        literal, state, project_duplicate_trash, project_observer_finesses,
+        deferred_play,
     )._replace(
         overflow=overflow
     )
