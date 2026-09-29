@@ -1,0 +1,160 @@
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check the identities learned from safe, ordered Prompt responses."""
+
+import dataclasses
+
+import jax
+import jax.numpy as jnp
+import pytest
+
+from rl.conventions import h_group
+from rl.conventions.h_group import game_topology
+from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import semantic_model
+from rl.hsm_profiler.runtime import BoundaryRuntime
+from tests.src.rl.conventions.h_group import semantic_test_fixtures
+from tests.src.rl.hsm_profiler import profiler_test_support
+
+
+@pytest.mark.jax
+def test_seed_two_prompt_identifies_bobs_yellow_cards():
+    """Identify Bob's current Y3 prompt and the remaining protected Y5."""
+    # Replay the real clue and the two intervening actions before Bob responds.
+    config = dataclasses.replace(
+        profiler_test_support.boundary_config(num_players=5), seed=2
+    )
+    runtime = BoundaryRuntime(config, measure=False)
+    prefix = (9, 4, 13, 14, 7, 26, 7, 37, 26, 5, 4, 26, 6, 9, 1, 5)
+    for action_id in prefix:
+        runtime.advance(action_id)
+
+    # The leftmost eligible yellow must play safely before Emily's yellow four.
+    report = runtime.inspect()
+    assert report.snapshot["observer_seat"] == 1
+    cards = next(hand["cards"] for hand in report.snapshot["hands"] if hand["seat"] == 1)
+    assert cards[2]["meanings"]["good_touch"] == ["Y3"]
+    assert cards[1]["meanings"]["good_touch"] == ["Y5"]
+    assert cards[2]["ready"]["prompt"] == ["Y3"]
+    assert not report.existing_capacity_overflow
+
+
+@pytest.mark.jax
+def test_giver_cannot_skip_an_unsafe_yellow_prompt_candidate():
+    """Reject a Y4 clue when the supplier would try a yellow five first."""
+    # Bob knows only yellow, so Alice cannot silently skip his leftmost Y5.
+    authority = semantic_test_fixtures.authority_boundary(
+        3,
+        {0: (0, 10, 15, 20, 11), 1: (7, 9, 1, 12, 16),
+         2: (8, 2, 13, 17, 21)},
+        fireworks=(0, 2, 0, 0, 0),
+    )
+    authority = semantic_test_fixtures.after_clue(
+        authority, target=1, color=1, next_player=0
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+
+    # Alice's yellow clue to Emily has no safe connector and no Save meaning.
+    result = jax.jit(machine.evaluate_actions)(
+        state, authority, jnp.asarray([[16]]), jnp.asarray([[True]])
+    )
+    assert result.follows.tolist() == [[False]]
+    assert result.violations.tolist() == [[True]]
+    assert result.capacity_overflow.tolist() == [[False]]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("crossed_colours", (False, True))
+def test_prompt_prefix_plays_enable_later_colour_prerequisites(crossed_colours):
+    """Accept a later prefix only when the earlier one advances its colour.
+
+    Args:
+        crossed_colours: Whether G3 incorrectly depends on the earlier B2 play.
+    """
+    # Bob's rank clues leave both colours possible at each prerequisite rank.
+    machine, authority, state = _multistage_prompt_boundary(1, False)
+    if crossed_colours:
+        authority = authority.replace(
+            player_hands=authority.player_hands.at[0, 1, 1].set(
+                semantic_test_fixtures.card(12)
+            )
+        )
+
+    # The first prompt also plays B2, making B3 safe before the later R3.
+    result = jax.jit(machine.evaluate_actions)(
+        state, authority, jnp.asarray([[15]]), jnp.asarray([[True]])
+    )
+    assert result.follows.tolist() == [[not crossed_colours]]
+    assert result.violations.tolist() == [[crossed_colours]]
+    assert result.capacity_overflow.tolist() == [[False]]
+
+
+def _multistage_prompt_boundary(green_height, extra_prefix):
+    """Arrange saved rank clues before a two-stage red connection.
+
+    Args:
+        green_height: Green's public stack, controlling the prefix's ambiguity.
+        extra_prefix: Whether a second incidental rank-two card precedes R2.
+
+    Returns:
+        The HSM, authority boundary, and earlier clues' broad Good Touch facts.
+    """
+    # Alice can see the safe sequence, while Bob initially knows only ranks.
+    authority = semantic_test_fixtures.authority_boundary(
+        3,
+        {0: (5, 10, 15, 20, 11), 1: (2, 22, 1, 21, 11 if extra_prefix else 8),
+         2: (6, 12, 16, 23, 3)},
+        fireworks=(1, 0, green_height, 0, 1),
+    )
+    for rank in (1, 2):
+        authority = semantic_test_fixtures.after_clue(
+            authority, target=1, rank=rank, next_player=0
+        )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    # Initialization has no clue history; retain the earlier clues' broad promises.
+    count = 5 if extra_prefix else 4
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, :count].set(
+            state.hand_card_ids[0, 1, :count]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :count].set(
+            hsm_types.FULL_IDENTITY_MASK
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :count].set(7),
+    )
+    return machine, authority, state
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("green_height,extra_prefix", ((0, False), (1, False), (1, True)))
+def test_supplier_keeps_safe_multistage_prompt_alternatives(green_height, extra_prefix):
+    """Keep safe prefix alternatives when another colour can also advance.
+
+    Args:
+        green_height: Green's public stack, controlling the prefix's ambiguity.
+        extra_prefix: Whether two prefix cards jointly establish both colours.
+    """
+    # Complete the actual red clue before inspecting its prompted supplier.
+    machine, authority, state = _multistage_prompt_boundary(green_height, extra_prefix)
+    after, update = semantic_test_fixtures.selected_turn(
+        state, authority, 15, num_players=3
+    )
+    assert update.follows.tolist() == [True]
+    assert update.capacity_overflow.tolist() == [False]
+    assert int(jnp.argmax(after.cur_player_idx[0])) == 1
+
+    # Bob's own view must retain the complete blue-prefix interpretation.
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )(
+        update.next_state, after, jnp.asarray([[8]]), jnp.asarray([[True]]),
+        topology=machine.topology,
+    )
+    good_touch = int(hsm_types.CardNoteKind.GOOD_TOUCH)
+    notes = profiled.evidence.card_note_masks[0, 1, :, good_touch]
+    assert not bool(jnp.any(profiled.result.capacity_overflow))
+    assert int(notes[3]) & (1 << 21)
+    assert int(notes[1]) & (1 << 22)

@@ -197,7 +197,7 @@ def condition_card_notes(
     # Only supported focus plays establish ordinary readiness; reuse is not proof.
     ready = routes.ready_masks.at[..., 0].set(raw.play_ready_masks)
     return hsm_types.CardNoteProjection(
-        masks=reasons,
+        lanes=tuple(reasons[..., kind] for kind in range(hsm_types.NUM_CARD_NOTES)),
         ready_masks=jnp.where(
             convention_enabled,
             ready & semantic_identity_masks[..., None],

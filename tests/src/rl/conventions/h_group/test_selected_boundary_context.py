@@ -96,9 +96,10 @@ def test_selected_context_matches_action_specific_grounding(initial):
     expected = _action_specific_context(state, prepared, legal, jnp.bool_(initial))
     actual = selected_evaluation.prepare_boundary(
         state, prepared, legal, jnp.bool_(initial)
-    ).context
+    ).context.good_touch
 
     # Compare every context field, including protected counts and proof overflow.
+    assert jax.tree.structure(actual) == jax.tree.structure(expected)
     for observed, wanted in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
         assert jnp.array_equal(observed, wanted)
     assert not bool(jnp.any(actual.capacity_overflow))

@@ -14,7 +14,6 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
@@ -31,7 +30,8 @@ class PromiseLedger(NamedTuple):
         raw: Direct card meanings before supplier eligibility is intersected.
         hand_card_ids: Stable hand IDs [B, P, H], including absent slots.
         candidate_bits: Packed candidate hand positions [B, stage, Route], zero
-            for stages with no remaining applicable prerequisites.
+            for stages with no remaining applicable prerequisites. Deferred
+            ledgers have zero supplier stages across all supplier arrays.
         candidate_cards: Original supplier IDs [B, stage, Route, candidate].
         candidate_valid: Retained entries on the original supplier coordinates.
         required_masks: Required identities [B, stage, Route].
@@ -272,15 +272,16 @@ def build_ledger(state, variants, *, defer_conditional=True):
     if hands.shape[-1] > 32:
         raise ValueError("Promise ledger needs at most 32 physical hand positions.")
     raw, membership = _direct_promises(state, variants)
-    if defer_conditional:
-        membership &= ~group_choices.conditional_membership(state, membership)
-    remaining = route_state.remaining_prerequisites(state)
+    # Deferred groups have no independent supplier obligations. Keep that fact
+    # in the ledger's shape so later omissions never trace a supplier traversal.
+    stages = 0 if defer_conditional else state.route_prerequisite_kinds.shape[-1]
+    remaining = route_state.remaining_prerequisites(state)[..., :stages]
     raw, absent, candidates, active, absent_active = _activate_supplier_stages(
-        state, membership, remaining, raw
+        state, membership, remaining, raw,
     )
-    cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)
-    indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)
-    counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)
+    cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)[:, :stages]
+    indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)[:, :stages]
+    counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)[:, :stages]
     axis = jnp.arange(cards.shape[-1], dtype=jnp.int8)
     valid = (axis >= indices[..., None]) & (axis < counts[..., None])
     return PromiseLedger(
@@ -289,7 +290,7 @@ def build_ledger(state, variants, *, defer_conditional=True):
         jnp.moveaxis(candidates, 0, 1),
         cards,
         valid,
-        jnp.swapaxes(state.route_prerequisite_identity_masks, 1, 2),
+        jnp.swapaxes(state.route_prerequisite_identity_masks, 1, 2)[:, :stages],
         active,
         absent_active,
         absent,

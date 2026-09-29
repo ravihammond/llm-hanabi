@@ -302,7 +302,9 @@ def _masked_card_notes(
     """
     # Clear unusable convention evidence while preserving literal observations.
     return notes.replace(
-        masks=jnp.where(literal_active[..., None, None, None], notes.masks, 0),
+        lanes=tuple(
+            jnp.where(literal_active[..., None, None], lane, 0) for lane in notes.lanes
+        ),
         ready_masks=jnp.where(
             active[..., None, None, None], notes.ready_masks, 0
         ),
@@ -556,7 +558,7 @@ def project_prepared_actions_with_cache(
     # Clue calculations use the same owner support as the projected meanings.
     gotten = route_state.effective_gotten(
         state, prepared.owner_gotten,
-        beliefs.card_notes.masks[..., int(hsm_types.CardNoteKind.FINESSE)],
+        beliefs.card_notes.lanes[int(hsm_types.CardNoteKind.FINESSE)],
     )
     views = hsm_types.SafeProjection(
         **_variant_belief_fields(

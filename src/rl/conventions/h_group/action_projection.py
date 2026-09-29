@@ -67,8 +67,9 @@ def apply_clue_responses(views, responses):
     """
     # A resolved connection protects its original card through slot movement.
     finesse = int(hsm_types.CardNoteKind.FINESSE)
-    notes = views.card_notes.replace(masks=views.card_notes.masks.at[..., finesse].set(
-        views.card_notes.masks[..., finesse] | responses.finesse_masks
+    notes = views.card_notes.replace(lanes=tuple(
+        mask | responses.finesse_masks if lane == finesse else mask
+        for lane, mask in enumerate(views.card_notes.lanes)
     ))
     gotten = route_state._mark_gotten(
         views.gotten, views.hand_card_ids, responses.finesse_masks != 0

@@ -14,11 +14,11 @@ from tests.src.rl.conventions.h_group import semantic_test_fixtures
 
 
 @pytest.mark.jax
-def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
-    """Keep Donald's view when Bob can interpret an immediate or prompted Play."""
-    # Bob sees a yellow clue as Y2 or Y3 through Donald's clued yellow card.
-    # Donald sees Bob's physical Y2, so the hypothetical Y3 cannot require him
-    # to hold another useful Y2 or erase his entire observer interpretation.
+def test_recipient_play_excludes_a_known_duplicate_prompt_alternative():
+    """Remove Bob's hypothetical Y3 when Donald already excludes the needed Y2."""
+    # Donald sees Bob's clued Y2 and excludes that duplicate from his own yellow.
+    # His model of Bob must respect this deduction, removing the hypothetical
+    # Y3 interpretation that would need a Y2 prompt in Donald's hand.
     runtime = runtime_lib.BoundaryRuntime(configuration.parse_args(
         ["--inspect-boundary", "--num-players", "5", "--seed", "0"]
     ))
@@ -32,7 +32,10 @@ def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
     donald = (views.outer_observer == 3) & views.variant_active
     assert bool(jnp.any(donald))
     notes, _ = semantic_test_fixtures.observer_card_notes(views, 3)
-    assert int(notes[1, 0, hsm_types.CardNoteKind.PLAY]) == (1 << 6) | (1 << 7)
+    assert int(notes[1, 0, hsm_types.CardNoteKind.PLAY]) == 1 << 6
+    assert int(notes[3, 1, hsm_types.CardNoteKind.GOOD_TOUCH]) == (
+        (1 << 7) | (1 << 8) | (1 << 9)
+    )
     assert int(notes[3, 1, hsm_types.CardNoteKind.PROMPT]) == 0
     assert not bool(jnp.any(views.capacity_overflow))
 

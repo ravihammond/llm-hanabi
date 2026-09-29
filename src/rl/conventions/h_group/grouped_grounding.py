@@ -29,9 +29,6 @@ from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import route_state
 
 
-
-
-
 class _QueryFrame(NamedTuple):
     """Keep only the frame geometry read by scalar matching.
 
@@ -46,6 +43,22 @@ class _QueryFrame(NamedTuple):
     capacities: jax.Array
     outer_cards: jax.Array
     owner_cards: jax.Array
+
+
+class _ObserverSupport(NamedTuple):
+    """Keep the original self frame beside its already completed inference.
+
+    Attributes:
+        frame: Original literal self geometry on singleton axes.
+        literal: Original self support and matching before conventions.
+        grounding: Complete normal self support from the preceding owner visit.
+        overflow: Whether that preceding self query was incomplete.
+    """
+
+    frame: promise_frames.AssignmentFrames
+    literal: copy_grounding.GroundedDomains
+    grounding: copy_grounding.GroundedDomains
+    overflow: jax.Array
 
 
 def select_query_bank(state, game, variant):
@@ -450,14 +463,14 @@ def _union_response(accumulated, repaired, focus, candidates, selected, supports
 
 
 def _repair_combination(
-    index, accumulated, *, state, grid, literal, physical, unreachable, owner,
+    choice, accumulated, *, state, grid, literal, physical, unreachable, owner,
     omitted_card_id, project_duplicate_trash, feasibility_only, supporting_routes,
     plan, deferred_play=None,
 ):
     """Compile one complete explanation and add only its compatible support.
 
     Args:
-        index: Complete combination number in the bounded traversal.
+        choice: Selected routes, restrictions, and complete attempt feasibility.
         accumulated: Support from previously repaired combinations.
         state: Original one-observer constraint bank.
         grid: Original singleton matching geometry.
@@ -476,10 +489,14 @@ def _repair_combination(
         Accumulated ordinary or response support, or this choice's feasibility.
     """
     # All groups share one matching, including every remaining supplier.
-    selected, local = group_choices.decode_choice(state, plan, index)
+    selected, local, attempts_safe = choice
     repaired, useful, established = _repair_choice(
         state, grid, literal, physical, unreachable, owner, selected, local,
         omitted_card_id, project_duplicate_trash and not feasibility_only,
+    )
+    repaired = repaired._replace(
+        identity_masks=jnp.where(attempts_safe, repaired.identity_masks, 0),
+        feasible=repaired.feasible & attempts_safe,
     )
     if supporting_routes is not None:
         explains = jnp.any(selected & supporting_routes)
@@ -509,6 +526,35 @@ def _repair_combination(
     )
     return _union_choice(
         accumulated, repaired, focus, candidates, useful, observations, deferred
+    )
+
+
+def _prepare_frame_choices(
+    state, frame_cards, domains, physical, omitted_card_id, forced_choices, unreachable,
+):
+    """Prepare the same independent choices for every matching query mode.
+
+    Args:
+        state: One-observer bank of retained meanings and original cards.
+        frame_cards: Original Stable Card IDs in this hidden matching frame.
+        domains: Literal support on those frame coordinates.
+        physical: Exact visible hand identities.
+        omitted_card_id: Target exempt from its own convention restrictions.
+        forced_choices: Incoming routes requiring complete alternatives.
+        unreachable: Public played or blocked identities.
+
+    Returns:
+        One complete choice plan with independently established restrictions.
+    """
+    # A separately established identity can remove a card from a prompt window.
+    raw = card_notes.compile_promises(state, 1, jnp.atleast_1d(omitted_card_id))
+    independent = jnp.full((hsm_types.MAX_CARDS,), hsm_types.FULL_IDENTITY_MASK)
+    cards = state.hand_card_ids[0].reshape(-1)
+    slots = jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
+    independent = independent.at[slots].set(raw.local_masks[0, 0].reshape(-1), mode="drop")
+    return group_choices.prepare_choices(
+        state, frame_cards, domains, physical, omitted_card_id, forced_choices,
+        independent=independent, unreachable=unreachable,
     )
 
 
@@ -555,12 +601,10 @@ def _repair_frame(
         (grid.outer_cards, grid.owner_cards), axis=-1
     )
     frame_cards = jnp.where(grid.valid, frame_cards, -1)[0, 0, 0]
-    plan = group_choices.prepare_choices(
+    plan = _prepare_frame_choices(
         state, frame_cards, literal.identity_masks[0, 0, 0], physical[0],
-        omitted_card_id, forced_choices,
+        omitted_card_id, forced_choices, unreachable[0],
     )
-    overflow = plan.overflow & literal.feasible[0, 0, 0]
-
     repair = functools.partial(
         _repair_combination, state=state, grid=grid, literal=literal,
         physical=physical, unreachable=unreachable, owner=owner,
@@ -568,72 +612,130 @@ def _repair_frame(
         feasibility_only=feasibility_only, supporting_routes=supporting_routes,
         plan=plan, deferred_play=deferred_play,
     )
-
-    enabled = literal.feasible[0, 0, 0] & ~plan.overflow
-    count = jnp.where(enabled, plan.count, 0)
+    # Both result shapes use one traversal, including complete capacity checks.
     if feasibility_only:
-        # A first witness proves existence only after the full plan fits capacity.
-        _, feasible = jax.lax.while_loop(
-            lambda carry: (carry[0] < count) & ~carry[1],
-            lambda carry: (carry[0] + 1, repair(carry[0], carry[1])),
-            (jnp.int32(0), jnp.asarray(False)),
+        return _collect_support(
+            repair, jnp.asarray(False), state, plan, literal.feasible[0, 0, 0],
+            True, feasibility_only=True,
         )
-        return feasible, overflow
     empty = _empty_support(
         literal, state, project_duplicate_trash, project_observer_finesses,
         deferred_play,
-    )._replace(
-        overflow=overflow
     )
     if supporting_routes is not None:
         empty = (empty, jnp.zeros_like(supporting_routes))
     return _collect_support(
-        repair, empty, count, stop_after_first, supporting_routes is not None
+        repair, empty, state, plan, literal.feasible[0, 0, 0], stop_after_first,
+        response_query=supporting_routes is not None,
     )
 
 
-def _collect_support(repair, empty, count, stop_after_first, response_query):
+def _has_witness(support, feasibility_only, response_query):
+    """Read feasibility from the query's existing result shape.
+
+    Args:
+        support: Boolean, ordinary support, or response support.
+        feasibility_only: Whether support is already a Boolean.
+        response_query: Whether support also carries first-witness groups.
+
+    Returns:
+        Whether a complete matching witness has been found.
+    """
+    # No new result representation is needed for the shared traversal.
+    if feasibility_only:
+        return support
+    ordinary = support[0] if response_query else support
+    return ordinary.grounding.feasible
+
+
+def _complete_support(support, empty, overflow, feasibility_only, response_query):
+    """Publish a complete result or clear every partial fact after overflow.
+
+    Args:
+        support: Accumulated matching and semantic support.
+        empty: Matching empty result for this query kind.
+        overflow: Whether the complete traversal exceeded capacity.
+        feasibility_only: Whether this query returns Boolean feasibility.
+        response_query: Whether support includes first-witness groups.
+
+    Returns:
+        The original query result shape with atomic overflow handling.
+    """
+    # An early witness cannot turn an incomplete traversal into semantic support.
+    support = jax.tree.map(lambda value, zero: jnp.where(overflow, zero, value), support, empty)
+    if feasibility_only:
+        return support, overflow
+    ordinary = support[0] if response_query else support
+    ordinary = ordinary._replace(overflow=overflow)
+    return (ordinary, support[1]) if response_query else ordinary
+
+
+def _collect_support(
+    repair, empty, state, plan, enabled, stop_after_first, *,
+    feasibility_only=False, response_query=False,
+):
     """Share one traversal body between existence and exhaustive support requests.
 
     Args:
         repair: Existing complete-choice compiler and matching callback.
-        empty: Empty ordinary or response support, including capacity status.
-        count: Complete plan size, already zeroed for disabled or oversized plans.
+        empty: Empty Boolean, ordinary, or response support.
+        state: Original scalar route bank.
+        plan: Complete connector plan with transient prefix alternatives.
+        enabled: Whether the literal frame is feasible.
         stop_after_first: Whether this query needs only one complete witness.
+        feasibility_only: Whether this query returns Boolean feasibility.
         response_query: Static indication that support also carries response groups.
 
     Returns:
         Exhaustive support, or first-witness support for an existence-only request.
     """
-    # Capacity has already been checked for the entire plan before this loop.
+    # Count and match each clause together rather than decoding the plan twice.
+    count = jnp.where(enabled & ~plan.overflow, plan.count, 0)
+    expanded = group_choices.has_prefix_alternatives(state, plan)
+    witness = functools.partial(
+        _has_witness, feasibility_only=feasibility_only, response_query=response_query
+    )
+
     def pending(carry):
         """Continue until support is complete or an existence witness is found.
 
         Args:
-            carry: Next choice index and accumulated matching support.
+            carry: Next choice cursor, accumulated support, and visited count.
 
         Returns:
             Whether another complete choice must be visited.
         """
-        # Only callers explicitly asking for existence may stop on success.
-        index, support = carry
-        ordinary = support[0] if response_query else support
-        return (index < count) & ~(stop_after_first & ordinary.grounding.feasible)
+        # Expanded plans must finish counting even after an existence witness.
+        cursor, support, visited = carry
+        return (cursor.combination < count) & (visited < group_choices.MAX_COMBINATIONS) & (
+            expanded | ~(stop_after_first & witness(support))
+        )
 
     def advance(carry):
         """Accumulate the next complete choice using the unchanged shared matcher.
 
         Args:
-            carry: Next choice index and accumulated matching support.
+            carry: Next choice cursor, accumulated support, and visited count.
 
         Returns:
             Following choice index and support including this choice.
         """
-        # Preserve the original traversal order and representative matching seed.
-        index, support = carry
-        return index + 1, repair(index, support)
+        # After an existence witness, only capacity counting remains necessary.
+        cursor, support, visited = carry
+        selected, local, feasible, counts = group_choices.decode_choice(state, plan, cursor)
+        updated = jax.lax.cond(
+            stop_after_first & witness(support), lambda: support,
+            lambda: repair((selected, local, feasible), support),
+        )
+        return group_choices.next_choice(cursor, counts), updated, visited + 1
 
-    return jax.lax.while_loop(pending, advance, (jnp.int32(0), empty))[1]
+    cursor, support, visited = jax.lax.while_loop(
+        pending, advance, (group_choices.first_choice(plan), empty, jnp.int32(0))
+    )
+    overflow = enabled & (plan.overflow | (
+        (visited >= group_choices.MAX_COMBINATIONS) & (cursor.combination < count)
+    ))
+    return _complete_support(support, empty, overflow, feasibility_only, response_query)
 
 
 def _ordinary_owner_support(bank, geometry, original, physical, project_observer_finesses):
@@ -706,7 +808,7 @@ def _unchanged_omissions(bank, owner, hand_ids, literal_masks, valid):
 
 def _repair_owner_query_mode(
     mode, carry, *, bank, frame, literal, physical, unreachable, owner,
-    conditional, hand_ids, unchanged_omissions,
+    conditional, hand_ids, unchanged_omissions, observer,
 ):
     """Check ordinary meanings or one omitted target through the same repair.
 
@@ -722,6 +824,7 @@ def _repair_owner_query_mode(
         conditional: Whether this occupied observer has retained alternatives.
         hand_ids: Stable Card IDs in this owner's hand.
         unchanged_omissions: Targets whose omitted constraints equal normal constraints.
+        observer: Original self frame and completed ordinary self inference.
 
     Returns:
         Updated normal support or one comparison, with combined query overflow.
@@ -730,7 +833,8 @@ def _repair_owner_query_mode(
     is_normal = mode == 0
     slot = jnp.maximum(mode - 1, 0)
     target = jnp.where(is_normal, jnp.int32(-2), hand_ids[slot])
-    enabled = conditional & (
+    distinct = owner != bank.variant_outer[0, 0]
+    enabled = (bank.variant_outer[0, 0] >= 0) & (conditional | distinct) & (
         is_normal | (literal.feasible[0, 0, 0] & (target >= 0))
     )
     # Referenced targets start from literal facts. Unrelated targets have the
@@ -738,9 +842,9 @@ def _repair_owner_query_mode(
     reused = ~is_normal & unchanged_omissions[slot]
     repaired = jax.lax.cond(
         enabled & ~reused,
-        lambda: repair_query_frame(
-            bank, frame, literal, physical, unreachable, owner,
-            omitted_card_id=target, project_duplicate_trash=True,
+        lambda: _repair_with_observer(
+            bank, frame, literal, physical, unreachable, owner, target,
+            observer, is_normal,
             project_observer_finesses=normal.observation_masks is not None,
         ),
         lambda: normal,
@@ -764,9 +868,93 @@ def _repair_owner_query_mode(
     return normal, comparisons, overflow | (enabled & repaired.overflow)
 
 
+def _repair_with_observer(
+    bank, frame, literal, physical, unreachable, owner, target, observer, is_normal,
+    *, project_observer_finesses,
+):
+    """Carry the observer's own inference into one complete owner query.
+
+    Args:
+        bank: Original observer records and guards.
+        frame: Modeled owner's original joint frame.
+        literal: Unmodified literal support and matching for that frame.
+        physical: Exact visible hand masks.
+        unreachable: Publicly unavailable identities.
+        owner: Modeled owner seat.
+        target: Stable card omitted from this query, or a negative sentinel.
+        observer: Original self frame and completed normal self inference.
+        is_normal: Whether the existing ordinary self result can be reused.
+        project_observer_finesses: Whether to retain observer certainty.
+
+    Returns:
+        Complete owner support, including any inherited self-query overflow.
+    """
+    # A counterfactual must remove the target before deriving transferred facts.
+    def omitted_self():
+        """Derive self support under the same omitted-card assumption.
+
+        Returns:
+            Complete self grounding and its traversal overflow flag.
+        """
+        # Begin with original records so the target cannot prove its own Trash.
+        result = repair_query_frame(
+            bank, observer.frame, observer.literal, physical, unreachable,
+            bank.variant_outer[0, 0], omitted_card_id=target,
+        )
+        return result.grounding, result.overflow
+
+    distinct = owner != bank.variant_outer[0, 0]
+    own, overflow = jax.lax.cond(
+        distinct & ~is_normal, omitted_self,
+        lambda: (observer.grounding, observer.overflow),
+    )
+    # Restrict a scratch guard rather than altering literal proof or stored state.
+    width = bank.hand_card_ids.shape[-1]
+    masks = jnp.where(distinct, own.identity_masks[:width], hsm_types.FULL_IDENTITY_MASK)
+    restricted = bank.replace(
+        variant_guard_masks=bank.variant_guard_masks & masks[None, None]
+    )
+    # Empty hands have no masks that could carry the observer's infeasibility.
+    literal = literal._replace(feasible=literal.feasible & (~distinct | own.feasible))
+    result = repair_query_frame(
+        restricted, frame, literal, physical, unreachable, owner,
+        omitted_card_id=target, project_duplicate_trash=True,
+        project_observer_finesses=project_observer_finesses,
+    )
+    # Incomplete self support cannot justify any dependent convention fact.
+    overflow = result.overflow | (distinct & overflow)
+    empty = _empty_support(literal, bank, True, project_observer_finesses)
+    cleared = jax.tree.map(lambda value, zero: jnp.where(overflow, zero, value), result, empty)
+    return cleared._replace(overflow=overflow)
+
+
+def _observer_support(grid, literal, accumulated, game, variant, outer):
+    """Read the preceding self result without copying the owner result bank.
+
+    Args:
+        grid: Original joint-frame geometry.
+        literal: Original literal support and witnesses.
+        accumulated: Already completed owner results.
+        game: Selected game index.
+        variant: Selected original observer variant.
+        outer: That observer's physical seat.
+
+    Returns:
+        Original self geometry and its completed conventional inference.
+    """
+    # Original literal inputs remain available for independent omission queries.
+    coordinates = (game, variant, outer)
+    return _ObserverSupport(
+        jax.tree.map(lambda value: value[coordinates][None, None, None], grid),
+        jax.tree.map(lambda value: value[coordinates][None, None, None], literal),
+        jax.tree.map(lambda value: value[coordinates], accumulated.grounding),
+        accumulated.overflow[coordinates],
+    )
+
+
 def _repair_owner_queries(
     state, grid, literal, physical, unreachable, baseline, comparisons, index,
-    project_observer_finesses=False,
+    accumulated, project_observer_finesses=False,
 ):
     """Repair one owner and its target comparisons without expanding the bank.
 
@@ -779,6 +967,7 @@ def _repair_owner_queries(
         baseline: Existing inexpensive repair for unconditional frames.
         comparisons: Ordinary and useful target baselines [B, V, P, H, 2].
         index: Flattened game/variant/owner coordinate.
+        accumulated: Complete support from owners already visited in this variant.
         project_observer_finesses: Whether to retain observer certainty for reports.
 
     Returns:
@@ -790,6 +979,8 @@ def _repair_owner_queries(
     variant = (index // shape[2]) % shape[1]
     owner = index % shape[2]
     bank = select_query_bank(state, game, variant)
+    outer = jnp.maximum(bank.variant_outer[0, 0], 0)
+    observer = _observer_support(grid, literal, accumulated, game, variant, outer)
     geometry = jax.tree.map(
         lambda value: value[game, variant, owner][None, None, None], grid
     )
@@ -811,13 +1002,15 @@ def _repair_owner_queries(
         physical=physical[game][None], unreachable=unreachable[game][None],
         owner=owner, hand_ids=state.hand_card_ids[game, owner],
         conditional=conditional,
+        observer=observer,
         unchanged_omissions=_unchanged_omissions(
             bank, owner, state.hand_card_ids[game, owner],
             witness.identity_masks[0, 0, 0], geometry.valid[0, 0, 0],
         ),
     )
-    # An unconditional frame already has exact normal and target baselines.
-    count = jnp.where(conditional, state.hand_card_ids.shape[-1] + 1, 0)
+    # Self baselines are exact without alternatives; other owners still need transfer.
+    enabled = conditional | ((owner != outer) & (bank.variant_outer[0, 0] >= 0))
+    count = jnp.where(enabled, state.hand_card_ids.shape[-1] + 1, 0)
     repaired, compared, overflow = jax.lax.fori_loop(
         0, count, visit,
         (ordinary, comparisons[game, variant, owner], jnp.asarray(False)),
@@ -901,7 +1094,7 @@ def _retain_owner_support(accumulated, repaired, coordinates, route_owners):
 
 def _owner_query_result(
     state, grid, literal, physical, unreachable, baseline, comparisons, index,
-    reused_rows, cache,
+    reused_rows, cache, accumulated,
     project_observer_finesses=False,
 ):
     """Reuse an exactly equal previous owner query or complete its usual repair.
@@ -917,6 +1110,7 @@ def _owner_query_result(
         index: Flattened current game, observer and owner coordinate.
         reused_rows: Proven previous observer indices, or None without caching.
         cache: Optional complete results from this same prepared boundary.
+        accumulated: Completed preceding owners, including this observer's self.
         project_observer_finesses: Whether this projection needs observer certainty.
 
     Returns:
@@ -926,7 +1120,7 @@ def _owner_query_result(
     repair = functools.partial(
         _repair_owner_queries, state, grid, literal, physical, unreachable,
         baseline, comparisons, index,
-        project_observer_finesses,
+        accumulated, project_observer_finesses,
     )
     if cache is None:
         return repair()
@@ -1002,9 +1196,13 @@ def repair_owner_queries(
         """
         # Each result is complete before its support joins the public projection.
         accumulated, compared = carry
+        # Visit the observer first; subsequent owners reuse this exact self result.
+        row, position = index // shape[2], index % shape[2]
+        outer = jnp.maximum(state.variant_outer[:, :shape[1]].reshape(-1)[row], 0)
+        owner_index = row * shape[2] + (outer + position) % shape[2]
         coordinates, repaired, owner_comparisons = _owner_query_result(
-            state, grid, literal, physical, unreachable, baseline, compared, index,
-            reused_rows, cache,
+            state, grid, literal, physical, unreachable, baseline, compared, owner_index,
+            reused_rows, cache, accumulated,
             project_observer_finesses,
         )
         accumulated = _retain_owner_support(
@@ -1020,7 +1218,9 @@ def repair_owner_queries(
         jnp.where(outer >= 0, jnp.arange(outer.size, dtype=jnp.int32) + 1, 0),
         initial=0,
     )
-    # Without retained Routes, all note buffers are already empty and no group
-    # can alter the ordinary support or its omission comparisons.
-    count = jnp.where(jnp.any(state.route_variant_bits != 0), last_stored * shape[2], 0)
+    # Useful-touch facts can establish transferable knowledge without a Route.
+    retained = jnp.any(state.route_variant_bits != 0) | jnp.any(
+        state.good_touch_variant_bits != 0
+    )
+    count = jnp.where(retained, last_stored * shape[2], 0)
     return jax.lax.fori_loop(0, count, repair, (empty, comparisons))

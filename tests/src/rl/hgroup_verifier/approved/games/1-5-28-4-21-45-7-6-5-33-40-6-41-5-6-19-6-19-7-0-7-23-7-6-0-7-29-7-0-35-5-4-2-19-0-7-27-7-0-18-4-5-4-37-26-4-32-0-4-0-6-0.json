@@ -14953,7 +14953,6 @@
                 "good_touch": [
                   "Y1",
                   "G1",
-                  "W1",
                   "B1"
                 ],
                 "play": [],
@@ -14963,7 +14962,8 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [
-                  "R1"
+                  "R1",
+                  "W1"
                 ]
               },
               "ready": {
@@ -15003,7 +15003,6 @@
                 "good_touch": [
                   "Y1",
                   "G1",
-                  "W1",
                   "B1"
                 ],
                 "play": [],
@@ -15013,7 +15012,8 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [
-                  "R1"
+                  "R1",
+                  "W1"
                 ]
               },
               "ready": {
@@ -15076,7 +15076,8 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [
-                  "R1"
+                  "R1",
+                  "W1"
                 ]
               },
               "ready": {
@@ -15165,6 +15166,7 @@
                 "trash": [
                   "R1",
                   "Y1",
+                  "W1",
                   "W2",
                   "B1"
                 ]
@@ -15250,6 +15252,7 @@
                 "trash": [
                   "R1",
                   "Y1",
+                  "W1",
                   "W2",
                   "B1"
                 ]
@@ -15335,6 +15338,7 @@
                 "trash": [
                   "R1",
                   "Y1",
+                  "W1",
                   "W2",
                   "B1"
                 ]
@@ -15420,6 +15424,7 @@
                 "trash": [
                   "R1",
                   "Y1",
+                  "W1",
                   "W2",
                   "B1"
                 ]
@@ -16088,7 +16093,9 @@
                 "good_touch": [],
                 "play": [],
                 "prompt": [],
-                "finesse": [],
+                "finesse": [
+                  "W1"
+                ],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
@@ -16101,22 +16108,11 @@
               "ready": {
                 "play": [],
                 "prompt": [],
-                "finesse": []
+                "finesse": [
+                  "W1"
+                ]
               },
-              "conditions": [
-                {
-                  "meaning": "finesse",
-                  "identities": [
-                    "W1"
-                  ],
-                  "condition": {
-                    "kind": "non_response",
-                    "card_id": 15,
-                    "seat": 3,
-                    "hand_slot": 3
-                  }
-                }
-              ],
+              "conditions": [],
               "known_trash": false,
               "literal_candidates": [
                 "R1",
@@ -16149,9 +16145,6 @@
                 "colors": [],
                 "ranks": []
               },
-              "observed_finesse": [
-                "W1"
-              ],
               "literal_clued": false
             }
           ]
@@ -17531,8 +17524,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -17585,25 +17578,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "W1"
-            ],
-            "delayed_play": [
-              "W3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 22,
@@ -17879,8 +17864,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -17939,25 +17924,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "immediate_play": [
-              "W1"
-            ],
-            "delayed_play": [
-              "W3"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 27,
@@ -18698,8 +18675,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -18752,25 +18729,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "Y1",
-              "G1",
-              "W1",
-              "B1"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 39,
@@ -19029,8 +18998,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -19075,13 +19044,7 @@
               "hand_slot": 0
             }
           ],
-          "side_bad_touch_cards": [
-            {
-              "card_id": 9,
-              "seat": 2,
-              "hand_slot": 1
-            }
-          ],
+          "side_bad_touch_cards": [],
           "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": true,
@@ -19089,23 +19052,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "G1",
-              "W1"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 44,
@@ -108861,7 +108818,9 @@
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
-                "trash": []
+                "trash": [
+                  "G4"
+                ]
               },
               "ready": {
                 "play": [],
@@ -108917,6 +108876,7 @@
                 "critical_save": [],
                 "trash": [
                   "R1",
+                  "G4",
                   "W1",
                   "B1"
                 ]
@@ -108991,6 +108951,7 @@
                   "Y2",
                   "Y3",
                   "G3",
+                  "G4",
                   "W1",
                   "W3",
                   "B1"
@@ -109075,6 +109036,7 @@
                   "Y2",
                   "Y3",
                   "G3",
+                  "G4",
                   "W1",
                   "W3",
                   "B1"
@@ -111294,8 +111256,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -111348,25 +111310,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "G4"
-            ],
-            "delayed_play": [
-              "G5"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 21,
@@ -111682,13 +111636,7 @@
               "hand_slot": 2
             }
           ],
-          "side_bad_touch_cards": [
-            {
-              "card_id": 26,
-              "seat": 2,
-              "hand_slot": 1
-            }
-          ],
+          "side_bad_touch_cards": [],
           "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": true,
@@ -112714,8 +112662,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -112768,26 +112716,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "immediate_play": [
-              "G4",
-              "W4"
-            ],
-            "delayed_play": [
-              "R4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 42,
@@ -150325,6 +150264,7 @@
                   "Y1",
                   "Y2",
                   "Y3",
+                  "Y4",
                   "G1",
                   "G2",
                   "G3",
@@ -150409,6 +150349,7 @@
                   "Y1",
                   "Y2",
                   "Y3",
+                  "Y4",
                   "G1",
                   "G2",
                   "G3",
@@ -150493,6 +150434,7 @@
                   "Y1",
                   "Y2",
                   "Y3",
+                  "Y4",
                   "G1",
                   "G2",
                   "G3",
@@ -155656,11 +155598,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y4",
                   "Y5"
                 ],
                 "play": [
-                  "Y4",
                   "Y5"
                 ],
                 "prompt": [],
@@ -156440,9 +156380,6 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
-            "immediate_play": [
-              "Y4"
-            ],
             "delayed_play": [
               "Y5"
             ]

@@ -94,13 +94,14 @@ def _known_playable(
     return (masks != 0) & ((masks & ~playable) == 0)
 
 
-def _play_reasons_from_masks(view, beliefs, notes, ready):
+def _play_reasons_from_masks(view, beliefs, good_touch, trash, ready):
     """Interpret aligned beliefs and notes without resolving card references.
 
     Args:
         view: Observer views supplying the public firework heights.
         beliefs: Supported identity masks on arbitrary card coordinates.
-        notes: CardNoteKind identity masks on those coordinates.
+        good_touch: Good Touch identity masks on those coordinates.
+        trash: Trash identity masks on those coordinates.
         ready: Ready Play, Prompt, and Finesse masks on those coordinates.
 
     Returns:
@@ -110,13 +111,11 @@ def _play_reasons_from_masks(view, beliefs, notes, ready):
     all_playable = _known_playable(view, beliefs)
     return PlayReasons(
         known_playable=all_playable
-        & ((beliefs & notes[..., int(hsm_types.CardNoteKind.TRASH)]) == 0),
+        & ((beliefs & trash) == 0),
         direct=(ready[..., 0] != 0) & all_playable,
         prompt=ready[..., 1] != 0,
         finesse=ready[..., 2] != 0,
-        good_touch_playable=_known_playable(
-            view, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
-        ) & all_playable,
+        good_touch_playable=_known_playable(view, good_touch) & all_playable,
     )
 
 
@@ -144,13 +143,18 @@ def play_reasons(
     beliefs = route_state.gather_card_values(
         view.hand_card_ids, view.semantic_identity_masks, card_ids
     )
-    notes = route_state.gather_card_values(
-        view.hand_card_ids, view.card_notes.masks, card_ids
+    good_touch = route_state.gather_card_values(
+        view.hand_card_ids,
+        view.card_notes.masks[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)], card_ids,
+    )
+    trash = route_state.gather_card_values(
+        view.hand_card_ids,
+        view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)], card_ids,
     )
     ready = route_state.gather_card_values(
         view.hand_card_ids, view.card_notes.ready_masks, card_ids
     )
-    return _play_reasons_from_masks(view, beliefs, notes, ready)
+    return _play_reasons_from_masks(view, beliefs, good_touch, trash, ready)
 
 
 def leftmost_required_card(
@@ -399,10 +403,12 @@ def _established_hand_masks(view):
     # Hand slots already identify these cards; only absent-slot sentinels need care.
     present = view.hand_card_ids >= 0
     beliefs = jnp.where(present, view.semantic_identity_masks, jnp.uint32(0))
-    notes = jnp.where(present[..., None], view.card_notes.masks, jnp.uint32(0))
+    notes = view.card_notes.masks
+    good_touch = jnp.where(present, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)], 0)
+    trash = jnp.where(present, notes[..., int(hsm_types.CardNoteKind.TRASH)], 0)
     ready = jnp.where(present[..., None], view.card_notes.ready_masks, jnp.uint32(0))
     playable = ordinary_play_supported(
-        _play_reasons_from_masks(view, beliefs, notes, ready)
+        _play_reasons_from_masks(view, beliefs, good_touch, trash, ready)
     )
     ready_masks = jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
 
@@ -411,6 +417,7 @@ def _established_hand_masks(view):
         notes[..., int(hsm_types.CardNoteKind.PLAY)]
         | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
     )
+    retained = jnp.where(present, retained, jnp.uint32(0))
     return ready_masks, jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, retained)
 
 

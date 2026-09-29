@@ -410,6 +410,8 @@ class CardNoteProjection:
     identity sets use uint32 bits.
 
     Attributes:
+        lanes: Separate identity arrays in CardNoteKind order, allowing compiled
+            consumers to retain only the working meanings they actually read.
         masks: Possible note identities by game, interpretation, owner,
             slot, and note kind.
         ready_masks: Identities ready for Play, Prompt, and Finesse, in that
@@ -420,10 +422,20 @@ class CardNoteProjection:
             copy in those same comparisons.
     """
 
-    masks: jax.Array
+    lanes: tuple[jax.Array, ...]
     ready_masks: jax.Array
     redundancy_possible_masks: jax.Array
     redundancy_useful_masks: jax.Array
+
+    @property
+    def masks(self) -> jax.Array:
+        """Return every meaning in the canonical card-note array.
+
+        Returns:
+            Complete identity masks with CardNoteKind on the final dimension.
+        """
+        # Reporting receives every lane in its original order from the same facts.
+        return jnp.stack(self.lanes, axis=-1)
 
 
 @struct.dataclass

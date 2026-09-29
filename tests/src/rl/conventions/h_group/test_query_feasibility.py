@@ -15,6 +15,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import semantic_queries
 from tests.src.rl.conventions.h_group import test_grouped_omission_reuse as cases
+from tests.src.rl.conventions.h_group import test_redundancy_projection as projection_cases
 
 
 def _restricted_queries(scenario):
@@ -168,6 +169,110 @@ def test_dynamic_witness_stop_preserves_feasibility_and_exhaustive_support(
             assert not bool(jnp.any(first.grounding.feasible))
     finally:
         # Restore the normal capacity specialization before another test starts.
+        jax.clear_caches()
+
+
+def _prefix_outcome_queries():
+    """Build two connector choices with three complete prefix outcomes.
+
+    Returns:
+        The shared program, one owner query, and its literal baseline.
+    """
+    # Both rank-two cards can be R2; the preceding card can safely be B2 or G2.
+    full = int(hsm_types.FULL_IDENTITY_MASK)
+    case = projection_cases._Case(
+        "prefix-outcomes", groups=(((0, 1), 0),), guards=(full, full, full),
+    )
+    state, grid, _, physical, _ = projection_cases._projection_inputs(case)
+    rank_two = (1 << 1) | (1 << 11) | (1 << 21)
+    grid = jax.tree.map(lambda value: value[:, :, :1], grid)
+    grid = grid._replace(
+        domains=grid.domains.at[0, 0, 0, :3].set(
+            jnp.asarray((rank_two, rank_two, 1 << 2), jnp.uint32)
+        ),
+        capacities=jnp.full_like(grid.capacities, 2),
+    )
+
+    # R4 needs R2 followed by R3, with two original candidates only for R2.
+    state = state.replace(
+        route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 3),
+        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(2),
+        route_prerequisite_identity_masks=(
+            state.route_prerequisite_identity_masks.at[0, 0, :2].set(
+                jnp.asarray((1 << 1, 1 << 2), jnp.uint32)
+            )
+        ),
+        route_prerequisite_kinds=state.route_prerequisite_kinds.at[
+            0, 0, :2
+        ].set(int(hsm_types.RouteKind.PROMPT)),
+        route_prerequisite_owners=state.route_prerequisite_owners.at[
+            0, 0, :2
+        ].set(0),
+        route_candidate_card_ids=state.route_candidate_card_ids.at[0, 0, 1, 0].set(2),
+        route_candidate_counts=state.route_candidate_counts.at[0, 0, 1].set(1),
+    )
+    physical = physical.at[0, 0, :3].set(
+        jnp.asarray((1 << 21, 1 << 1, 1 << 2), jnp.uint32)
+    ).at[0, 1, 0].set(jnp.uint32(1 << 3))
+    unreachable = jnp.asarray([(1 << 0) | (1 << 10) | (1 << 20)], jnp.uint32)
+
+    # Query the real hidden-frame matcher without replacing its solver.
+    domains, valid, capacities = (
+        grid.domains[0, 0], grid.valid[0, 0], grid.capacities[0, 0]
+    )
+    baseline = copy_grounding.ground_domains(domains, valid, capacities)
+    query = semantic_queries.MatchingQuery(
+        jnp.zeros((1, 2), jnp.int32), jnp.zeros((1,), jnp.int32),
+        domains, valid, capacities, baseline.feasible, baseline.matching,
+    )
+    return hsm_types.GroundingProgram(state, physical, unreachable), query, baseline
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("capacity", (2, 3))
+def test_prefix_outcome_capacity_applies_before_any_witness(capacity, monkeypatch):
+    """Require complete prefix capacity even when the first witness succeeds.
+
+    Args:
+        capacity: Two rejects the three clauses; three retains their support.
+        monkeypatch: Fixture temporarily limiting the production traversal.
+    """
+    # Change only the production capacity, keeping every semantic query intact.
+    monkeypatch.setattr(group_choices, "MAX_COMBINATIONS", capacity)
+    jax.clear_caches()
+    try:
+        program, query, baseline = _prefix_outcome_queries()
+        complete, overflow = semantic_queries.repair_queries(program, query, baseline)
+        feasible, existence_overflow = semantic_queries.repair_queries(
+            program, query, baseline, feasibility_only=True
+        )
+        first = _repair_with_optional_witness_stop(program, query, jnp.bool_(True))
+        exhaustive = _repair_with_optional_witness_stop(
+            program, query, jnp.bool_(False)
+        )
+
+        # Every mode accounts for all three clauses before accepting a witness.
+        expected_overflow = capacity == 2
+        assert bool(overflow[0]) is expected_overflow
+        assert bool(complete.feasible[0]) is not expected_overflow
+        np.testing.assert_array_equal(feasible, complete.feasible)
+        np.testing.assert_array_equal(existence_overflow, overflow)
+        for support in (first, exhaustive):
+            np.testing.assert_array_equal(support.overflow, overflow)
+            np.testing.assert_array_equal(support.grounding.feasible, feasible)
+        np.testing.assert_array_equal(
+            exhaustive.grounding.identity_masks, complete.identity_masks
+        )
+
+        # An oversized plan publishes no partial identities or route meanings.
+        if expected_overflow:
+            assert not bool(jnp.any(complete.identity_masks))
+            for support in (first, exhaustive):
+                assert not bool(jnp.any(support.grounding.identity_masks))
+                assert not bool(jnp.any(support.focus_masks))
+                assert not bool(jnp.any(support.candidate_bits))
+    finally:
+        # Remove the capacity specialization before the next test starts.
         jax.clear_caches()
 
 

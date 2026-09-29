@@ -174,11 +174,9 @@ def _prompt_options(
 ) -> tuple[jax.Array, ...]:
     """Find gotten cards that could supply a required identity.
 
-    Read the current cards and intersect actor-visible identities with each
-    owner's supported possibilities, then exclude the focus card. Check which
-    owners are known to hold the required identity, using the actor's
-    hidden-hand proof for their own cards. Prefer exactly known matching cards
-    when any are available.
+    Prove which owners hold the required identity using the giver's safe view.
+    Separately retain the cards those owners could attempt using their own
+    supported possibilities, excluding the focus card.
 
     Args:
         view: Observer-safe hand and card facts for T rows.
@@ -186,13 +184,12 @@ def _prompt_options(
         required_bits: Required identity masks shaped [T, *query_axes].
         focus_card_ids: Excluded Stable Card IDs, with required_bits.shape.
         context: Good Touch evidence including actor domains [T, H] and required
-            identity masks [T].
+            identity masks [T] and owner-relative useful possibilities.
 
     Returns:
         A tuple (hands, selected, owner_proven). Hands and the Boolean selected
         mask have shape [T, *query_axes, P, H]; owner_proven has shape [T,
-        *query_axes, P] and records supplier guarantees before exact-candidate
-        preference.
+        *query_axes, P] and records the giver's independent supplier guarantees.
     """
     # A gotten card can answer a Prompt only with an identity its owner still
     # considers. Literal uncertainty in the actor's frame must not repurpose
@@ -221,9 +218,13 @@ def _prompt_options(
     owner_proven = (jnp.any(option, axis=-1) & ~actor_mask) | (
         actor_mask & actor_proven[..., None]
     )
-    exact = option & (expanded_domains == required_bits[..., None, None])
-    has_exact = jnp.any(exact, axis=(-2, -1))
-    selected = jnp.where(has_exact[..., None, None], exact, option)
+    # A giver's visible identity cannot silently skip an owner's earlier attempt.
+    owner_domains = _expand_queries(context.receiver_useful_masks, required_bits)
+    selected = (
+        _expand_queries(valid & gotten, required_bits)
+        & ((owner_domains & required_bits[..., None, None]) != 0)
+        & (expanded_hands != focus_card_ids[..., None, None])
+    )
     return expanded_hands, selected & owner_proven[..., None], owner_proven
 
 

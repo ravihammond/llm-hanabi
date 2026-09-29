@@ -3,6 +3,7 @@
 
 """Preserve supplier meanings when idle prerequisite stages are skipped."""
 
+import functools
 from types import SimpleNamespace
 
 import jax
@@ -95,6 +96,58 @@ def _project_ledger(state, membership, defer):
     )
 
 
+def _reference_activation(original, defer, state, membership, remaining, raw):
+    """Retain the original zero-membership traversal as an independent oracle.
+
+    Args:
+        original: Supplier activation before installing this reference wrapper.
+        defer: Whether the original traversal receives zero membership.
+        state: Fixture record bank and hands.
+        membership: Dynamic supplier memberships.
+        remaining: Unfinished prerequisite flags.
+        raw: Direct meanings before supplier activation.
+
+    Returns:
+        Full traversal results, including inactive candidate geometry.
+    """
+    # Exercise every old stage even when production now skips the whole loop.
+    if defer:
+        membership = jnp.zeros_like(membership)
+    return original(state, membership, remaining, raw)
+
+
+def _assert_ledger_geometry(actual, expected, defer):
+    """Check retained geometry or the explicitly empty deferred representation.
+
+    Args:
+        actual: Production ledger with inactive geometry omitted.
+        expected: Full-stage reference ledger retaining all original coordinates.
+        defer: Whether production represents every supplier stage as deferred.
+    """
+    # Deferred geometry is structurally empty; final promise equality is checked
+    # separately against the reference that still visits every original stage.
+    if defer:
+        for name in (
+            "candidate_bits", "candidate_cards", "candidate_valid", "required_masks"
+        ):
+            assert getattr(actual, name).shape[1] == 0
+        for name in ("supplier_active", "absent_supplier_active"):
+            assert getattr(actual, name).shape[2] == 0
+        return
+
+    # Nondeferred ledgers retain every active candidate's original coordinates.
+    observed_geometry = jnp.any(
+        actual.supplier_active | actual.absent_supplier_active, axis=1
+    )
+    np.testing.assert_array_equal(
+        jnp.where(observed_geometry, actual.candidate_bits, 0),
+        jnp.where(observed_geometry, expected.candidate_bits, 0),
+    )
+    comparable = actual._replace(candidate_bits=expected.candidate_bits)
+    for observed, wanted in zip(jax.tree.leaves(comparable), jax.tree.leaves(expected)):
+        np.testing.assert_array_equal(observed, wanted)
+
+
 @pytest.mark.jax
 @pytest.mark.parametrize("case", ["inactive", "finished", "ordered_holes"])
 @pytest.mark.parametrize("defer", [False, True])
@@ -112,19 +165,16 @@ def test_active_stages_preserve_complete_ledger(case, defer, monkeypatch):
         state.route_variant_bits
     )
     monkeypatch.setattr(promise_records, "apply_active_records", _full_traversal)
-    expected = jax.jit(lambda bits: _project_ledger(state, bits, defer))(
+    monkeypatch.setattr(
+        promise_ledger, "_activate_supplier_stages",
+        functools.partial(
+            _reference_activation, promise_ledger._activate_supplier_stages, defer
+        ),
+    )
+    expected = jax.jit(lambda bits: _project_ledger(state, bits, False))(
         state.route_variant_bits
     )
-    observed_geometry = jnp.any(
-        actual.supplier_active | actual.absent_supplier_active, axis=1
-    )
-    np.testing.assert_array_equal(
-        jnp.where(observed_geometry, actual.candidate_bits, 0),
-        jnp.where(observed_geometry, expected.candidate_bits, 0),
-    )
-    comparable = actual._replace(candidate_bits=expected.candidate_bits)
-    for observed, wanted in zip(jax.tree.leaves(comparable), jax.tree.leaves(expected)):
-        np.testing.assert_array_equal(observed, wanted)
+    _assert_ledger_geometry(actual, expected, defer)
 
     # Normal and absent-direct omission retain the same promises and restrictions.
     for target in (None, jnp.asarray([-1, -1]), jnp.asarray([0, 4])):
