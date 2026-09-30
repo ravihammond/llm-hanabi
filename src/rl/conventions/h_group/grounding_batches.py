@@ -33,6 +33,42 @@ def _active_row_indices(feasible: jax.Array) -> jax.Array:
     return indices.at[slots].set(jnp.arange(frames, dtype=jnp.int32), mode="drop")
 
 
+def map_active_rows(calculate, active, baseline):
+    """Replace only enabled rows while preserving every other baseline result.
+
+    Args:
+        calculate: Callable returning one result tree for an original row index.
+        active: One-dimensional Boolean flags identifying rows needing work.
+        baseline: Complete result tree with the original row axis on every leaf.
+
+    Returns:
+        The baseline with each active row replaced by its exact calculated result.
+    """
+    # Empty inputs have no row to trace; ordinary inputs keep their full baseline.
+    if active.size == 0:
+        return baseline
+    indices = _active_row_indices(active)
+    count = jnp.count_nonzero(active)
+
+    def visit(index, result):
+        """Calculate the next enabled original row and restore its result.
+
+        Args:
+            index: Position in the stable list of active rows.
+            result: Baseline with earlier enabled rows already replaced.
+
+        Returns:
+            Result tree with this row updated and all other rows unchanged.
+        """
+        # Packing indices leaves the retained constraint bank shared and scalar.
+        row = indices[index]
+        return jax.tree.map(
+            lambda current, value: current.at[row].set(value), result, calculate(row)
+        )
+
+    return jax.lax.fori_loop(0, count, visit, baseline)
+
+
 def _repair_batch(
     batch, result, *, repair, problems, feasible, matching, indices, width
 ):

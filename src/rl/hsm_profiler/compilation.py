@@ -24,6 +24,7 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
+from rl.hsm_profiler import compiler_configuration
 
 
 @contextmanager
@@ -225,7 +226,8 @@ def compile_catalogue(topology, state, authority, legal_mask):
     """
     # Keep one catalogue preparation contract across every compilation caller.
     with _coalesce_compiler_collections():
-        return lower_catalogue(topology, state, authority, legal_mask).compile()
+        lowered = lower_catalogue(topology, state, authority, legal_mask)
+        return lowered.compile(compiler_configuration.catalogue_compiler_options())
 
 
 class BoundaryCompilation(NamedTuple):
@@ -261,35 +263,38 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
     """
     # One owner collects after both native compilers finish, including failures.
     with _coalesce_compiler_collections():
-        # Trace on the owner thread, then overlap independent native compiler work.
-        started = clock()
+        # Prepare the catalogue on the owner, then overlap its backend with
+        # selected lowering and compilation. Both lowerings stay on this thread.
+        catalogue_started = clock()
         if progress:
-            progress("selected", "running")
-        selected = lower_selected_step(machine, state, authority)
+            progress("catalogue", "running")
+        catalogue = lower_catalogue(machine.topology, state, authority, legal_mask)
 
-        def compile_selected():
-            """Return the finished selected operation and its actual completion time.
+        def compile_catalogue_backend():
+            """Return the finished catalogue and its actual completion time.
 
             Returns:
                 Executable and completion timestamp from the supplied clock.
             """
             # No runtime mutation or progress callback crosses into this worker.
-            executable = selected.compile()
+            executable = catalogue.compile(
+                compiler_configuration.catalogue_compiler_options()
+            )
             return executable, clock()
 
         with ThreadPoolExecutor(max_workers=1) as executor:
-            pending = executor.submit(compile_selected)
-            catalogue_started = clock()
+            pending = executor.submit(compile_catalogue_backend)
+            selected_started = clock()
             if progress:
-                progress("catalogue", "running")
-            catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
-            catalogue_finished = clock()
-            selected, selected_finished = pending.result()
+                progress("selected", "running")
+            selected = compile_selected_step(machine, state, authority)
+            selected_finished = clock()
+            catalogue, catalogue_finished = pending.result()
         # Joining also happens on failure; readiness can never precede either result.
         if progress:
             progress("selected", "done")
             progress("catalogue", "done")
         return BoundaryCompilation(
-            selected, catalogue, selected_finished - started,
+            selected, catalogue, selected_finished - selected_started,
             catalogue_finished - catalogue_started,
         )

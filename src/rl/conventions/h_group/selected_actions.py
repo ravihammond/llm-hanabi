@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import batching
+from rl.conventions.h_group import clue_evidence
 from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import clue_partitions
 from rl.conventions.h_group import hsm_types
@@ -73,6 +74,8 @@ class SelectedCarry(NamedTuple):
     result: object
     response: object
     trust: object
+    original_knowledge: object
+    query_knowledge: object
     semantic: object
     lifecycle: object
     response_parents: object
@@ -330,6 +333,7 @@ def _initialize_carry(
         evaluation.evidence, work.result, transition.accepted
     )
     phase = jnp.where(jnp.any(changed), jnp.int32(PHYSICAL), jnp.int32(DONE))
+    knowledge = selected_evaluation.original_knowledge(evaluation, jnp.any(changed))
     return SelectedCarry(
         phase,
         prepared,
@@ -343,6 +347,8 @@ def _initialize_carry(
         work.result,
         _observer_responses(work),
         work.variants.clue_projection.good_touch_trusted,
+        knowledge,
+        knowledge,
         baseline,
         lifecycle,
         response_parents,
@@ -364,7 +370,7 @@ def _finish_packed(carry, meaning, rollback_state):
         Scheduler ready for final evidence, or completed baseline/rollback state.
     """
     # Reuse the existing allocation, literal-only restoration, and rollback rules.
-    refined, failed = clue_partitions._finish_packed_refinement(
+    refined, failed, memberships = clue_partitions._finish_packed_refinement(
         meaning,
         inputs=carry.inputs,
         physical=_expand_physical(carry.physical),
@@ -381,6 +387,9 @@ def _finish_packed(carry, meaning, rollback_state):
     return carry._replace(
         phase=jnp.where(final, jnp.int32(FINAL), jnp.int32(DONE)),
         query_state=refined,
+        query_knowledge=clue_evidence.inherit_parent_knowledge(
+            carry.original_knowledge, memberships
+        ),
         failed=jnp.where(final, failed, failed | carry.baseline_failed),
     )
 
@@ -412,6 +421,9 @@ def _finish_streamed(carry, rollback_state):
         phase=jnp.int32(PACKED),
         query_state=scratch,
         memberships=memberships,
+        query_knowledge=clue_evidence.inherit_parent_knowledge(
+            carry.original_knowledge, memberships
+        ),
         # Search is exhausted; reuse its plan storage for the final result.
         search=carry.search._replace(plan=carry.search.plan._replace(
             guards=streamed.guards, valid=streamed.valid, overflow=streamed.failed
@@ -552,15 +564,16 @@ def _finish_unchanged_packed(before, after, evidence, state, transition, topolog
     Returns:
         Updated scheduler and whether the current evidence also completed final proof.
     """
-    # Packed and final requests share action facts, trust, and proof mode. Only
-    # the committed state can differ; compare every array before reusing proof.
+    # Reuse a proof only when both its hand restrictions and inherited original
+    # knowledge agree. A row move must not silently change an exception premise.
     eligible = (before.phase == PACKED) & (after.phase == FINAL)
     identical = jax.lax.cond(
         eligible,
         lambda: jnp.all(jnp.stack([
             jnp.array_equal(old, new)
             for old, new in zip(
-                jax.tree.leaves(before.query_state), jax.tree.leaves(after.query_state)
+                jax.tree.leaves((before.query_state, before.query_knowledge)),
+                jax.tree.leaves((after.query_state, after.query_knowledge)),
             )
         ])),
         lambda: jnp.bool_(False),
@@ -730,6 +743,7 @@ def _initial_schedule(inputs, topology):
     # Abstract templates establish shapes without executing an extra proof.
     # Each evaluation owns its original-to-prospective projection cache.
     trust = jnp.zeros((inputs.state.variant_outer.size,), dtype=jnp.bool_)
+    knowledge = clue_evidence.empty_parent_knowledge(inputs.state.variant_outer.shape)
     candidates = selected_evaluation.ActionQuery(
         inputs.facts, inputs.candidates, inputs.candidate_legal
     )
@@ -737,6 +751,7 @@ def _initial_schedule(inputs, topology):
         functools.partial(selected_evaluation.evaluate_query, topology=topology),
         inputs.state, inputs.prepared, trust, inputs.actions, inputs.legal[:, 0],
         jnp.bool_(True), candidates,
+        original_parent_knowledge=knowledge,
     )
     template = jax.eval_shape(
         functools.partial(_initialize_carry, topology=topology),
@@ -745,6 +760,8 @@ def _initial_schedule(inputs, topology):
     )
     return _empty_tree(template)._replace(
         phase=jnp.int32(INITIAL), query_state=inputs.state, trust=trust,
+        original_knowledge=knowledge,
+        query_knowledge=knowledge,
     )
 
 
@@ -768,6 +785,7 @@ def _evaluate_visit(current, inputs, topology):
     evaluation = selected_evaluation.evaluate_query(
         current.query_state, inputs.prepared, current.trust, inputs.actions,
         legal, initial, candidates, topology=topology,
+        original_parent_knowledge=current.query_knowledge,
     )
     # Cache reuse ends with this evaluation, before its action evidence is consumed.
     return _consume_evaluation(

@@ -71,12 +71,17 @@ def _retain_literal_baseline(state, literal):
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("overflow", (False, True))
-def test_conditional_projection_matches_complete_baselines(overflow, monkeypatch):
+@pytest.mark.parametrize(
+    "overflow, retained",
+    ((False, True), (True, True), (False, False)),
+    ids=("complete", "overflow", "no-records"),
+)
+def test_conditional_projection_matches_complete_baselines(overflow, retained, monkeypatch):
     """Keep all published notes, assignments, omitted targets, and overflow exact.
 
     Args:
         overflow: Whether complete choices exceed a controlled traversal limit.
+        retained: Whether any retained meaning enables grouped owner repair.
         monkeypatch: Fixture restoring the unconditional baseline reference.
     """
     # The same four rows include an interior hole and an impossible guarded observer.
@@ -84,6 +89,13 @@ def test_conditional_projection_matches_complete_baselines(overflow, monkeypatch
         monkeypatch.setattr(group_choices, "MAX_COMBINATIONS", 1)
         grouped_grounding._repair_frame.clear_cache()
     inputs = _mixed_projection_inputs()
+    # Without records, every owner still needs its ordinary baseline results.
+    if not retained:
+        state = inputs[0]
+        inputs = (state.replace(
+            route_variant_bits=jnp.zeros_like(state.route_variant_bits),
+            good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits),
+        ),) + inputs[1:]
     belief_projection._project_convention_beliefs.clear_cache()
     actual = jax.jit(lambda *args: belief_projection.project_beliefs(
         *args, variant_limit=4

@@ -762,10 +762,9 @@ def _ordinary_literal(state, literal):
     # Complete grouped queries start from the original literal witness and replace
     # both normal support and every present target's comparison for these observers.
     variants = literal.feasible.shape[1]
-    membership = observer_state.variant_membership(state.route_variant_bits, variants)
-    conditional = jnp.any(
-        group_choices.conditional_membership(state, membership), axis=-1
-    ) & (state.variant_outer[:, :variants] >= 0)
+    pending = group_choices.pending_membership_union(state, state.route_variant_bits)
+    conditional = observer_state.variant_membership(pending[:, None], variants)[..., 0]
+    conditional &= state.variant_outer[:, :variants] >= 0
     return literal._replace(feasible=literal.feasible & ~conditional[..., None])
 
 

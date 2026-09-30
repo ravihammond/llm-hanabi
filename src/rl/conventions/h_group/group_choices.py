@@ -23,6 +23,11 @@ from rl.conventions.h_group import route_state
 
 MAX_COMBINATIONS = 256
 
+# Combine these independent facts while visiting each original active member.
+_GROUP_FORCED = 1
+_GROUP_UNFORCED = 2
+_GROUP_PENDING = 4
+
 
 class ChoicePlan(NamedTuple):
     """Keep one frame's compact route and candidate choice counts.
@@ -31,9 +36,11 @@ class ChoicePlan(NamedTuple):
         keys: Clue-group/focus keys [R], with independent keys for legacy rows.
         membership: Original active Route membership [R].
         conditional: Rows belonging to a group needing paired repair [R].
+        groups_complete: Whether conditional membership includes entire groups.
         representatives: First active row of each conditional group [R].
         weights: Complete prerequisite choices for each Route [R].
         group_weights: Sum of Route choices in each row's group [R].
+        route_ends: Exclusive end of each active Route's group choice interval [R].
         candidate_bits: Packed original connector positions [R, K].
         attempted_bits: Packed supplier-eligible response positions [R, K].
         stable: Frame-relative identities on Stable Card IDs.
@@ -41,6 +48,7 @@ class ChoicePlan(NamedTuple):
         unavailable: Public played or blocked identities before the response.
         stage_counts: Candidate choice counts [R, K].
         frame_cards: Original Stable Card IDs in matching order [C].
+        frame_positions: Hidden frame positions on Stable Card IDs, or -1 [50].
         count: Number of complete group combinations, capped above the budget.
         overflow: Whether the complete traversal exceeds its fixed budget.
     """
@@ -48,9 +56,11 @@ class ChoicePlan(NamedTuple):
     keys: jax.Array
     membership: jax.Array
     conditional: jax.Array
+    groups_complete: jax.Array
     representatives: jax.Array
     weights: jax.Array
     group_weights: jax.Array
+    route_ends: jax.Array
     candidate_bits: jax.Array
     attempted_bits: jax.Array
     stable: jax.Array
@@ -58,6 +68,7 @@ class ChoicePlan(NamedTuple):
     unavailable: jax.Array
     stage_counts: jax.Array
     frame_cards: jax.Array
+    frame_positions: jax.Array
     count: jax.Array
     overflow: jax.Array
 
@@ -90,6 +101,27 @@ def group_keys(state):
         state.route_group_id >= 0, state.route_group_id, independent
     )
     return groups * hsm_types.MAX_CARDS + state.route_focus_card_id
+
+
+def pending_membership_union(state, membership):
+    """Identify queries or observers containing an unfinished dependency.
+
+    Args:
+        state: Current Route prerequisite counts and public cursors.
+        membership: Boolean query memberships [B, ..., R], or packed observer
+            memberships [B, R] using uint32 bits.
+
+    Returns:
+        Boolean query flags or packed observer bits with the Route axis removed.
+        The result retains the input membership dtype.
+    """
+    # A pending member proves that its group needs repair. Asking whether one
+    # exists does not require propagating that status to its sibling Routes.
+    pending = jnp.any(route_state.remaining_prerequisites(state), axis=-1)
+    shape = (pending.shape[0],) + (1,) * (membership.ndim - 2) + (pending.shape[-1],)
+    return mask_reductions.union(
+        jnp.where(pending.reshape(shape), membership, jnp.zeros_like(membership)), -1
+    )
 
 
 def conditional_membership(state, membership):
@@ -139,6 +171,25 @@ def _card_domains(state, frame_cards, domains, physical):
     return stable, hidden.at[slots].set(True, mode="drop")
 
 
+def _frame_positions(frame_cards):
+    """Locate each original hidden card without revisiting hand coordinates.
+
+    Args:
+        frame_cards: Unique hidden Stable Card IDs, with -1 for absent slots.
+
+    Returns:
+        Signed-byte frame positions indexed by Stable Card ID, or -1 if visible.
+    """
+    # Equal observer and owner seats leave one hand absent. Give every absent
+    # entry its own dropped index so only unique original cards enter the table.
+    positions = jnp.arange(frame_cards.size, dtype=jnp.int8)
+    targets = jnp.where(
+        frame_cards >= 0, frame_cards, hsm_types.MAX_CARDS + positions
+    )
+    result = jnp.full((hsm_types.MAX_CARDS,), -1, jnp.int8)
+    return result.at[targets].set(positions, mode="drop", unique_indices=True)
+
+
 def _candidate_window(cards, indices, counts, kinds):
     """Keep original candidate positions still eligible for a response.
 
@@ -159,11 +210,15 @@ def _candidate_window(cards, indices, counts, kinds):
     return retained & (~designated[..., None] | (positions == indices[..., None]))
 
 
-def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
-    """Count original candidates that can witness each remaining prerequisite.
+def _route_candidate_choices(
+    state, row, pending, stable, hidden, omitted_card_id, owner_domains,
+):
+    """Count one active Route's original candidates and supplier attempts.
 
     Args:
         state: One-game Route candidate bank and prerequisite roles.
+        row: Original active Route index.
+        pending: Remaining prerequisite flags for this Route [K].
         stable: Frame-relative card domains [MAX_CARDS].
         hidden: Flags identifying cards in the matching frame [MAX_CARDS].
         omitted_card_id: Optional target whose own supplier obligation is omitted.
@@ -173,17 +228,17 @@ def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
         Connector positions, supplier attempt positions, and stage choice counts.
     """
     # Remaining original candidates can supply a stage; draws cannot join it.
-    cards = state.route_candidate_card_ids[0]
+    cards = state.route_candidate_card_ids[0, row]
     safe = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
-    kinds = state.route_prerequisite_kinds[0]
+    kinds = state.route_prerequisite_kinds[0, row]
     retained = _candidate_window(
-        cards, state.route_candidate_indices[0], state.route_candidate_counts[0], kinds
+        cards, state.route_candidate_indices[0, row], state.route_candidate_counts[0, row], kinds
     )
     matches = (
-        stable[safe] & state.route_prerequisite_identity_masks[0, ..., None]
+        stable[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
     ) != 0
     supplier_eligible = retained & (
-        owner_domains[safe] & state.route_prerequisite_identity_masks[0, ..., None]
+        owner_domains[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
     ).astype(jnp.bool_)
     eligible = supplier_eligible & matches
     prompt = kinds == int(hsm_types.RouteKind.PROMPT)
@@ -194,7 +249,6 @@ def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
         (~prompt & jnp.any(visible, axis=-1))[..., None], first_visible, eligible
     )
     counts = jnp.sum(candidates, axis=-1)
-    pending = route_state.remaining_prerequisites(state)[0]
     required = pending & (
         kinds != int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
     )
@@ -215,44 +269,101 @@ def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
     return candidate_bits, attempted_bits, jnp.where(required, counts, 1).astype(jnp.uint8)
 
 
-def _group_counts(keys, membership, conditional, weights):
+def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
+    """Prepare original supplier choices only for retained Route rows.
+
+    Args:
+        state: One-game original Route bank and selected observer membership.
+        stable: Frame-relative identity domains on Stable Card IDs.
+        hidden: Flags identifying cards in the joint hidden frame.
+        omitted_card_id: Optional target exempt from its supplier obligation.
+        owner_domains: Supplier knowledge before choosing any connector.
+
+    Returns:
+        Candidate bits, attempt bits, and stage counts [R, K]. Inactive rows
+        contribute no candidates and keep neutral stage counts of one.
+    """
+    # Preserve every active row, even when its focus cannot satisfy this frame.
+    pending = route_state.remaining_prerequisites(state)[0]
+    zeros = jnp.zeros(pending.shape, jnp.uint8)
+
+    def prepare(row, accumulated):
+        """Retain one original Route's geometry without compacting its position.
+
+        Args:
+            row: Active original Route index.
+            accumulated: Candidate, attempt, and count arrays filled so far.
+
+        Returns:
+            Arrays including this Route's complete prerequisite choices.
+        """
+        # Candidate windows and omission rules remain unchanged within the row.
+        values = _route_candidate_choices(
+            state, row, pending[row], stable, hidden, omitted_card_id, owner_domains
+        )
+        return jax.tree.map(lambda bank, value: bank.at[row].set(value), accumulated, values)
+
+    return promise_records.apply_active_records(
+        state.route_variant_bits[0] != 0, prepare, (zeros, zeros, jnp.ones_like(zeros))
+    )
+
+
+def _group_counts(keys, membership, pending, weights, forced=None):
     """Count Route choices and select one representative per conditional group.
 
     Args:
         keys: Group/focus keys [R].
         membership: Original Route membership [R].
-        conditional: Conditional-group membership [R].
+        pending: Original unfinished prerequisite flags [R].
         weights: Complete prerequisite choice counts [R].
+        forced: Optional row-local requests to choose alternatives separately [R].
 
     Returns:
-        First-row flags and group choice counts, both [R].
+        Representatives, counts, interval ends, conditional rows, and a scalar
+        certificate that conditional membership includes complete groups.
     """
     # Each active Route contributes to every row with its group key, including
     # inactive rows. This preserves the full count bank without scanning padding.
     rows = jnp.arange(keys.shape[0])
+    forced = jnp.zeros_like(membership) if forced is None else forced
+    flags = (
+        jnp.where(forced, _GROUP_FORCED, _GROUP_UNFORCED)
+        | jnp.where(pending, _GROUP_PENDING, 0)
+    ).astype(jnp.uint8)
 
     def add_member(row, carry):
         """Add one active member and exclude later representatives of its group.
 
         Args:
             row: Original index of an active Route.
-            carry: Representative flags and accumulated per-group counts [R].
+            carry: First-member flags, counts, interval ends, and group facts [R].
 
         Returns:
-            Updated flags and counts on every original Route coordinate.
+            Updated first-member flags, counts, interval ends, and group facts.
         """
         # Any earlier active member prevents a later row leading this group,
         # even when that earlier member is not itself conditional.
-        first, totals = carry
+        first, totals, ends, groups = carry
         same = keys == keys[row]
+        ends = ends.at[row].set(totals[row] + weights[row])
         totals += jnp.where(same, weights[row], 0)
-        return first & ~(same & (rows > row)), totals
+        groups |= jnp.where(same, flags[row], jnp.uint8(0))
+        return first & ~(same & (rows > row)), totals, ends, groups
 
-    first, totals = promise_records.apply_active_records(
+    # Each interval is recorded once, before the next member extends its group.
+    zeros = jnp.zeros(keys.shape, dtype=jnp.int32)
+    first, totals, ends, groups = promise_records.apply_active_records(
         membership, add_member,
-        (conditional, jnp.zeros(keys.shape, dtype=jnp.int32)),
+        (membership, zeros, zeros, jnp.zeros(keys.shape, jnp.uint8)),
     )
-    return first, jnp.minimum(totals, MAX_COMBINATIONS + 1)
+    conditional = membership & (((groups & _GROUP_PENDING) != 0) | forced)
+    # Pending groups are complete. Otherwise, mixing forced and unforced active
+    # members is the only way to leave part of a group outside the choice.
+    complete = jnp.all(groups != (_GROUP_FORCED | _GROUP_UNFORCED))
+    return (
+        first & conditional, jnp.minimum(totals, MAX_COMBINATIONS + 1), ends,
+        conditional, complete,
+    )
 
 
 def prepare_choices(
@@ -279,9 +390,7 @@ def prepare_choices(
     # Count only structurally possible prescriptions; matching will check their
     # joint physical and useful-copy compatibility after a whole choice exists.
     membership = state.route_variant_bits[0] != 0
-    conditional = conditional_membership(state, membership[None])[0]
-    if forced_choices is not None:
-        conditional |= membership & forced_choices
+    pending = jnp.any(route_state.remaining_prerequisites(state)[0], axis=-1)
     stable, hidden = _card_domains(state, frame_cards, domains, physical)
     if independent is None:
         independent = jnp.full(stable.shape, hsm_types.FULL_IDENTITY_MASK)
@@ -296,8 +405,8 @@ def prepare_choices(
     weights = jnp.prod(counts, axis=-1, dtype=jnp.int32)
     weights = jnp.where(membership & compatible, weights, 0)
     keys = group_keys(state)[0]
-    representatives, totals = _group_counts(
-        keys, membership, conditional, weights
+    representatives, totals, route_ends, conditional, complete = _group_counts(
+        keys, membership, pending, weights, forced_choices
     )
 
     def multiply(total, factor):
@@ -322,9 +431,11 @@ def prepare_choices(
         keys,
         membership,
         conditional,
+        complete,
         representatives,
         weights,
         totals,
+        route_ends,
         candidate_bits,
         attempted_bits,
         stable,
@@ -332,6 +443,7 @@ def prepare_choices(
         jnp.asarray(unreachable, jnp.uint32),
         counts,
         frame_cards,
+        _frame_positions(frame_cards),
         count,
         count > MAX_COMBINATIONS,
     )
@@ -364,11 +476,11 @@ def _choose_stage(position, carry, state, plan, route, outcomes, group_row):
     safe = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     attempted = (plan.attempted_bits[route, position] & bits) != 0
     attempted &= ~consumed[safe]
-    matches = (plan.frame_cards[:, None] == cards[None]) & (cards[None] >= 0)
+    positions = plan.frame_positions[safe]
+    hidden = (cards >= 0) & (positions >= 0)
+    frame_indices = jnp.maximum(positions, 0)
     domains = plan.stable[safe] & plan.owner_domains[safe]
-    domains &= jnp.bitwise_and.reduce(jnp.where(
-        matches, local[:, None], hsm_types.FULL_IDENTITY_MASK
-    ), axis=0)
+    domains &= jnp.where(hidden, local[frame_indices], hsm_types.FULL_IDENTITY_MASK)
     later = jnp.any((plan.candidate_bits[route] != 0) & (
         jnp.arange(plan.stage_counts.shape[-1]) > position
     ))
@@ -378,18 +490,22 @@ def _choose_stage(position, carry, state, plan, route, outcomes, group_row):
         ),
         domains, outcomes[group_row, position], later,
     )
-    local &= jnp.bitwise_and.reduce(jnp.where(
-        matches, restrictions[None], hsm_types.FULL_IDENTITY_MASK
-    ), axis=-1)
+    # Original candidates are unique within a stage; absent and visible entries
+    # receive distinct dropped indices instead of overwriting hidden restrictions.
+    targets = jnp.where(hidden, positions, local.size + jnp.arange(cards.size))
+    local = local.at[targets].set(
+        local[frame_indices] & restrictions, mode="drop", unique_indices=True
+    )
     # A dead prefix cannot acquire meaningful descendants in another group.
     outcome_counts = outcome_counts.at[group_row, position].set(
         jnp.where(feasible, alternatives, 1).astype(jnp.uint8)
     )
     feasible &= (alternatives > 0) & jnp.all(
-        ~played | jnp.any(matches, axis=0) | ((plan.stable[safe] & restrictions) != 0)
+        ~played | hidden | ((plan.stable[safe] & restrictions) != 0)
     )
-    consumed |= jnp.any(
-        (jnp.arange(hsm_types.MAX_CARDS)[:, None] == cards[None]) & played, axis=-1
+    targets = jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS + jnp.arange(cards.size))
+    consumed = consumed.at[targets].set(
+        consumed[safe] | played, mode="drop", unique_indices=True
     )
     return index // count, local, feasible, consumed, completed | advanced, outcome_counts
 
@@ -423,10 +539,10 @@ def decode_choice(state, plan, cursor):
         remaining, membership, restrictions, feasible, outcome_counts = carry
         radix = jnp.maximum(plan.group_weights[row], 1)
         ordinal = remaining % radix
-        weights = jnp.where(plan.keys == plan.keys[row], plan.weights, 0)
-        ends = jnp.cumsum(weights)
-        route = jnp.argmax(ends > ordinal)
-        candidate_index = ordinal - (ends[route] - weights[route])
+        route = jnp.argmax(
+            (plan.keys == plan.keys[row]) & (plan.route_ends > ordinal)
+        )
+        candidate_index = ordinal - (plan.route_ends[route] - plan.weights[route])
         # Omitted stages have no witness; visible Prompt witnesses still check
         # the safety of the original attempts that precede them.
         stages = plan.candidate_bits[route] != 0

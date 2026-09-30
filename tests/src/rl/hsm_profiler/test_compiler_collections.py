@@ -79,9 +79,13 @@ class LoweredOperation:
         self.events = events
         self.result = object()
         self.failure = None
+        self.compiler_options = None
 
-    def compile(self):
+    def compile(self, compiler_options=None):
         """Complete one fake backend while exposing its collection policy.
+
+        Args:
+            compiler_options: Optional per-executable backend configuration.
 
         Returns:
             This operation's unique executable result.
@@ -90,6 +94,7 @@ class LoweredOperation:
             RuntimeError: The configured backend failure.
         """
         # Completion events must precede the combined owner's final collection.
+        self.compiler_options = compiler_options
         self.events.append(("compile", self.name, self.collector.enabled))
         self.collector.elapsed += 1.0
         if self.failure is not None:
@@ -202,6 +207,42 @@ def test_compiler_cleanup_finishes_inside_measured_preparation(compiler_context,
 
 
 @pytest.mark.parametrize("entry", ("selected", "catalogue", "combined"))
+@pytest.mark.parametrize(
+    "flags, expected",
+    (
+        ("", {"xla_cpu_use_thunk_runtime": False}),
+        ('--xla_dump_to="/tmp/--xla_cpu_use_thunk_runtime=trace output"',
+         {"xla_cpu_use_thunk_runtime": False}),
+        ("--xla_enable_hlo_passes_only=algsimp", {"xla_cpu_use_thunk_runtime": False}),
+        ("--xla_cpu_use_thunk_runtime=true", None),
+        ("--xla_cpu_use_thunk_runtime false", None),
+        ("--xla_cpu_use_thunk_runtime=", None),
+    ),
+)
+def test_catalogue_backend_preserves_explicit_runtime_choice(
+    compiler_context, monkeypatch, entry, flags, expected,
+):
+    """Use direct execution only for catalogues without a user runtime override.
+
+    Args:
+        compiler_context: Real compiler wrappers with observable backend endpoints.
+        monkeypatch: Isolated inherited compiler flags for this request.
+        entry: Selected, catalogue, or combined public preparation entry point.
+        flags: User-owned environment flags, including quoted unrelated values.
+        expected: Catalogue compiler options, or None to inherit the user's choice.
+    """
+    # Pass selection controls transformations; the runtime has its own override.
+    monkeypatch.setenv("XLA_FLAGS", flags)
+    compile_entry(compiler_context, entry)
+
+    # Selected preparation keeps the ordinary backend and catalogue callers agree.
+    assert compiler_context.selected.compiler_options is None
+    assert compiler_context.catalogue.compiler_options == (
+        None if entry == "selected" else expected
+    )
+
+
+@pytest.mark.parametrize("entry", ("selected", "catalogue", "combined"))
 def test_compilation_preserves_previously_disabled_collection(compiler_context, entry):
     """Respect caller-owned disabled collection without forcing a cleanup sweep.
 
@@ -219,19 +260,25 @@ def test_compilation_preserves_previously_disabled_collection(compiler_context, 
     )
 
 
-@pytest.mark.parametrize("entry", ("selected", "catalogue", "combined"))
-def test_compiler_failure_still_collects_and_restores_policy(compiler_context, entry):
+@pytest.mark.parametrize(
+    ("entry", "backend"),
+    (("selected", "selected"), ("catalogue", "catalogue"),
+     ("combined", "selected"), ("combined", "catalogue")),
+)
+def test_compiler_failure_still_collects_and_restores_policy(
+    compiler_context, entry, backend,
+):
     """Clean up after backend failure while preserving its original exception.
 
     Args:
         compiler_context: Observable compiler dependencies and real metrics.
         entry: Public compiler entry point whose backend fails.
+        backend: Selected or catalogue operation raising the original failure.
     """
     # A failed worker must finish before the combined scope restores policy.
     context = compiler_context
     failure = RuntimeError("backend failed")
-    failing = context.catalogue if entry == "catalogue" else context.selected
-    failing.failure = failure
+    getattr(context, backend).failure = failure
     with pytest.raises(RuntimeError) as caught:
         compile_entry(context, entry)
     assert caught.value is failure

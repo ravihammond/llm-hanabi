@@ -13,9 +13,12 @@ from rl.hsm_profiler import compiler_configuration
 from rl.hsm_profiler.configuration import parse_args
 
 _DEFAULT_PASS = "--xla_disable_hlo_passes=while-loop-invariant-code-motion"
-_DEFAULT_SPLIT = "--xla_cpu_parallel_codegen_split_count=4"
+_DEFAULT_SPLIT = "--xla_cpu_parallel_codegen_split_count=16"
 _DEFAULT_BACKEND = "--xla_backend_extra_options=--enable-misched=false"
-_DEFAULT_FLAGS = f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_BACKEND}"
+_DEFAULT_OPTIMIZATION = "--xla_backend_optimization_level=1"
+_DEFAULT_FLAGS = (
+    f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_BACKEND} {_DEFAULT_OPTIMIZATION}"
+)
 
 
 @pytest.mark.parametrize("existing", (None, "", "--xla_cpu_enable_fast_math=false"))
@@ -70,6 +73,7 @@ def test_explicit_pass_selection_is_preserved(monkeypatch, explicit):
         "--xla_disable_hlo_passes",
         "--xla_cpu_parallel_codegen_split_count",
         "--xla_backend_extra_options",
+        "--xla_backend_optimization_level",
     ),
 )
 def test_flag_name_inside_an_unrelated_value_does_not_override(monkeypatch, name):
@@ -92,11 +96,19 @@ def test_flag_name_inside_an_unrelated_value_does_not_override(monkeypatch, name
     (
         (
             "--xla_cpu_parallel_codegen_split_count", "7",
-            f"{_DEFAULT_PASS} {_DEFAULT_BACKEND}",
+            f"{_DEFAULT_PASS} {_DEFAULT_BACKEND} {_DEFAULT_OPTIMIZATION}",
+        ),
+        (
+            "--xla_cpu_parallel_codegen_split_count", "8",
+            f"{_DEFAULT_PASS} {_DEFAULT_BACKEND} {_DEFAULT_OPTIMIZATION}",
         ),
         (
             "--xla_backend_extra_options", "--enable-misched=true",
-            f"{_DEFAULT_PASS} {_DEFAULT_SPLIT}",
+            f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_OPTIMIZATION}",
+        ),
+        (
+            "--xla_backend_optimization_level", "3",
+            f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_BACKEND}",
         ),
     ),
 )
@@ -108,7 +120,7 @@ def test_explicit_compiler_setting_preserves_value_and_adds_missing_defaults(
 
     Args:
         monkeypatch: Isolated compiler environment for this test.
-        name: Explicit split-count or complete backend-options flag name.
+        name: Explicit split-count, optimization-level, or backend-options flag.
         value: User-owned value, including an entire backend option map.
         missing: Other defaults expected to accompany this user-owned flag.
         form: Equals, space-separated, or explicitly empty value syntax.

@@ -26,17 +26,16 @@ from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import conditional_finesse
+from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import good_touch_semantics
-from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import grouped_query_cache
+from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import play_semantics
-from rl.conventions.h_group import route_state
-
-from rl.conventions.h_group import early_game_semantics
-from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import recipient_grounding
+from rl.conventions.h_group import response_resolution
+from rl.conventions.h_group import route_state
 from rl.conventions.h_group import rule_hierarchy
 
 
@@ -706,7 +705,7 @@ def project_response_boundary(
             lambda new, old: jnp.where(phase == 0, new, old), views, original
         )
         required = play_semantics.response_priority(views, views.subject_player[:, 0])
-        retained = finesse_resolution.passed_clue_state(bank, views, required)
+        retained = response_resolution.passed_clue_state(bank, views, required)
         changed = jnp.any(retained.route_variant_bits != bank.route_variant_bits)
         changed |= jnp.any(retained.variant_outer != bank.variant_outer)
         # Original obligations decide whether another projection is needed.
@@ -723,7 +722,7 @@ def project_response_boundary(
 def boundary_context(
     views: hsm_types.SafeProjection,
     active: jax.Array | None = None,
-    *, clue_views=None,
+    *, clue_views=None, original_play_permissions=None, establish_permissions=True,
 ) -> ClueContext:
     """Calculate resolved responses and Good Touch facts shared by all clues.
 
@@ -738,6 +737,9 @@ def boundary_context(
             activity without changing which observer alternatives remain live.
         clue_views: Exact prospective projection after passing a response, or
             None when the caller uses the original boundary for both purposes.
+        original_play_permissions: Optional original supplier permissions aligned
+            to these exact interpretation rows, reused during refinement.
+        establish_permissions: Whether this is the original permission decision.
 
     Returns:
         Compact response masks on original boundary axes, and GoodTouchContext
@@ -758,11 +760,27 @@ def boundary_context(
     good_touch = good_touch_semantics.good_touch_context(
         boundary, pre, variant_count=views.variant_active.shape[1]
     )
+    # A refined query inherits original permission instead of proving it again.
+    calculate = functools.partial(
+        play_semantics.established_play_permissions, boundary, views.variant_active.shape[1]
+    )
+    if original_play_permissions is None:
+        permissions = calculate()
+    else:
+        permissions = jax.lax.cond(
+            establish_permissions, calculate,
+            lambda: original_play_permissions.reshape(-1),
+        )
+    good_touch = good_touch.replace(established_play_cards=permissions)
     # Carry hand-sized pending masks instead of copying the full condition bank.
     pending = responses.unresolved_masks.reshape(boundary.hand_card_ids.shape)
+    good_touch = good_touch.replace(unresolved_response_masks=pending)
+    # Every candidate clue shares these giver guarantees at this exact boundary.
+    good_touch = good_touch.replace(actor_play_proof_masks=(
+        play_semantics.agreed_actor_play_masks(boundary, pre, good_touch)
+    ))
     return ClueContext(
-        responses, good_touch.replace(unresolved_response_masks=pending),
-        without_report_details(planned),
+        responses, good_touch, without_report_details(planned),
     )
 
 

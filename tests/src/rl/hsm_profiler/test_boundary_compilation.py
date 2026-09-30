@@ -41,12 +41,17 @@ class PreparedOperation:
         assert threading.get_ident() == self.owner_thread
         return self
 
-    def compile(self):
+    def compile(self, compiler_options=None):
         """Require the two backend operations to overlap before completing.
+
+        Args:
+            compiler_options: Optional external backend settings, irrelevant to timing.
 
         Returns:
             This operation's unique executable placeholder.
         """
+        # Execution policy does not change the compiler's overlap contract.
+        del compiler_options
         # Sequential compilation would wait forever without this bounded failure.
         if self.name == "selected":
             self.selected_started.set()

@@ -390,11 +390,31 @@ def _owner_play_membership(
     )
 
 
-def _established_hand_masks(view):
+def retained_play_masks(view):
+    """Read possible retained Play and Finesse identities without granting duty.
+
+    Args:
+        view: Original card meanings aligned to the current hand slots.
+
+    Returns:
+        Identity masks with the hand shape, zero for absent cards. A possible
+        identity alone does not establish permission to play its card.
+    """
+    # Keep an unresolved Play beside a Save available for later interpretation.
+    notes = view.card_notes.masks
+    retained = (
+        notes[..., int(hsm_types.CardNoteKind.PLAY)]
+        | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
+    )
+    return jnp.where(view.hand_card_ids >= 0, retained, jnp.uint32(0))
+
+
+def _established_hand_masks(view, permissions=None):
     """Read ready and retained Play eligibility directly in current hand order.
 
     Args:
         view: Pre-clue observer evidence aligned to current hand slots.
+        permissions: Optional packed original hand-position eligibility [rows].
 
     Returns:
         Ready and retained identity masks, both shaped like the current hands.
@@ -412,20 +432,70 @@ def _established_hand_masks(view):
     )
     ready_masks = jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
 
-    # Waiting Play and Finesse duties remain established before they become ready.
-    retained = (
-        notes[..., int(hsm_types.CardNoteKind.PLAY)]
-        | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
-    )
-    retained = jnp.where(present, retained, jnp.uint32(0))
+    # Waiting duties remain established only when they explain every surviving
+    # identity. A possible Play beside an unplayable Save is still unresolved.
+    retained = retained_play_masks(view)
+    established = (beliefs != 0) & ((beliefs & ~retained) == 0)
+    retained = jnp.where(present & established, retained, jnp.uint32(0))
+    if permissions is not None:
+        # A hypothetical assignment cannot create permission the owner lacked.
+        positions = jnp.arange(present.shape[1] * present.shape[2], dtype=jnp.uint32)
+        allowed = ((permissions[:, None] >> positions) & 1).reshape(present.shape) != 0
+        ready_masks = jnp.where(allowed, ready_masks, jnp.uint32(0))
+        retained = jnp.where(allowed, retained, jnp.uint32(0))
+        playable &= allowed
     return ready_masks, jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, retained)
 
 
-def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
+def established_play_permissions(view, variant_count):
+    """Require existing play permission across the owner's compatible alternatives.
+
+    Args:
+        view: Flattened safe views before the proposed clue.
+        variant_count: Number of adjacent observer variants in each game.
+
+    Returns:
+        Packed hand-position permission bits, one uint32 for each view row.
+    """
+    # A hidden Save alternative can veto Play even when one branch is playable.
+    allowed = _established_hand_masks(view)[1] != 0
+    if variant_count > 1:
+        owners = jnp.arange(allowed.shape[1])[None, :, None]
+        allowed = good_touch_semantics._reduce_observer_variants(
+            view, allowed, variant_count, jnp.all, True, recipients=owners
+        )
+    positions = jnp.arange(allowed.shape[1] * allowed.shape[2], dtype=jnp.uint32)
+    return mask_reductions.union(jnp.where(
+        allowed.reshape(allowed.shape[0], -1), jnp.uint32(1) << positions, 0
+    ), axis=-1)
+
+
+def _context_permissions(view, context):
+    """Resolve established permission from shared context or a standalone view.
+
+    Args:
+        view: Original safe supplier knowledge.
+        context: Optional clue facts retaining original permission and grouping.
+
+    Returns:
+        Original packed permissions, freshly agreed permissions, or no restriction
+        when only an individual view was supplied.
+    """
+    # Every clue consumer shares the same owner-level permission rule.
+    if context is None:
+        return None
+    permissions = getattr(context, "established_play_cards", None)
+    if permissions is not None:
+        return permissions
+    return established_play_permissions(view, getattr(context, "variant_count", 1))
+
+
+def established_card_masks(view: hsm_types.SafeProjection, context=None) -> jax.Array:
     """Read pre-clue established play eligibility for every current card.
 
     Args:
         view: Safe boundary before applying the proposed clue's literal facts.
+        context: Optional clue context with original owner-agreed permissions.
 
     Returns:
         Packed identity eligibility shaped like the current hands. Ordinary
@@ -433,7 +503,7 @@ def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
         notes allow only retained identities. Eligibility alone proves no copy.
     """
     # A clue may use an existing play, but cannot establish its own connector.
-    return _established_hand_masks(view)[1]
+    return _established_hand_masks(view, _context_permissions(view, context))[1]
 
 
 def established_play_membership(
@@ -461,7 +531,7 @@ def established_play_membership(
     """
     # Combine current play evidence with retained future dependencies.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
-    ready, masks = _established_hand_masks(view)
+    ready, masks = _established_hand_masks(view, _context_permissions(view, context))
 
     # Only conditions still pending after this clue exclude independent support.
     independent = masks & ~context.unresolved_response_masks
@@ -475,6 +545,37 @@ def established_play_membership(
             view, pre, context, independent.reshape(cards.shape)
         ),
     )
+
+
+def agreed_actor_play_masks(view, pre, context, proof=None):
+    """Share the giver's established-play guarantees across boundary actions.
+
+    Args:
+        view: Safe clue-boundary views before choosing a focus or recipient.
+        pre: Matching actor seats and enabled interpretation rows.
+        context: Boundary facts, optionally including already agreed guarantees.
+        proof: Optional established-play proof already needed by the caller.
+
+    Returns:
+        Packed required, retained, and independent giver identity masks [T, 3].
+    """
+    # The boundary agrees once; inactive action rows must still expose no proof.
+    cached = getattr(context, "actor_play_proof_masks", None)
+    if cached is not None:
+        active = pre.active & view.variant_active
+        return jnp.where(active[:, None], cached, jnp.uint32(0))
+
+    # Standalone callers use exactly the same visibility and permission rules.
+    if proof is None:
+        proof = established_play_membership(view, pre, context)
+    rows = jnp.arange(pre.actor.shape[0])
+    retained = identity_masks.pack_membership(proof.retained)
+    independent = identity_masks.pack_membership(proof.independent)
+    masks = jnp.stack(
+        (context.actor_required_identity_mask, retained[rows, pre.actor],
+         independent[rows, pre.actor]), axis=-1,
+    )
+    return good_touch_semantics.agreed_actor_proof_masks(view, pre, context, masks)
 
 
 def established_two_play_lanes(

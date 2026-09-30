@@ -60,3 +60,84 @@ def test_response_filtered_queries_do_not_request_observer_observations():
     assert not bool(result.overflow)
     assert bool(witnesses[0])
     assert result.observation_masks is None
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("require_response", (False, True))
+def test_response_and_supplier_queries_keep_distinct_complete_choices(require_response):
+    """Filter responding choices without restricting supplier agreement.
+
+    Args:
+        require_response: Whether this request explains a demonstrated response.
+    """
+    # Both modes share one query shape, but only a response excludes its sibling.
+    inputs = _ambiguous_inputs()
+    supporting = jnp.zeros_like(inputs[0].route_variant_bits[0], dtype=jnp.bool_)
+    supporting = supporting.at[0].set(True)
+    result, witnesses = grouped_grounding.repair_query_frame(
+        *inputs, jnp.int32(0), supporting_routes=supporting,
+        require_response=jnp.asarray(require_response),
+        deferred_play=(jnp.int32(0), jnp.int32(-1)),
+    )
+    assert bool(result.grounding.feasible)
+    assert not bool(result.overflow)
+    assert int(result.focus_masks[0]) == 2
+    assert int(result.focus_masks[1]) == (0 if require_response else 2)
+    assert bool(witnesses[0]) == require_response
+    assert not bool(jnp.any(result.deferred_candidates))
+
+
+def _route_support_inputs(layout):
+    """Keep candidate support on original rows despite inactive and completed holes.
+
+    Args:
+        layout: Ordinary rows, holes, or holes with hidden Stable Card ID 49.
+
+    Returns:
+        Public query inputs preserving the same original candidate identities.
+    """
+    # The same R2 can be directly known and supported by its original R1 route.
+    state, grid, literal, physical, unreachable = cases.observation_inputs()
+    if layout != "ordinary":
+        records = {
+            name: value.at[0, 1:4].set(value[0, 0])
+            for name, value in vars(state).items() if name.startswith("route_")
+        }
+        state = state.replace(**records)
+        state = state.replace(
+            route_group_id=state.route_group_id.at[0, :4].set(
+                jnp.arange(4, dtype=state.route_group_id.dtype)
+            ),
+            route_variant_bits=state.route_variant_bits.at[0, 1].set(0),
+            route_prerequisite_count=state.route_prerequisite_count.at[0, 2].set(0),
+            route_cursor=state.route_cursor.at[0, 3].set(1),
+        )
+    if layout == "high_card":
+        # Stable IDs name cards, so moving their numeric label changes no inference.
+        state = state.replace(
+            hand_card_ids=jnp.where(state.hand_card_ids == 2, 49, state.hand_card_ids),
+            route_candidate_card_ids=jnp.where(
+                state.route_candidate_card_ids == 2, 49, state.route_candidate_card_ids
+            ),
+        )
+        grid = grid._replace(outer_cards=jnp.where(grid.outer_cards == 2, 49, grid.outer_cards))
+    return state, grid, literal, physical, unreachable
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("layout", ("ordinary", "holes", "high_card"))
+def test_complete_query_support_preserves_original_active_route_positions(layout):
+    """Publish candidates only for supported, unfinished original routes.
+
+    Args:
+        layout: Original candidate support with optional inactive or completed holes.
+    """
+    # Both original R1 positions are possible; direct and completed rows add none.
+    result = grouped_grounding.repair_query_frame(*_route_support_inputs(layout), jnp.int32(0))
+    assert bool(result.grounding.feasible)
+    assert not bool(result.overflow)
+    expected = [2, 0, 0, 0] if layout == "ordinary" else [2, 0, 2, 2]
+    assert result.focus_masks[:4].tolist() == expected
+    assert int(result.candidate_bits[0, 0]) == 3
+    assert not bool(jnp.any(result.candidate_bits[1:]))
+    assert not bool(jnp.any(result.candidate_bits[0, 1:]))

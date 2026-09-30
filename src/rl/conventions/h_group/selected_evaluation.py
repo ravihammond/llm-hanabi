@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import action_projection
+from rl.conventions.h_group import clue_evidence
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
@@ -46,8 +47,33 @@ class BoundaryFacts(NamedTuple):
     query_cache: object
 
 
+def original_knowledge(evaluation, needed):
+    """Extract compact clue evidence before hypothetical hand restrictions.
+
+    Args:
+        evaluation: Complete initial selected-action evidence and clue context.
+        needed: Whether any selected clue needs hypothetical refinement.
+
+    Returns:
+        ParentKnowledge retaining giver uncertainty, focus facts, and supplier
+        permissions for each original interpretation, or an empty unused record.
+    """
+    # Store only the premises refinement must not manufacture or erase.
+    context = evaluation.clue_context
+    evidence = evaluation.evidence
+    shape = evidence.views.variant_active.shape
+    calculate = functools.partial(
+        clue_evidence.original_parent_knowledge, evidence.pre, context.good_touch, shape
+    )
+    return jax.lax.cond(
+        needed, calculate, lambda: clue_evidence.empty_parent_knowledge(shape),
+    )
+
+
 @jax.jit
-def prepare_boundary(state, prepared, legal, initial, query_cache=None):
+def prepare_boundary(
+    state, prepared, legal, initial, query_cache=None, *, original_play_permissions=None
+):
     """Solve one exact query boundary and its Good Touch context.
 
     Args:
@@ -56,6 +82,8 @@ def prepare_boundary(state, prepared, legal, initial, query_cache=None):
         legal: Enabled actions for each game.
         initial: Whether to establish context for the original decision.
         query_cache: Previous complete owner results at this physical boundary.
+        original_play_permissions: Optional packed original supplier permissions,
+            aligned to the exact parent rows of this restricted query.
 
     Returns:
         Full views and the context computed for exactly these restrictions.
@@ -68,6 +96,8 @@ def prepare_boundary(state, prepared, legal, initial, query_cache=None):
     context = action_projection.boundary_context(
         views, active=views.variant_active & (initial | legal[:, None]),
         clue_views=clue_views,
+        original_play_permissions=original_play_permissions,
+        establish_permissions=initial,
     )
     # Preserve original response evidence independently of the prospective clue.
     views = action_projection.without_report_details(views)
@@ -265,7 +295,7 @@ def _evaluate_actions(
 @functools.partial(jax.jit, static_argnames=("topology",))
 def evaluate_query(
     state, prepared, original_trust, action_ids, legal, initial, candidates, *,
-    topology, query_cache=None,
+    topology, query_cache=None, original_parent_knowledge=None,
 ):
     """Project one semantic boundary and evaluate its selected action exactly once.
 
@@ -279,12 +309,29 @@ def evaluate_query(
         candidates: Ordered alternative facts, IDs and legality for availability.
         topology: Static geometry of the selected operation.
         query_cache: Previous complete owner results at this physical boundary.
+        original_parent_knowledge: Original giver, focus, and supplier facts for
+            these exact parent interpretations.
 
     Returns:
         Fresh original-action meanings and completed alternative availability.
     """
     # The full boundary stays local to this request, including every alternative.
-    boundary = prepare_boundary(state, prepared, legal, initial, query_cache)
+    permissions = (
+        None if original_parent_knowledge is None
+        else original_parent_knowledge.established_play_cards
+    )
+    boundary = prepare_boundary(
+        state, prepared, legal, initial, query_cache,
+        original_play_permissions=permissions,
+    )
+    if original_parent_knowledge is not None:
+        # Preserve original visibility and knowledge while testing assignments.
+        context = boundary.context
+        boundary = boundary._replace(context=context._replace(
+            good_touch=clue_evidence.preserve_parent_knowledge(
+                boundary.views, context.good_touch, original_parent_knowledge, initial
+            )
+        ))
     overflow = initial & boundary.context.good_touch.capacity_overflow
     boundary = boundary._replace(views=boundary.views.replace(
         capacity_overflow=boundary.views.capacity_overflow

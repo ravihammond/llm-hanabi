@@ -130,6 +130,10 @@ class GoodTouchContext:
             independent connectors, shaped [T, P, H].
         variant_count: Static grouping width V for contiguous flattened rows;
             excluded from the pytree leaves and defaulting to one.
+        established_play_cards: Optional packed hand-position permissions [T]
+            agreed across the supplier owner's compatible interpretations.
+        actor_play_proof_masks: Optional shared giver guarantees [T, 3] for
+            required identities, established plays, and independent plays.
     """
 
     actor_identity_domains: jax.Array
@@ -141,6 +145,8 @@ class GoodTouchContext:
     capacity_overflow: jax.Array
     unresolved_response_masks: jax.Array
     variant_count: int = struct.field(pytree_node=False, default=1)
+    established_play_cards: jax.Array | None = None
+    actor_play_proof_masks: jax.Array | None = None
 
 
 @struct.dataclass

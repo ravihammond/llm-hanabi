@@ -179,7 +179,7 @@ def test_delayed_plays_coexist_with_other_save_classes(save_class, observer):
 @pytest.mark.jax
 @pytest.mark.parametrize("observer", [0, 1, 2], ids=["giver", "supplier", "recipient"])
 def test_two_stage_connection_reuses_waiting_established_play(observer):
-    """Preserve both paired stages without creating a new response duty.
+    """Reuse waiting Plays while carrying supplier deductions into the focus.
 
     Args:
         observer: Seat whose interpretation of Cathy's new Play is inspected.
@@ -187,6 +187,17 @@ def test_two_stage_connection_reuses_waiting_established_play(observer):
     # Every new rank-three alternative must agree with Bob's retained rank-two
     # explanation, including its original rank-one dependency.
     machine, state, authority = _two_stage_established_boundary()
+    if observer == 1:
+        # Before the new clue, Bob retains every paired red, white, and blue Play.
+        original = _profile_actions(
+            state, authority.replace(cur_player_idx=jax.nn.one_hot(1, 3)[None]),
+            jnp.asarray([[5]]), jnp.asarray([[True]]), machine.topology,
+        )
+        original_notes = original.evidence.card_note_masks[0, 1, :2]
+        assert original_notes[:, hsm_types.CardNoteKind.PLAY].tolist() == [
+            (1 << 0) | (1 << 15) | (1 << 20),
+            (1 << 1) | (1 << 16) | (1 << 21),
+        ]
     after = semantic_test_fixtures.after_clue(authority, target=2, rank=2)
     update = _step_selected(
         machine, state, authority, after, jnp.asarray([27]),
@@ -200,10 +211,14 @@ def test_two_stage_connection_reuses_waiting_established_play(observer):
         jnp.asarray([[True]]), machine.topology,
     )
     focus = result.evidence.card_note_masks[0, 2, 0]
-    expected = 4 | 131072 | 4194304 if observer == 1 else 4
-    assert int(focus[int(hsm_types.CardNoteKind.PLAY)]) == expected
+    assert int(focus[int(hsm_types.CardNoteKind.PLAY)]) == 1 << 2
     assert int(result.evidence.ready_masks[0, 2, 0, 0]) == 0
     suppliers = result.evidence.card_note_masks[0, 1, :2]
+    if observer == 1:
+        # Seeing Cathy's R3 proves Bob's R1/R2 and narrows his model of Cathy.
+        assert suppliers[:, int(hsm_types.CardNoteKind.PLAY)].tolist() == [
+            1 << 0, 1 << 1
+        ]
     assert jnp.all(suppliers[:, int(hsm_types.CardNoteKind.PROMPT)] == 0)
     assert jnp.all(suppliers[:, int(hsm_types.CardNoteKind.FINESSE)] == 0)
     assert int(jnp.sum(update.next_state.variant_outer >= 0)) == 3

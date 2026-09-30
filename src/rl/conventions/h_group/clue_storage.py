@@ -182,13 +182,13 @@ def capacity_available(state, pre, analysis, projection, action_shape):
             lambda: ~state.capacity_overflow,
         )
 
-    # Both production callers already visit one action at a time. Avoid a second
-    # loop and its carried evidence for that ordinary single-column request.
+    # Selected actions need no inner loop. Every query preserves prior overflow,
+    # even when the bank has enough free space to skip prospective insertion.
     if action_count == 1:
         return jnp.repeat(inspect(jnp.int32(0)), variants)
     fits = jax.lax.cond(
         jnp.any(tight), lambda: jax.lax.map(inspect, jnp.arange(action_count)).T,
-        lambda: jnp.ones(action_shape, dtype=jnp.bool_),
+        lambda: jnp.broadcast_to(~state.capacity_overflow[:, None], action_shape),
     )
     return jnp.broadcast_to(fits[..., None], action_shape + (variants,)).reshape(-1)
 

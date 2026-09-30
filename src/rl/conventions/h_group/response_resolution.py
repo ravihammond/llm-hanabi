@@ -1,7 +1,9 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Resolve a clue's competing explanations from its original blind response."""
+"""Resolve clue explanations from original Prompt and Finesse responses."""
+
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -57,7 +59,7 @@ def _other_group_support(keys, supported):
 
 
 def _independent_card_playable(state, views, card_id, playable):
-    """Check card knowledge without using the questioned finesse's promises.
+    """Check card knowledge without using the questioned response's promises.
 
     Args:
         state: Stored useful-touch facts, separate from connecting Routes.
@@ -78,7 +80,7 @@ def _independent_card_playable(state, views, card_id, playable):
     )
 
     # A separate clue can establish the card through Good Touch alone. Read its
-    # stored facts rather than the notes narrowed by this finesse's connection.
+    # stored facts rather than the notes narrowed by this response's connection.
     facts = observer_state.variant_membership(
         state.good_touch_variant_bits, views.variant_active.shape[1]
     ) & (state.good_touch_card_id[:, None] == card_id[:, None, None])
@@ -157,7 +159,7 @@ def _ready_responses(state, views):
         views: Complete original observer cohort.
 
     Returns:
-        Memberships, ready prescriptions, recipient-predicted opportunities,
+        Memberships, ready prescriptions, demonstration and missable opportunities,
         current routes, playable identities, and observer-supported candidates.
     """
     # Read current prerequisites while they still refer to the original supplier.
@@ -180,9 +182,14 @@ def _ready_responses(state, views):
     ) & (routes.owner == actor[:, None])
     usable = membership & ready[:, None] & (candidates >= 0)
     opportunity = usable & _supported_focuses(state, views, recipient=True)
-    opportunity &= routes.kind[:, None] == int(hsm_types.RouteKind.FINESSE)
+    is_finesse = routes.kind[:, None] == int(hsm_types.RouteKind.FINESSE)
+    is_prompt = routes.kind[:, None] == int(hsm_types.RouteKind.PROMPT)
+    # Answering either connection can explain a clue. Only a Finesse can be
+    # contradicted by choosing another action instead of its required response.
+    demonstration = opportunity & (is_prompt | is_finesse)
+    missable = opportunity & is_finesse
     usable &= _supported_focuses(state, views)
-    return membership, usable, opportunity, routes, playable, candidates
+    return membership, usable, demonstration, missable, routes, playable, candidates
 
 
 def _response_evidence(state, views, action_kind, card_id, transition):
@@ -196,12 +203,12 @@ def _response_evidence(state, views, action_kind, card_id, transition):
         transition: Accepted public event and revealed identity.
 
     Returns:
-        Membership, recipient opportunity, demonstrated response, answered
+        Membership, missable opportunity, demonstrated response, answered
         opportunity, prescription support, and independent card playability.
     """
     # A successful play must reveal the identity on the original prescribed card.
-    membership, usable, opportunity, routes, playable, candidates = _ready_responses(
-        state, views
+    membership, usable, demonstration, missable, routes, playable, candidates = (
+        _ready_responses(state, views)
     )
     selected = (candidates == card_id[:, None, None]) & (
         action_kind[:, None, None] == int(hsm_types.ActionKind.PLAY)
@@ -211,12 +218,12 @@ def _response_evidence(state, views, action_kind, card_id, transition):
     supports = usable & selected & (
         routes.kind[:, None] >= int(hsm_types.RouteKind.PLAY)
     )
-    answered = opportunity & selected & matches[:, None]
+    answered = demonstration & selected & matches[:, None]
     answered &= transition.play_successful[:, None, None]
     # An observed answer is not a missed opportunity, even when the actor's
     # information does not establish it as evidence for that clue explanation.
     return (
-        membership, opportunity, answered & usable, answered, supports,
+        membership, missable, answered & usable, answered, supports,
         _independent_card_playable(state, views, card_id, playable),
     )
 
@@ -233,10 +240,10 @@ def passed_clue_state(state, views, response):
         Read-only hypothetical state with genuinely missed responses removed.
     """
     # Prospective and committed clues pass exactly the same current opportunity.
-    membership, _, opportunity, _, _, _ = _ready_responses(state, views)
+    membership, _, _, missable, _, _, _ = _ready_responses(state, views)
     missed = _missed_responses(
-        state, views, response, group_choices.group_keys(state), opportunity,
-        jnp.zeros_like(opportunity),
+        state, views, response, group_choices.group_keys(state), missable,
+        jnp.zeros_like(missable),
     )
     complete = ~state.capacity_overflow[:, None] & ~views.capacity_overflow
     return observer_state.retain_route_groups(
@@ -292,48 +299,76 @@ def _missed_responses(state, views, response, keys, opportunity, answered):
     return opportunity & tentative & ~answered
 
 
-def resolve_responses(state, views, response, action_kind, card_id, transition):
-    """Retain clue explanations consistent with an original finesse response.
+class ResponsePlan(NamedTuple):
+    """Keep original response premises beside their enabled proof requests.
+
+    Attributes:
+        membership: Original route memberships on game and observer coordinates.
+        keys: Original clue-group keys.
+        supports: Prescriptions explaining the successful response.
+        needs_proof: Original observers requiring complete response evidence.
+        missed: Contradicted response prescriptions independent of new proofs.
+        enabled: Accepted, non-overflowing games.
+    """
+
+    membership: jax.Array
+    keys: jax.Array
+    supports: jax.Array
+    needs_proof: jax.Array
+    missed: jax.Array
+    enabled: jax.Array
+
+
+def prepare_responses(state, views, response, action_kind, card_id, transition):
+    """Prepare response requests before either proof changes observer rows.
 
     Args:
-        state: State before applying this public action's route lifecycle.
-        views: Original complete observer cohorts and literal card domains.
-        response: Established response priorities from those original cohorts.
-        action_kind: Canonical action kinds shaped [B].
-        card_id: Selected original stable card IDs shaped [B], or -1 for clues.
-        transition: PublicTransition describing acceptance and successful reveals.
+        state: Live interpretations before public route advancement.
+        views: Original complete observer cohorts and literal domains.
+        response: Original established response priorities.
+        action_kind: Selected canonical action kinds [B].
+        card_id: Selected original stable card IDs [B].
+        transition: Accepted public event and successful reveals.
 
     Returns:
-        State with contradicted explanations removed, and original parent rows
-        for any children needed to preserve the response's correlations.
+        Original response premises and the complete-query requests they require.
     """
     # Both response directions use the same original clue grouping and evidence.
-    (
-        membership, opportunity, demonstrated, answered, supports,
-        independent_card,
-    ) = _response_evidence(state, views, action_kind, card_id, transition)
+    membership, missable, demonstrated, answered, supports, independent = (
+        _response_evidence(state, views, action_kind, card_id, transition)
+    )
     keys = group_choices.group_keys(state)
     confirmed = _group_evidence(keys, demonstrated, views.outer_observer)
     enabled = transition.accepted & ~state.capacity_overflow
-    needs_proof = jnp.any(confirmed, axis=-1) & ~independent_card
+    needs_proof = jnp.any(confirmed, axis=-1) & ~independent
     needs_proof &= enabled[:, None] & views.variant_active
-    supported, witnesses, overflow = response_queries.supported_explanations(
-        state, views, supports, needs_proof
-    )
-    missed = _missed_responses(
-        state, views, response, keys, opportunity, answered
-    )
-    compatible = supported & ~missed
+    missed = _missed_responses(state, views, response, keys, missable, answered)
+    return ResponsePlan(membership, keys, supports, needs_proof, missed, enabled)
 
+
+def apply_responses(state, views, plan, proof):
+    """Retain explanations consistent with the completed original response proof.
+
+    Args:
+        state: Live interpretations before public route advancement.
+        views: Original complete observer cohorts.
+        plan: Original response premises from prepare_responses.
+        proof: Supported routes, first-witness groups, and response-only overflow.
+
+    Returns:
+        Retained state and original parent rows for correlation-preserving children.
+    """
     # Incomplete capacity evidence cannot contradict an existing explanation.
+    supported, witnesses, overflow = proof
+    compatible = supported & ~plan.missed
     failed = jnp.any(overflow | views.capacity_overflow, axis=-1)
-    complete = enabled[:, None] & ~failed[:, None]
-    keep = membership & (~complete[..., None] | compatible)
-    retained = observer_state.retain_route_groups(state, keys, membership, keep).replace(
-        capacity_overflow=state.capacity_overflow | failed
-    )
+    complete = plan.enabled[:, None] & ~failed[:, None]
+    keep = plan.membership & (~complete[..., None] | compatible)
+    retained = observer_state.retain_route_groups(
+        state, plan.keys, plan.membership, keep
+    ).replace(capacity_overflow=state.capacity_overflow | failed)
     resolved, parents = response_partitions.preserve_correlations(
-        retained, supports, witnesses, needs_proof & complete
+        retained, plan.supports, witnesses, plan.needs_proof & complete
     )
     failed |= resolved.capacity_overflow & ~state.capacity_overflow
     resolved = batching.select_lanes(~failed, resolved, state).replace(
@@ -341,3 +376,23 @@ def resolve_responses(state, views, response, action_kind, card_id, transition):
     )
     original = jnp.broadcast_to(jnp.arange(parents.shape[1]), parents.shape)
     return resolved, jnp.where(failed[:, None], original, parents)
+
+
+def resolve_responses(state, views, response, action_kind, card_id, transition):
+    """Prepare, prove, and apply a standalone original response.
+
+    Args:
+        state: Live bank before public route advancement.
+        views: Original matching witnesses and observer cohort.
+        response: Original established response priorities.
+        action_kind: Selected canonical action kinds [B].
+        card_id: Selected original stable card IDs [B].
+        transition: Accepted public event and successful reveals.
+
+    Returns:
+        Retained state and original parent rows for response children.
+    """
+    # Selected updates combine this proof with supplier requests before applying it.
+    plan = prepare_responses(state, views, response, action_kind, card_id, transition)
+    proof = response_queries.supported_explanations(state, views, plan.supports, plan.needs_proof)
+    return apply_responses(state, views, plan, proof)

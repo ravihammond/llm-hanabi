@@ -23,6 +23,24 @@ from rl.conventions.h_group import route_state
 _GROUP_TILE_SIZE = 4
 
 
+class PreparedPromises(NamedTuple):
+    """Keep unchanged touch facts and candidate geometry across Route choices.
+
+    Attributes:
+        good_touch: Original independent Good Touch projection.
+        candidate_bits: Packed hand positions on original [stage, game, Route] axes.
+        focus_masks: Optional restrictions for the unchanged original bank or
+            decoded complete choices of that bank.
+        focus_masks_valid: Whether the masks match the unchanged bank, or the
+            decoded choice's plan partitions every selected group fully.
+    """
+
+    good_touch: hsm_types.PromiseProjection
+    candidate_bits: jax.Array
+    focus_masks: jax.Array | None = None
+    focus_masks_valid: jax.Array | bool = False
+
+
 class PromiseLedger(NamedTuple):
     """Store direct meanings and ordered supplier facts for every omission.
 
@@ -65,17 +83,17 @@ def _pack_hand_flags(flags):
     return mask_reductions.union(jnp.where(flags, bits, jnp.uint32(0)), -1)
 
 
-def _direct_promises(state, variants):
-    """Collect original facts and focuses before any prerequisite stage.
+def prepare_good_touch(state, variants):
+    """Prepare unchanged touch facts before selecting any Route meanings.
 
     Args:
-        state: Retained record bank and hands.
+        state: Retained Good Touch records, memberships, and hands.
         variants: Leading observer variants to project.
 
     Returns:
-        Raw projection plus full Route membership.
+        Initial promise projection containing only original Good Touch facts.
     """
-    # Preserve the established record formulas and grouped-focus restrictions.
+    # Every Route choice starts from these same independent touch records.
     projection = promise_records.empty_promises(state, variants)
     facts = observer_state.variant_membership(state.good_touch_variant_bits, variants)
     lanes = jnp.arange(hsm_types.NUM_CARD_NOTES) == int(
@@ -84,7 +102,7 @@ def _direct_promises(state, variants):
     lanes = jnp.broadcast_to(
         lanes, state.good_touch_card_id.shape + (hsm_types.NUM_CARD_NOTES,)
     )
-    projection = promise_records.apply_records(
+    return promise_records.apply_records(
         projection,
         state.hand_card_ids,
         facts,
@@ -93,8 +111,6 @@ def _direct_promises(state, variants):
         lanes,
         jnp.zeros_like(state.good_touch_card_id, dtype=jnp.bool_),
     )
-    routes = observer_state.variant_membership(state.route_variant_bits, variants)
-    return promise_records.route_focus_promises(state, routes, projection), routes
 
 
 def _finesse_promises(state, memberships, remaining, position, projection):
@@ -127,13 +143,32 @@ def _finesse_promises(state, memberships, remaining, position, projection):
     )
 
 
-def _supplier_candidates(state, membership, position):
+def _hand_position_bits(hand_card_ids):
+    """Locate every original hand position by its Stable Card ID.
+
+    Args:
+        hand_card_ids: Current hands [B, P, H], including absent slots marked -1.
+
+    Returns:
+        Packed hand positions [B, MAX_CARDS + 1], indexed by Stable Card ID + 1.
+        Entry zero retains every absent slot's original position.
+    """
+    # Each position contributes a distinct bit, so addition unions repeated IDs.
+    hands = hand_card_ids.reshape(hand_card_ids.shape[0], -1)
+    positions = jnp.uint32(1) << jnp.arange(hands.shape[-1], dtype=jnp.uint32)
+    result = jnp.zeros((hands.shape[0], hsm_types.MAX_CARDS + 1), jnp.uint32)
+    games = jnp.arange(hands.shape[0])[:, None]
+    return result.at[games, hands.astype(jnp.int32) + 1].add(positions[None])
+
+
+def _supplier_candidates(state, membership, position, hand_positions):
     """Pack candidate hand positions independently of supplier activation.
 
     Args:
         state: Current Route bank and hands.
         membership: Prerequisite membership supplying game and observer geometry.
         position: Original prerequisite stage.
+        hand_positions: Original packed hand positions indexed by Stable Card ID + 1.
 
     Returns:
         Packed candidate hand positions [B, R], including retained absent IDs.
@@ -142,11 +177,72 @@ def _supplier_candidates(state, membership, position):
     cards, retained, _, _ = promise_records.supplier_frame(
         state, membership, position, None
     )
-    hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
-    candidates = jnp.any(
-        (hands[:, None, :, None] == cards[:, :, None, :]) & retained[:, :, None, :], -1
+    games = jnp.arange(cards.shape[0])[:, None, None]
+    candidates = hand_positions[games, cards.astype(jnp.int32) + 1]
+    return mask_reductions.union(jnp.where(retained, candidates, jnp.uint32(0)), -1)
+
+
+def prepare_promises(state, variants):
+    """Prepare unchanged facts and supplier geometry before selecting Routes.
+
+    Args:
+        state: Original hands, touch facts, candidate windows, and Route memberships.
+        variants: Observer width shared by every later complete Route choice.
+
+    Returns:
+        Independent touch facts and packed candidate geometry. Later choices may
+        disable original Routes or finish stages, but must preserve hands, touch
+        facts, and candidate windows and cannot activate an originally idle stage.
+    """
+    # Every choice keeps the same physical candidates even when activation changes.
+    hand_positions = _hand_position_bits(state.hand_card_ids)
+    membership = (state.route_variant_bits != 0)[:, None]
+    remaining = route_state.remaining_prerequisites(state)
+    active = jnp.any(membership[..., None] & remaining[:, None], axis=(0, 1, 2))
+    geometry = jnp.zeros(
+        (remaining.shape[-1],) + state.route_variant_bits.shape, jnp.uint32
     )
-    return _pack_hand_flags(candidates)
+
+    def prepare(position, current):
+        """Pack one original stage without changing its later activation rules.
+
+        Args:
+            position: Original active prerequisite stage.
+            current: Packed geometry accumulated for earlier stages.
+
+        Returns:
+            Geometry with this stage's retained candidate positions filled.
+        """
+        # Preserve absent-card equality and original candidate coordinates exactly.
+        packed = _supplier_candidates(state, membership, position, hand_positions)
+        return current.at[position].set(packed)
+
+    candidates = promise_records.apply_active_records(active, prepare, geometry)
+    return PreparedPromises(prepare_good_touch(state, variants), candidates)
+
+
+def prepare_choice_promises(state, prepared, plan, *, original_focus_masks=None):
+    """Prepare exact focus restrictions for choices of one original Route bank.
+
+    Args:
+        state: Scalar original bank with observer membership mapped to bit zero.
+        prepared: Unchanged facts and supplier geometry for that bank.
+        plan: Complete-choice plan with original memberships and group keys.
+        original_focus_masks: Optional full group unions [1, 1, R] prepared from
+            this same original bank and membership before any choice or omission.
+
+    Returns:
+        Prepared evidence with certified focus restrictions. Partially forced
+        groups retain the ordinary union lookup when each choice is compiled.
+    """
+    # A complete conditional group contributes one selected alternative. Other
+    # groups retain every original member and therefore keep their original union.
+    original = (
+        route_state.grouped_focus_masks(state, plan.membership[None, None])
+        if original_focus_masks is None else original_focus_masks
+    )
+    masks = jnp.where(plan.conditional[None, None], state.route_identity_mask[:, None], original)
+    return prepared._replace(focus_masks=masks, focus_masks_valid=plan.groups_complete)
 
 
 def _supplier_stage(
@@ -195,7 +291,9 @@ def _supplier_stage(
     return raw, absent_promised | inclusive[..., -1], (normal, absent)
 
 
-def _activate_supplier_stages(state, membership, remaining, raw):
+def _activate_supplier_stages(
+    state, membership, remaining, raw, prepared_candidates=None,
+):
     """Prepare geometry and apply promises only for contributing stages.
 
     Args:
@@ -203,6 +301,7 @@ def _activate_supplier_stages(state, membership, remaining, raw):
         membership: Prerequisite memberships after conditional deferral.
         remaining: Unfinished prerequisite flags [B, R, K].
         raw: Direct meanings before any prerequisite stage is visited.
+        prepared_candidates: Optional unchanged packed candidate geometry [K, B, R].
 
     Returns:
         Final raw meanings, absent-mode promises, candidate bits [K, B, R],
@@ -210,6 +309,9 @@ def _activate_supplier_stages(state, membership, remaining, raw):
     """
     # Inactive stages have no supplier obligations, so their geometry stays empty.
     hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
+    hand_positions = (
+        _hand_position_bits(state.hand_card_ids) if prepared_candidates is None else None
+    )
     stages = remaining.shape[-1]
     candidates = jnp.zeros(
         (stages, membership.shape[0], membership.shape[-1]), jnp.uint32
@@ -235,7 +337,10 @@ def _activate_supplier_stages(state, membership, remaining, raw):
         """
         # Finesses protect their cards before this stage's suppliers are evaluated.
         current, shadow, geometry, active, absent_active = carry
-        packed = _supplier_candidates(state, membership, position)
+        packed = (
+            _supplier_candidates(state, membership, position, hand_positions)
+            if prepared_candidates is None else prepared_candidates[position]
+        )
         current = _finesse_promises(state, membership, remaining, position, current)
         current, shadow, values = _supplier_stage(
             state, membership, remaining, position, current, shadow, packed,
@@ -253,13 +358,15 @@ def _activate_supplier_stages(state, membership, remaining, raw):
 
 
 @functools.partial(jax.jit, static_argnames=("variants", "defer_conditional"))
-def build_ledger(state, variants, *, defer_conditional=True):
+def build_ledger(state, variants, *, defer_conditional=True, initial_promises=None):
     """Read direct meanings and supplier activation once for all omissions.
 
     Args:
         state: Retained record bank, hands, and memberships.
         variants: Leading observer variant count.
         defer_conditional: Whether paired prerequisites await complete choices.
+        initial_promises: Optional PreparedPromises from the original Route bank,
+            with unchanged hands, facts, candidate windows, and variant width.
 
     Returns:
         Compact ledger independent of guards and any particular omitted target.
@@ -271,13 +378,29 @@ def build_ledger(state, variants, *, defer_conditional=True):
     hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
     if hands.shape[-1] > 32:
         raise ValueError("Promise ledger needs at most 32 physical hand positions.")
-    raw, membership = _direct_promises(state, variants)
+    # Reuse independent facts; only certified complete choices share focus masks.
+    raw = (
+        prepare_good_touch(state, variants)
+        if initial_promises is None else initial_promises.good_touch
+    )
+    prepared = None if initial_promises is None else initial_promises.candidate_bits
+    membership = observer_state.variant_membership(state.route_variant_bits, variants)
+    focus_masks = None
+    if initial_promises is not None and initial_promises.focus_masks is not None:
+        focus_masks = jax.lax.cond(
+            initial_promises.focus_masks_valid,
+            lambda: initial_promises.focus_masks,
+            lambda: route_state.grouped_focus_masks(state, membership),
+        )
+    raw = promise_records.route_focus_promises(
+        state, membership, raw, local_identity_masks=focus_masks
+    )
     # Deferred groups have no independent supplier obligations. Keep that fact
     # in the ledger's shape so later omissions never trace a supplier traversal.
     stages = 0 if defer_conditional else state.route_prerequisite_kinds.shape[-1]
     remaining = route_state.remaining_prerequisites(state)[..., :stages]
     raw, absent, candidates, active, absent_active = _activate_supplier_stages(
-        state, membership, remaining, raw,
+        state, membership, remaining, raw, prepared,
     )
     cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)[:, :stages]
     indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)[:, :stages]

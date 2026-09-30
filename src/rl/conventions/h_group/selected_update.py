@@ -18,15 +18,15 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import batching
-from rl.conventions.h_group import clue_update
 from rl.conventions.h_group import clue_storage
+from rl.conventions.h_group import clue_update
 from rl.conventions.h_group import deferred_finesse
-from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
 from rl.conventions.h_group import response_queries
+from rl.conventions.h_group import response_resolution
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_support
 from rl.conventions.h_group import trash_semantics
@@ -305,7 +305,7 @@ def prepare_selected_clue_state(
     ).reshape(-1)
     clues = accepted_rows & pre.active & (pre.action_kind >= 2)
     # Resolve the original cohort before new clue guards can create child rows.
-    passed = finesse_resolution.passed_clue_state(state, work.views, work.response)
+    passed = response_resolution.passed_clue_state(state, work.views, work.response)
     applies = jnp.any(clues.reshape(work.views.variant_active.shape), axis=1)
     original = batching.select_lanes(applies, passed, state)
     prepared, _ = clue_update.retain_literal_clue_knowledge(
@@ -316,6 +316,34 @@ def prepare_selected_clue_state(
         state.hand_card_ids.shape[0],
     )
     return prepared
+
+
+def _resolve_original_responses(state, working, work, selected_pre, transition):
+    """Share original response proofs before either result changes observer rows.
+
+    Args:
+        state: Original bank for deferred supplier evidence.
+        working: Live-retained bank for ordinary response evidence.
+        work: Original selected-action classification and matching witnesses.
+        selected_pre: Selected actor, action kind, and original card IDs.
+        transition: Accepted real public event.
+
+    Returns:
+        Response state, original parents, deferred candidates, and deferred overflow.
+    """
+    # Requests retain their own bank even though they share one matching callsite.
+    eligible = deferred_finesse.eligible_routes(state, work.views, selected_pre, transition)
+    plan = response_resolution.prepare_responses(
+        working, work.views, work.response, selected_pre.action_kind,
+        selected_pre.card_id, transition,
+    )
+    proof, deferred = response_queries.prove_responses(
+        state, working, work.views, plan.supports, plan.needs_proof, eligible,
+        (selected_pre.actor, selected_pre.card_id),
+    )
+    resolved, parents = response_resolution.apply_responses(working, work.views, plan, proof)
+    # Supplier overflow remains separate until public route lifecycle has advanced.
+    return resolved, parents, *deferred
 
 
 def selected_lifecycle(
@@ -363,15 +391,8 @@ def selected_lifecycle(
     )
     # Resolve once, before public progress or clue refinement changes the cohort.
     if resolve_response:
-        eligible = deferred_finesse.eligible_routes(
-            state, work.views, selected_pre, transition
-        )
-        evidence, overflow = response_queries.deferred_suppliers(
-            state, work.views, eligible, (selected_pre.actor, selected_pre.card_id)
-        )
-        working, parents = finesse_resolution.resolve_responses(
-            working, work.views, work.response,
-            selected_pre.action_kind, selected_pre.card_id, transition,
+        working, parents, evidence, overflow = _resolve_original_responses(
+            state, working, work, selected_pre, transition
         )
     lifecycle = relationship_lifecycle.advance_route_lifecycle(
         working,

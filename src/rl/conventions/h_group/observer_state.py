@@ -438,12 +438,14 @@ def _mergeable_variant_pairs(
     active = (outer >= 0) & guard_nonempty
     same_semantics = active[:, :, None] & active[:, None, :]
     same_semantics &= outer[:, :, None] == outer[:, None, :]
-    fact_membership = variant_membership(
+    # Compare exact membership sets as bytes instead of expanding every record
+    # across both variant axes. Padding bits are zero in every packed set.
+    fact_membership = jnp.packbits(variant_membership(
         state.good_touch_variant_bits, variant_limit
-    )
-    route_membership = variant_membership(
+    ), axis=-1)
+    route_membership = jnp.packbits(variant_membership(
         state.route_variant_bits, variant_limit
-    )
+    ), axis=-1)
     same_semantics &= jnp.all(
         fact_membership[:, :, None, :] == fact_membership[:, None, :, :], axis=3
     )

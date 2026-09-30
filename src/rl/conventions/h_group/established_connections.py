@@ -1,15 +1,32 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Recognize conditional suppliers without inventing a response obligation."""
+"""Pair retained supplier possibilities with their original owner permissions."""
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import play_semantics
+
+
+class SupplierMasks(NamedTuple):
+    """Distinguish existing Play dependencies from possibilities needing a Prompt.
+
+    Attributes:
+        established: Existing Play dependencies, conditional in the recipient's
+            own hand and independently established in other hands.
+        prompt: Retained Play possibilities without independent permission.
+        attempts: Original owner-compatible identities on all gotten cards.
+    """
+
+    established: jax.Array
+    prompt: jax.Array
+    attempts: jax.Array
 
 
 def only_established(plan) -> jax.Array:
@@ -29,27 +46,78 @@ def only_established(plan) -> jax.Array:
     return jnp.all(~active | established, axis=(-2, -1))
 
 
-def candidate_masks(view, recipient_pre) -> jax.Array:
-    """Pair existing Play eligibility with recipient-relative card support.
+def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
+    """Pair retained Play possibilities with recipient-relative card support.
 
     Args:
         view: Safe pre-clue boundary supplying existing ordinary Play evidence.
         recipient_pre: Prepared recipient frame after positive and negative
             literal clue conditioning, with complete stable-card visibility.
+        context: Shared clue knowledge retaining original owner permission.
 
     Returns:
-        Packed conditional supplier identities on the player and hand axes.
-        Empty or ungotten slots have no eligibility. These masks express
-        possibilities, never the identity guarantees used by Save exclusions.
+        Established and unresolved supplier possibilities plus original Prompt
+        attempts, all on the hand axes. These masks prove no identity guarantee.
     """
     # Preserve what the owner knew before this clue narrowed their hand.
     cards = view.hand_card_ids
     rows = jnp.arange(cards.shape[0])[:, None, None]
     safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
-    existing = play_semantics.established_card_masks(view)
+    existing = play_semantics.established_card_masks(view, context)
     domains = recipient_pre.view.subject_identity_masks[rows, safe_cards]
     eligible = (cards >= 0) & view.gotten[rows, safe_cards]
-    return jnp.where(eligible, existing & domains, jnp.uint32(0))
+    possible = jnp.where(eligible, domains, jnp.uint32(0))
+    retained = play_semantics.retained_play_masks(view)
+    # The recipient can wait for their earlier Play interpretation to resolve.
+    # Reusing that possibility does not create a new self-Prompt or prove that
+    # the supplier can be played independently of its original alternatives.
+    recipient = (
+        jnp.arange(cards.shape[1])[None, :, None]
+        == recipient_pre.target_player[:, None, None]
+    )
+    existing |= jnp.where(recipient, retained, jnp.uint32(0))
+    return SupplierMasks(
+        existing & possible,
+        retained & possible & ~existing,
+        jnp.where(eligible, context.receiver_useful_masks, jnp.uint32(0)),
+    )
+
+
+def recipient_suppliers(hands, masks, required, focus, giver, agreed):
+    """Find an established supplier or a retained possibility needing a Prompt.
+
+    Args:
+        hands: Original Stable Card IDs on the player and hand axes.
+        masks: Recipient-compatible retained meanings and original attempts.
+        required: Missing prerequisite identity masks on arbitrary query axes.
+        focus: Excluded focus IDs with the prerequisite shape.
+        giver: Acting seat for each leading action row.
+        agreed: Original giver required, retained, and independent identity proof.
+
+    Returns:
+        Candidate flags, owners, unique-owner flags, and established-Play flags.
+    """
+    # Hidden giver possibilities need independent identity proof in either role.
+    giver_hand = jnp.arange(hands.shape[1])[None, :, None] == giver[:, None, None]
+    established = masks.established & jnp.where(
+        giver_hand, agreed[:, 1, None, None], hsm_types.FULL_IDENTITY_MASK
+    )
+    unresolved = masks.prompt & jnp.where(
+        giver_hand, agreed[:, 0, None, None], hsm_types.FULL_IDENTITY_MASK
+    )
+    plays, play_owner, has_play = supplier_options(hands, established, required, focus)
+    _, prompt_owner, has_prompt = supplier_options(hands, unresolved, required, focus)
+    # An ambiguous established supplier cannot be bypassed by another role.
+    has_prompt &= ~jnp.any(plays, axis=(-2, -1))
+    attempts, _, _ = supplier_options(hands, masks.attempts, required, focus)
+    attempts &= (jnp.arange(hands.shape[1]) == prompt_owner[..., None])[..., None]
+    # Prompt ordering includes every earlier candidate, even without a Play note.
+    return (
+        jnp.where(has_play[..., None, None], plays, attempts),
+        jnp.where(has_play, play_owner, prompt_owner),
+        has_play | has_prompt,
+        has_play,
+    )
 
 
 def supplier_options(hands, masks, required_bits, focus_card_ids):
@@ -57,7 +125,7 @@ def supplier_options(hands, masks, required_bits, focus_card_ids):
 
     Args:
         hands: Current Stable Card IDs shaped [rows, players, hand_slots].
-        masks: Conditional established identity masks with the hand shape.
+        masks: Conditional supplier identity masks with the hand shape.
         required_bits: Required masks shaped [rows, focus_lanes, stages].
         focus_card_ids: Focus IDs broadcast to the prerequisite shape.
 

@@ -18,7 +18,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
-from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import promise_frames
 
 
@@ -83,13 +83,9 @@ def conditional_query_mask(program, coordinates):
     if program is None:
         return jnp.zeros(coordinates.shape[:-1], jnp.bool_)
     state = program.state
-    memberships = observer_state.variant_membership(
-        state.route_variant_bits, state.variant_outer.shape[1]
-    )
-    conditional = jnp.any(
-        group_choices.conditional_membership(state, memberships), axis=-1
-    )
-    return conditional[coordinates[..., 0], coordinates[..., 1]]
+    conditional = group_choices.pending_membership_union(state, state.route_variant_bits)
+    observer_bit = jnp.left_shift(jnp.uint32(1), coordinates[..., 1].astype(jnp.uint32))
+    return (conditional[coordinates[..., 0]] & observer_bit) != 0
 
 
 def ordinary_query_feasibility(grounding, applies, feasible):
@@ -176,19 +172,12 @@ def repair_queries(program, query, baseline, *, feasibility_only=False):
         Returns:
             Complete matching support and capacity status for this query.
         """
-        # Native membership flags are shared across all action/query dimensions.
+        # The schedule visits only enabled rows; the retained bank remains shared.
         selected = jax.tree.map(lambda value: value[row], flattened)
-        unchanged = jax.tree.map(lambda value: value[row], ordinary)
-        return jax.lax.cond(
-            required[row],
-            lambda: _repair_query(program, selected, feasibility_only=feasibility_only),
-            lambda: (unchanged, jnp.asarray(False)),
-        )
+        return _repair_query(program, selected, feasibility_only=feasibility_only)
 
-    repaired = jax.lax.cond(
-        jnp.any(required),
-        lambda: jax.lax.map(repair, jnp.arange(size)),
-        lambda: (ordinary, jnp.zeros((size,), dtype=jnp.bool_)),
+    repaired = grounding_batches.map_active_rows(
+        repair, required, (ordinary, jnp.zeros((size,), dtype=jnp.bool_)),
     )
     return jax.tree.map(
         lambda value: value.reshape(shape + value.shape[1:]), repaired

@@ -10,6 +10,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_queries
 
@@ -293,20 +294,14 @@ def accepted_meanings(
         # identity; that Save cannot lend its assignment to the connection.
         query = jax.tree.map(lambda value: value[row], queries)
         plan = jax.tree.map(lambda value: value[row], analysis.connection_plan)
-        return jax.lax.cond(
-            required[row],
-            lambda: _repair_incoming(
-                program, query, cards[row], touches[row], filters[row], pre.focus_card_id[row],
-                unconditional[row], plan, baseline[1][row], conditional[row],
-            ),
-            lambda: (baseline[0][row], jnp.zeros_like(plan.identity_mask),
-                     baseline[1][row], jnp.asarray(False)),
+        return _repair_incoming(
+            program, query, cards[row], touches[row], filters[row], pre.focus_card_id[row],
+            unconditional[row], plan, baseline[1][row], conditional[row],
         )
 
-    # With no required query, every original row would return this same baseline.
-    return jax.lax.cond(
-        jnp.any(required),
-        lambda: jax.lax.map(repair, jnp.arange(pre.active.size)),
-        lambda: (baseline[0], jnp.zeros_like(analysis.connection_plan.identity_mask),
-                 baseline[1], jnp.zeros_like(pre.active)),
+    # Unchanged rows retain exact ordinary support, touch feasibility and overflow.
+    unchanged = (
+        baseline[0], jnp.zeros_like(analysis.connection_plan.identity_mask),
+        baseline[1], jnp.zeros_like(pre.active),
     )
+    return grounding_batches.map_active_rows(repair, required, unchanged)

@@ -132,13 +132,16 @@ def test_catalogue_preserves_game_order_repeated_queries_and_masks() -> None:
 
 @pytest.mark.jax
 @pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "mixed"])
+@pytest.mark.parametrize("width", [3, 5], ids=["three-columns", "five-columns"])
 def test_profiled_catalogue_matches_individual_queries_with_disabled_columns(
     enabled: bool,
+    width: int,
 ) -> None:
     """Preserve all public evidence when disabled columns bypass clue work.
 
     Args:
         enabled: Whether some queries remain legal in the reordered catalogue.
+        width: Odd number of requested columns, including repeated queries.
     """
     # Mix real clues and plays across games, retaining duplicates and overflow.
     topology = game_topology.Topology.standard(2)
@@ -154,12 +157,12 @@ def test_profiled_catalogue_matches_individual_queries_with_disabled_columns(
     clues = jnp.argmax(available.astype(jnp.bool_) & clue_axis, axis=-1)
     play = topology.hand_size
     actions = jnp.asarray([
-        [play, clues[0], play, clues[0]],
-        [clues[1], play, clues[1], play],
-    ], dtype=jnp.int32)
+        [play, clues[0], play, clues[0], clues[0]],
+        [clues[1], play, clues[1], play, play],
+    ], dtype=jnp.int32)[:, :width]
     legal = jnp.asarray([
-        [True, False, True, False], [False, False, True, True]
-    ]) & enabled
+        [True, False, True, False, False], [False, False, True, True, False]
+    ])[:, :width] & enabled
     actual = _PROFILE_ACTIONS(state, authority, actions, legal, topology)
 
     # Single-column queries use the ordinary path and serve as the public oracle.
@@ -168,15 +171,17 @@ def test_profiled_catalogue_matches_individual_queries_with_disabled_columns(
             state, authority, actions[:, column:column + 1],
             legal[:, column:column + 1], topology,
         )
-        for observed, wanted in zip(
-            jax.tree.leaves(actual), jax.tree.leaves(expected)
+        for (path, observed), wanted in zip(
+            jax.tree_util.tree_flatten_with_path(actual)[0], jax.tree.leaves(expected)
         ):
             # Shared boundary facts retain their shape; action facts select one column.
             selected = (
                 observed if observed.shape == wanted.shape
                 else observed[:, column:column + 1]
             )
-            assert jnp.array_equal(selected, wanted)
+            location = (column, jax.tree_util.keystr(path))
+            assert selected.dtype == wanted.dtype, location
+            assert jnp.array_equal(selected, wanted), location
 
 
 @pytest.mark.jax

@@ -243,3 +243,29 @@ def test_grouped_literal_support_matches_full_repair(scenario, monkeypatch):
     finally:
         # Do not leave a compiled reference specialization for later tests.
         grouped_grounding._repair_frame.clear_cache()
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("scenario", ("visible", "hidden", "guard", "infeasible"))
+def test_additional_query_projections_preserve_complete_grounding(scenario):
+    """Keep matching and route evidence exact when additional notes are requested.
+
+    Args:
+        scenario: Visible, hidden, guarded, or infeasible original query.
+    """
+    # Reporting useful identities and observer certainty cannot change the proof.
+    inputs = _literal_choice_inputs(scenario)
+    ordinary = grouped_grounding.repair_query_frame(*inputs)
+    projected = grouped_grounding.repair_query_frame(
+        *inputs, project_duplicate_trash=True, project_observer_finesses=True,
+    )
+    for field in ("grounding", "focus_masks", "candidate_bits", "overflow"):
+        actual_field = getattr(projected, field)
+        expected_field = getattr(ordinary, field)
+        assert jax.tree.structure(actual_field) == jax.tree.structure(expected_field)
+        for actual, expected in zip(
+            jax.tree.leaves(actual_field), jax.tree.leaves(expected_field), strict=True,
+        ):
+            np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
+    assert projected.useful_masks is not None
+    assert projected.observation_masks is not None

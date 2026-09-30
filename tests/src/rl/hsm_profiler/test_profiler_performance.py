@@ -64,10 +64,10 @@ def test_complete_rollout_meets_performance_gates(
     assert result["games"][0]["action_count"] == len(turns)
     if seed == 9:
         assert len(turns) == 54
-    assert all(0 < turn["duration_seconds"] < float("inf") for turn in turns)
+    assert all(0 < turn["duration_seconds"] < 0.030 for turn in turns)
     assert result["capacity_overflow_count"] == 0
     assert result["hsm_state_bytes_per_game"] < 6_000
-    assert 0 < result["compilation_seconds"] < float("inf")
+    assert 0 < result["compilation_seconds"] < 30
 
     # Require the executable's measured allocation rather than assuming a bound.
     temporary = re.search(
@@ -103,10 +103,10 @@ def test_cold_boundary_meets_performance_gates(tmp_path: Path, seed: int) -> Non
     (tmp_path / "cold-boundary.txt").write_text(completed.stdout)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
-    # Record actual cold compilation without imposing a speed threshold.
+    # An empty enabled cache must satisfy the actual cold compilation limit.
     cold = re.search(r"Cold compilation time: ([\d,.]+) ms", completed.stdout)
     assert cold is not None, completed.stdout
-    assert float(cold.group(1).replace(",", "")) > 0, completed.stdout
+    assert 0 < float(cold.group(1).replace(",", "")) < 30_000, completed.stdout
     buffers = re.search(
         r"Temporary buffers memory: selected ([\d,]+) bytes; catalogue ([\d,]+) bytes",
         completed.stdout,

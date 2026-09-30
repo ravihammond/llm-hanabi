@@ -287,7 +287,7 @@ def _repair_empty_incoming_queries(program, queries):
     Returns:
         Incoming-query results and independent feasibility oracles for every row.
     """
-    # Reserve the inactive final route as the empty unconditional meaning.
+    # Reserve inactive incoming lanes while retaining every original route.
     def repair(query):
         """Check one empty incoming group against all retained alternatives.
 
@@ -297,9 +297,9 @@ def _repair_empty_incoming_queries(program, queries):
         Returns:
             Incoming support alongside exact independent touch feasibility.
         """
-        # Both checks use the same original bank without adding any meaning.
+        # Reserve empty incoming rows without overwriting the retained records.
         game, variant = query.coordinates
-        bank = grouped_grounding.select_query_bank(program.state, game, variant)
+        bank = grouped_grounding.prepare_query_bank(program.state, game, variant)
         frame = semantic_queries._query_frame(
             bank, query.owner, query.domains, query.valid, query.capacities
         )
@@ -307,12 +307,15 @@ def _repair_empty_incoming_queries(program, queries):
             frame.domains, query.feasible[None, None, None],
             query.matching[None, None, None],
         )
-        retained = bank.route_identity_mask.shape[1] - 1
-        forced = jnp.arange(retained + 1) == retained
+        retained = program.state.route_identity_mask.shape[1]
+        forced = jnp.arange(bank.route_identity_mask.shape[1]) >= retained
         physical, unreachable = program.physical[game][None], program.unreachable[game][None]
+        cards = bank.hand_card_ids[0, query.owner]
         incoming = prospective_groups._repair_incoming_queries(
             bank, frame, literal, physical, unreachable, query.owner,
             retained, forced, query.feasible, jnp.bool_(True),
+            cards, jnp.zeros((2, cards.size), jnp.uint32),
+            jnp.zeros((1,), jnp.uint32), cards[0],
         )
         expected = grouped_grounding.repair_query_frame(
             bank, frame, literal, physical, unreachable, query.owner,
@@ -341,7 +344,8 @@ def test_empty_incoming_meanings_preserve_touch_feasibility(scenario, monkeypatc
         assert int(program.state.route_variant_bits[0, -1]) == 0
         actual, expected = _repair_empty_incoming_queries(program, queries)
         np.testing.assert_array_equal(actual[0], 0)
-        assert actual[1].shape == (4, 0)
+        assert actual[1].shape == (4, hsm_types.MAX_CONNECTION_LANES)
+        np.testing.assert_array_equal(actual[1], 0)
         np.testing.assert_array_equal(actual[2], expected[0])
         np.testing.assert_array_equal(actual[3], expected[1])
         assert not bool(actual[2][-1])
@@ -354,3 +358,40 @@ def test_empty_incoming_meanings_preserve_touch_feasibility(scenario, monkeypatc
     finally:
         # Do not leave the reduced capacity in compiled functions used later.
         jax.clear_caches()
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("scenario", ("alternatives", "prefix"))
+def test_query_support_preserves_original_cards_after_stable_id_renaming(scenario):
+    """Keep complete hidden-card support independent of Stable Card ID order.
+
+    Args:
+        scenario: Alternative connectors or dependent incidental prefix plays.
+    """
+    # Equal observer and owner seats leave the second hidden hand absent. Both
+    # that padding and unused candidate positions must remain absent after renaming.
+    inputs = _prefix_outcome_queries() if scenario == "prefix" else _restricted_queries(scenario)
+    program, queries, baseline = inputs
+    expected = semantic_queries.repair_queries(program, queries, baseline)
+    fields = {}
+    for name in (
+        "hand_card_ids", "good_touch_card_id", "route_focus_card_id",
+        "route_candidate_card_ids",
+    ):
+        cards = getattr(program.state, name)
+        fields[name] = jnp.where(cards >= 0, 49 - cards, -1).astype(cards.dtype)
+    renamed = program.replace(state=program.state.replace(**fields))
+
+    # Reversing the registry sends the first supplier to ID 49 without changing
+    # any card's hand position, literal knowledge, route role, or original order.
+    actual = semantic_queries.repair_queries(renamed, queries, baseline)
+    for observed, reference in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        assert observed.dtype == reference.dtype
+        np.testing.assert_array_equal(observed, reference)
+    np.testing.assert_array_equal(actual[1], False)
+    if scenario == "prefix":
+        rank_two = (1 << 1) | (1 << 11) | (1 << 21)
+        np.testing.assert_array_equal(actual[0].feasible, (True,))
+        np.testing.assert_array_equal(actual[0].identity_masks[0, :3], (rank_two, rank_two, 1 << 2))
+    else:
+        np.testing.assert_array_equal(actual[0].feasible, (True, True, False, False))

@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import promise_ledger
 from rl.conventions.h_group import promise_records
@@ -96,7 +97,9 @@ def _project_ledger(state, membership, defer):
     )
 
 
-def _reference_activation(original, defer, state, membership, remaining, raw):
+def _reference_activation(
+    original, defer, state, membership, remaining, raw, prepared_candidates=None,
+):
     """Retain the original zero-membership traversal as an independent oracle.
 
     Args:
@@ -106,6 +109,7 @@ def _reference_activation(original, defer, state, membership, remaining, raw):
         membership: Dynamic supplier memberships.
         remaining: Unfinished prerequisite flags.
         raw: Direct meanings before supplier activation.
+        prepared_candidates: Optional unchanged supplier geometry.
 
     Returns:
         Full traversal results, including inactive candidate geometry.
@@ -113,7 +117,7 @@ def _reference_activation(original, defer, state, membership, remaining, raw):
     # Exercise every old stage even when production now skips the whole loop.
     if defer:
         membership = jnp.zeros_like(membership)
-    return original(state, membership, remaining, raw)
+    return original(state, membership, remaining, raw, prepared_candidates)
 
 
 def _assert_ledger_geometry(actual, expected, defer):
@@ -186,3 +190,219 @@ def test_active_stages_preserve_complete_ledger(case, defer, monkeypatch):
     if case == "ordered_holes" and not defer:
         assert bool(actual.supplier_active[0, 0, 0, 0])
         assert bool(actual.supplier_active[0, 0, 2, 1])
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("defer", [False, True])
+def test_prepared_promises_preserve_changing_route_choices(defer):
+    """Reuse original facts and geometry while recomputing each Route meaning.
+
+    Args:
+        defer: Whether supplier obligations await a complete choice.
+    """
+    # Original facts and geometry remain fixed while choices activate suppliers.
+    state = _ledger_fixture("ordered_holes")
+    initial = promise_ledger.prepare_promises(state, 3)
+
+    def project(membership, cursors, prepared):
+        """Compile one changing Route selection from the same original facts.
+
+        Args:
+            membership: Selected Route memberships for each game.
+            cursors: Current stages, which can finish previously active routes.
+            prepared: Original facts and geometry, or ordinary preparation.
+
+        Returns:
+            Complete ledger with this selection's supplier activation.
+        """
+        # Choices disable Routes or finish stages while original geometry stays fixed.
+        selected = SimpleNamespace(**dict(
+            vars(state), route_variant_bits=membership, route_cursor=cursors
+        ))
+        return promise_ledger.build_ledger.__wrapped__(
+            selected, 3, defer_conditional=defer, initial_promises=prepared
+        )
+
+    compile_ledger = jax.jit(project)
+    choices = (
+        (state.route_variant_bits, state.route_cursor),
+        (state.route_variant_bits.at[:, 0].set(0), state.route_cursor),
+        (jnp.zeros_like(state.route_variant_bits), state.route_cursor),
+        (state.route_variant_bits, state.route_prerequisite_count),
+    )
+    for membership, cursors in choices:
+        actual = compile_ledger(membership, cursors, initial)
+        expected = compile_ledger(membership, cursors, None)
+        for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+            np.testing.assert_array_equal(left, right)
+
+        # Reusing facts must also preserve absent and real-card omission behavior.
+        for target in (None, jnp.asarray([-1, -1]), jnp.asarray([0, 4])):
+            observed = promise_ledger.derive_promises(actual, target)
+            wanted = promise_ledger.derive_promises(expected, target)
+            for left, right in zip(jax.tree.leaves(observed), jax.tree.leaves(wanted)):
+                np.testing.assert_array_equal(left, right)
+
+
+def _focus_choice_fixture(case):
+    """Build shared, separate-focus, and legacy groups for complete-choice checks.
+
+    Args:
+        case: A connected group, wholly forced group, or partially forced group.
+
+    Returns:
+        One-game record bank and the original forced-Route mask.
+    """
+    # Two alternatives share a focus; another focus and legacy record stay separate.
+    original = _ledger_fixture("ordered_holes")
+    fields = {name: value[:1] for name, value in vars(original).items()}
+    fields.update(
+        route_group_id=jnp.asarray([[0, 0, 0, -1]], jnp.int16),
+        route_focus_card_id=jnp.asarray([[2, 2, 3, 2]], jnp.int8),
+        route_identity_mask=jnp.asarray([[1, 2, 4, 3]], jnp.uint32),
+        route_variant_bits=jnp.ones((1, 4), jnp.uint32),
+        route_cursor=jnp.zeros((1, 4), jnp.int8),
+        route_prerequisite_count=jnp.zeros((1, 4), jnp.int8),
+        good_touch_identity_mask=jnp.full((1, 1), hsm_types.FULL_IDENTITY_MASK),
+    )
+    forced = jnp.asarray([
+        case in ("whole", "partial"), case in ("whole", "partial_later"), False, False
+    ])
+    if case == "connected":
+        # A ready alternative shares its clue with an unfinished Prompt.
+        fields["route_prerequisite_count"] = fields["route_prerequisite_count"].at[0, 1].set(1)
+        fields["route_prerequisite_kinds"] = fields["route_prerequisite_kinds"].at[0, 1, 0].set(
+            hsm_types.RouteKind.PROMPT
+        )
+    return SimpleNamespace(**fields), forced
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("case", ["connected", "whole", "partial", "partial_later"])
+@pytest.mark.parametrize("reuse_original", [False, True])
+def test_prepared_focus_unions_preserve_complete_choices(case, reuse_original):
+    """Preserve every focus and omission result for complete and partial groups.
+
+    Args:
+        case: Connection-led, wholly forced, or partially forced alternatives.
+        reuse_original: Whether independent planning already prepared the full unions.
+    """
+    # Decode real choices before comparing prepared and ordinary promise compilation.
+    state, forced = _focus_choice_fixture(case)
+    cards = state.hand_card_ids[0].reshape(-1)
+    domains = jnp.where(cards >= 0, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
+    physical = jnp.full(state.hand_card_ids.shape[1:], hsm_types.FULL_IDENTITY_MASK)
+    plan = group_choices.prepare_choices(state, cards, domains, physical, forced_choices=forced)
+    prepared = promise_ledger.prepare_promises(state, 1)
+    if reuse_original:
+        # The first two rows share identities; the other focus and legacy row do not.
+        original = jnp.asarray([[[3, 3, 4, 3]]], jnp.uint32)
+        prepared = promise_ledger.prepare_choice_promises(
+            state, prepared, plan, original_focus_masks=original
+        )
+    else:
+        prepared = promise_ledger.prepare_choice_promises(state, prepared, plan)
+    assert bool(prepared.focus_masks_valid) == (case in ("connected", "whole"))
+
+    def project(selected, initial):
+        """Compile the entire ledger for one decoded original Route choice.
+
+        Args:
+            selected: Routes belonging to this complete interpretation.
+            initial: Prepared original evidence or ordinary compilation.
+
+        Returns:
+            Complete ledger with focus restrictions, note roles, and suppliers.
+        """
+        # Only membership changes; the original clue meanings remain intact.
+        chosen = SimpleNamespace(**dict(
+            vars(state), route_variant_bits=selected[None].astype(jnp.uint32)
+        ))
+        return promise_ledger.build_ledger.__wrapped__(
+            chosen, 1, defer_conditional=False, initial_promises=initial
+        )
+
+    compile_ledger = jax.jit(project)
+    decode = jax.jit(lambda cursor: group_choices.decode_choice(state, plan, cursor))
+    cursor = group_choices.first_choice(plan)
+    assert int(plan.count) == (1 if case == "partial_later" else 2)
+    while int(cursor.combination) < int(plan.count):
+        selected, _, _, counts = decode(cursor)
+        actual, expected = compile_ledger(selected, prepared), compile_ledger(selected, None)
+        expected_focus = (3 if case == "partial" else 1, 2)[int(cursor.combination)]
+        assert int(actual.raw.local_masks[0, 0, 1, 0]) == expected_focus
+        for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+            np.testing.assert_array_equal(left, right)
+        for target in (None, jnp.asarray([-1]), jnp.asarray([2])):
+            observed = promise_ledger.derive_promises(actual, target)
+            wanted = promise_ledger.derive_promises(expected, target)
+            for left, right in zip(jax.tree.leaves(observed), jax.tree.leaves(wanted)):
+                np.testing.assert_array_equal(left, right)
+        cursor = group_choices.next_choice(cursor, counts)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("case", ["connected", "whole", "partial", "partial_later"])
+def test_original_focus_unions_preserve_independent_omissions(case):
+    """Reuse unchanged original unions before applying any target omission.
+
+    Args:
+        case: Original connected or forced membership, before selecting a choice.
+    """
+    # Independent planning sees every original member, including partial groups.
+    state, _ = _focus_choice_fixture(case)
+    prepared = promise_ledger.prepare_promises(state, 1)._replace(
+        focus_masks=jnp.asarray([[[3, 3, 4, 3]]], jnp.uint32),
+        focus_masks_valid=True,
+    )
+    compile_ledger = jax.jit(functools.partial(
+        promise_ledger.build_ledger.__wrapped__, state, 1, defer_conditional=True
+    ))
+    actual = compile_ledger(initial_promises=prepared)
+    expected = compile_ledger(initial_promises=None)
+    for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        np.testing.assert_array_equal(left, right)
+
+    # Omission removes its own direct restriction after the full group union.
+    for target in (None, jnp.asarray([-1]), jnp.asarray([2]), jnp.asarray([3])):
+        observed = promise_ledger.derive_promises(actual, target)
+        wanted = promise_ledger.derive_promises(expected, target)
+        for left, right in zip(jax.tree.leaves(observed), jax.tree.leaves(wanted)):
+            np.testing.assert_array_equal(left, right)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("case", ("original", "duplicates", "window", "high_card"))
+def test_prepared_supplier_geometry_keeps_original_hand_position_bits(case):
+    """Preserve duplicate candidates, absent slots, and high Stable Card IDs.
+
+    Args:
+        case: Original candidates or a repeated candidate with a retained window.
+    """
+    # Both games have absent slots at positions two and five, whose union is 36.
+    state = _ledger_fixture("ordered_holes")
+    if case != "original":
+        first = state.hand_card_ids[:, 0, 0]
+        state.route_candidate_card_ids = state.route_candidate_card_ids.at[:, 0, 0].set(
+            jnp.stack((first, first, jnp.full_like(first, -1)), axis=-1)
+        )
+        state.route_candidate_counts = state.route_candidate_counts.at[:, 0, 0].set(3)
+    if case == "window":
+        # Only the repeated real card remains; the absent candidate is outside the window.
+        state.route_candidate_indices = state.route_candidate_indices.at[:, 0, 0].set(1)
+        state.route_candidate_counts = state.route_candidate_counts.at[:, 0, 0].set(2)
+    if case == "high_card":
+        # Numeric Stable IDs never change which original hand positions are supplied.
+        first = state.hand_card_ids[:, 0, 0]
+        state.hand_card_ids = state.hand_card_ids.at[:, 0, 0].set(49)
+        state.route_candidate_card_ids = jnp.where(
+            state.route_candidate_card_ids == first[:, None, None, None],
+            jnp.int8(49), state.route_candidate_card_ids,
+        )
+    prepared = promise_ledger.prepare_promises(state, 3)
+    expected = 37 if case in ("duplicates", "high_card") else 1
+    assert prepared.candidate_bits[0, :, 0].tolist() == [expected, expected]
+    assert prepared.candidate_bits[0, :, 3].tolist() == [36, 36]
+    assert prepared.candidate_bits[2, :, 1].tolist() == [1, 1]
+    assert prepared.candidate_bits[3, :, 2].tolist() == [2, 2]
+    assert not bool(jnp.any(prepared.candidate_bits[1]))

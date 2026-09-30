@@ -287,14 +287,9 @@ def _agreed_established_plays(view, pre, context):
     # Other hands retain their owner evidence; the giver must agree across views.
     proof = play_semantics.established_play_membership(view, pre, context)
     owner_masks = identity_masks.pack_membership(proof.retained)
-    independent = identity_masks.pack_membership(proof.independent)
     rows = jnp.arange(pre.actor.shape[0])
-    giver_masks = jnp.stack(
-        (context.actor_required_identity_mask, owner_masks[rows, pre.actor],
-         independent[rows, pre.actor]), axis=-1
-    )
-    agreed = good_touch_semantics.agreed_actor_proof_masks(
-        view, pre, context, giver_masks
+    agreed = play_semantics.agreed_actor_play_masks(
+        view, pre, context, proof
     )
     owner_masks = owner_masks.at[rows, pre.actor].set(agreed[:, 1])
     proof = proof._replace(
@@ -311,7 +306,7 @@ def _clued_prerequisites(
     required_bits: jax.Array,
     focus_card_ids: jax.Array,
     context: good_touch_semantics.GoodTouchContext,
-    conditional_masks: jax.Array,
+    conditional_masks: established_connections.SupplierMasks,
 ) -> tuple[jax.Array, ...]:
     """Find a single owner for a required gotten card.
 
@@ -326,8 +321,8 @@ def _clued_prerequisites(
         required_bits: Required identity masks shaped [T, *query_axes].
         focus_card_ids: Excluded Stable Card IDs with required_bits.shape.
         context: Good Touch context for the same rows.
-        conditional_masks: Pre-clue Play eligibility intersected with recipient
-            support, shaped like the hands.
+        conditional_masks: Recipient-compatible retained supplier possibilities
+            and original Prompt attempts, separated by independent permission.
 
     Returns:
         A tuple (unique, owner_count, owner, cards, counts, established, proven,
@@ -356,22 +351,18 @@ def _clued_prerequisites(
     established &= unique
     selected &= ~established[..., None, None] | eligible
 
-    # Remove speculative giver suppliers before counting conditional owners.
-    giver_owns_hand = jnp.arange(view.hand_card_ids.shape[1])[None] == pre.actor[:, None]
-    conditional_masks &= jnp.where(
-        giver_owns_hand[..., None], agreed[:, 1, None, None],
-        hsm_types.FULL_IDENTITY_MASK,
-    )
-    alternatives, conditional_owner, conditional = (
-        established_connections.supplier_options(
-            view.hand_card_ids, conditional_masks, required_bits, focus_card_ids
+    # Keep existing Play precedence; a new Prompt cannot bypass giver ambiguity.
+    alternatives, conditional_owner, conditional, conditional_play = (
+        established_connections.recipient_suppliers(
+            view.hand_card_ids, conditional_masks, required_bits, focus_card_ids,
+            pre.actor, agreed,
         )
     )
-    use_conditional = conditional & ~established
+    use_conditional = conditional & ~established & (conditional_play | (owner_count == 0))
     selected = jnp.where(use_conditional[..., None, None], alternatives, selected)
     owner = jnp.where(use_conditional, conditional_owner, owner)
     unique |= use_conditional
-    established |= use_conditional
+    established |= use_conditional & conditional_play
     independent, _ = _established_dependencies(
         identity_masks.pack_membership(proof.independent),
         proof.retained_card_masks, required_bits, owner,
@@ -719,7 +710,7 @@ def resolve_prerequisites(
     topology: game_topology.Topology,
     context: good_touch_semantics.GoodTouchContext,
     recipient_fallback: jax.Array,
-    conditional_masks: jax.Array,
+    conditional_masks: established_connections.SupplierMasks,
 ) -> PrerequisitePlan:
     """Choose suppliers and roles for the plays a connection needs.
 
@@ -739,7 +730,7 @@ def resolve_prerequisites(
         topology: Static player count for turn-order checks.
         context: Good Touch context for the same rows.
         recipient_fallback: Queries whose focus may supply the missing rank.
-        conditional_masks: Existing Play possibilities in the recipient frame.
+        conditional_masks: Recipient-compatible retained Play and Prompt suppliers.
 
     Returns:
         An immutable PrerequisitePlan preserving required_bits.shape in scalar
@@ -852,7 +843,9 @@ def connection_plan(
     """
     # Keep each focus identity paired with its original response condition.
     identity, identity_mask, lane_supported = _identity_lanes(recipient_pre)
-    conditional_masks = established_connections.candidate_masks(view, recipient_pre)
+    conditional_masks = established_connections.candidate_masks(
+        view, recipient_pre, context
+    )
     gap, planned_gap, required_bits, needed, plan = _plan_focus_prerequisites(
         view, pre, identity, topology, context, conditional_masks,
         recipient_pre.focus_visible_identity_mask,
@@ -899,7 +892,7 @@ def _plan_focus_prerequisites(
         identity: Supported focus identity lanes.
         topology: Static hand and turn-order geometry.
         context: Prepared Good Touch constraints.
-        conditional_masks: Recipient-compatible established supplier identities.
+        conditional_masks: Recipient-compatible retained Play and Prompt suppliers.
         recipient_focus_masks: Identities still possible for the clued focus.
 
     Returns:
@@ -947,6 +940,40 @@ def _conditional_focus_masks(pre, plan, lower, identity_mask):
         axis=-1,
     ) & (plan.kinds[..., 0] == int(hsm_types.RouteKind.CONDITIONAL_FINESSE))
     return recipient, jnp.where(recipient, lower | (lower << 1), identity_mask)
+
+
+def resolve_self_supply_fallbacks(
+    plan: ConnectionPlan, focus_card_ids: jax.Array, surviving_focus_masks: jax.Array
+) -> ConnectionPlan:
+    """Replace a resolved self-supply contingency with its direct Play meaning.
+
+    Args:
+        plan: Connection alternatives after an identity-support filter.
+        focus_card_ids: Stable focus card IDs for the same action rows.
+        surviving_focus_masks: All Play and Save meanings before local matching.
+
+    Returns:
+        The remaining connection plan after resolved direct Plays are released.
+    """
+    # The lower focus needs no response only when every higher meaning is gone.
+    focus_fallback = jnp.any(
+        plan.candidate_card_ids[..., 0, :] == focus_card_ids[:, None, None],
+        axis=-1,
+    )
+    resolved = (
+        plan.valid & focus_fallback & (plan.prerequisite_count == 1)
+        & (plan.prerequisite_kinds[..., 0]
+           == int(hsm_types.RouteKind.CONDITIONAL_FINESSE))
+        & (plan.identity_mask == plan.prerequisite_masks[..., 0])
+        & ((surviving_focus_masks[:, None]
+            & (plan.prerequisite_masks[..., 0] << 1)) == 0)
+    )
+    # Keep genuine lower-or-higher contingencies and their original candidates.
+    return plan.replace(
+        valid=plan.valid & ~resolved,
+        giver_valid=plan.giver_valid & ~resolved,
+        identity_mask=jnp.where(resolved, jnp.uint32(0), plan.identity_mask),
+    )
 
 
 def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:

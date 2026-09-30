@@ -246,6 +246,7 @@ def route_focus_promises(
     membership: jax.Array,
     projection: hsm_types.PromiseProjection,
     omitted_card_ids: jax.Array | None = None,
+    local_identity_masks: jax.Array | None = None,
 ) -> hsm_types.PromiseProjection:
     """Add each Route's final meaning to its focus card.
 
@@ -260,6 +261,7 @@ def route_focus_promises(
         projection: Existing PromiseProjection with hand fields [B, V, P, H].
         omitted_card_ids: Optional Stable Card ID per game whose own notes to
             omit.
+        local_identity_masks: Optional certified focus restrictions [B, V, R].
 
     Returns:
         A new projection with focus promises and reasons. Only a final Play
@@ -272,6 +274,8 @@ def route_focus_promises(
     kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
     waiting = state.route_cursor < state.route_prerequisite_count
     lanes = route_reason_lanes(kind, state.route_final_kind)
+    if local_identity_masks is None:
+        local_identity_masks = route_state.grouped_focus_masks(state, membership)
     return apply_records(
         projection,
         state.hand_card_ids,
@@ -281,7 +285,7 @@ def route_focus_promises(
         lanes,
         ~waiting & (kind == int(hsm_types.RouteKind.PLAY)),
         omitted_card_ids,
-        route_state.grouped_focus_masks(state, membership),
+        local_identity_masks,
     )
 
 

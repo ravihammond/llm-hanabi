@@ -28,6 +28,7 @@ def compile_promises(
     omitted_card_ids: jax.Array | None = None,
     *,
     defer_conditional: bool = True,
+    initial_promises: promise_ledger.PreparedPromises | None = None,
 ) -> hsm_types.PromiseProjection:
     """Collect stored card restrictions through the shared promise ledger.
 
@@ -36,13 +37,16 @@ def compile_promises(
         variant_limit: Number of leading observer variants to include.
         omitted_card_ids: Optional Stable Card target per game.
         defer_conditional: Whether grouped prerequisites await complete choices.
+        initial_promises: Optional original touch facts, supplier geometry, and
+            certified choice restrictions from unchanged hands and Route records.
 
     Returns:
         Exact direct meanings and useful-copy constraints for this query.
     """
     # Ordinary and omitted queries share the same record interpretation.
     ledger = promise_ledger.build_ledger(
-        state, variant_limit, defer_conditional=defer_conditional
+        state, variant_limit, defer_conditional=defer_conditional,
+        initial_promises=initial_promises,
     )
     return promise_ledger.derive_promises(ledger, omitted_card_ids)
 

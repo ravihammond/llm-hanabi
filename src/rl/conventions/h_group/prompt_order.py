@@ -134,10 +134,14 @@ def stage_attempts(
 
     # Only an intermediate prefix needs an exact success set. A final response
     # can retain its ordinary union because no later stage depends on its colour.
-    # An empty prefix has exactly one outcome: no incidental plays. Using that
-    # same calculation avoids a separate compiled branch for final stages.
-    outcome, count = _prefix_outcome(
-        prefix & later, domains & restrictions, playable & ~required, ordinal,
+    # An empty or final prefix cannot affect a later stage. Its single empty
+    # outcome needs no colour-set enumeration inside each complete choice.
+    outcome, count = jax.lax.cond(
+        paired,
+        lambda: _prefix_outcome(
+            prefix, domains & restrictions, playable & ~required, ordinal,
+        ),
+        lambda: (jnp.uint32(0), jnp.int32(1)),
     )
     restrictions = jnp.where(paired & prefix, outcome, restrictions)
     return restrictions, played, outcome | required, count

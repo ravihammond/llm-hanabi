@@ -342,13 +342,18 @@ def gather_card_values(
         (values.shape[0],) + (1,) * (card_ids.ndim - 1)
     )
     safe_cards = jnp.clip(card_ids, 0, hsm_types.MAX_CARDS - 1)
-    selected_owner = owner[batch, safe_cards]
-    selected_slot = slot[batch, safe_cards]
-    gathered = values[
-        batch,
-        jnp.clip(selected_owner, 0, values.shape[1] - 1),
-        jnp.clip(selected_slot, 0, values.shape[2] - 1),
-    ]
+    # One flat index avoids constructing an owner/slot index tuple for every
+    # requested card. Keep batches disjoint in both reference and value lookups.
+    references = batch * hsm_types.MAX_CARDS + safe_cards
+    selected_owner = owner.reshape(-1)[references]
+    selected_slot = slot.reshape(-1)[references]
+    hand_size = values.shape[2]
+    positions = (
+        batch * values.shape[1] * hand_size
+        + jnp.clip(selected_owner, 0, values.shape[1] - 1) * hand_size
+        + jnp.clip(selected_slot, 0, hand_size - 1)
+    )
+    gathered = values.reshape((-1,) + values.shape[3:])[positions]
     valid = (card_ids >= 0) & (selected_owner >= 0) & (selected_slot >= 0)
     valid = valid.reshape(valid.shape + (1,) * (gathered.ndim - valid.ndim))
     return jnp.where(valid, gathered, jnp.zeros((), gathered.dtype))

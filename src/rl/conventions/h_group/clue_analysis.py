@@ -228,8 +228,6 @@ def _clue_meanings(
         view, pre, plan, context, good_touch
     )
     connections = connection_semantics.expand_connection_lanes(plan)
-    # The lower focus shares its conditional connection instead of a ready Play.
-    direct &= ~connections
     # The active-clue branch also owns the established-play proof for Two Saves.
     delayed_play_lanes = play_semantics.established_two_play_lanes(
         view, pre, context, recipient_pre.view
@@ -239,6 +237,19 @@ def _clue_meanings(
         recipient_pre.view, recipient_pre, direct | connections, good_touch,
         delayed_play_lanes, save_semantics.unique_visible_focus_lanes(view, pre),
     )
+    # A higher Save keeps the original response window alive alongside its Play.
+    surviving = mask_reductions.union(
+        jnp.where(
+            direct | connections | save.five_save | save.two_save | save.critical_save,
+            hsm_types.IDENTITY_BITS, jnp.uint32(0),
+        ), axis=-1,
+    )
+    plan = connection_semantics.resolve_self_supply_fallbacks(
+        plan, pre.focus_card_id, surviving
+    )
+    connections = connection_semantics.expand_connection_lanes(plan)
+    # Only a complete clue explanation can release the lower focus to play now.
+    direct &= ~connections
     return direct, supported, plan, connections, connection_bad_touch, save
 
 

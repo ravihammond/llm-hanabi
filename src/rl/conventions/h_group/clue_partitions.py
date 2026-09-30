@@ -348,7 +348,7 @@ def _finish_packed_refinement(
         rollback_state: Original pre-action state for atomic failure recovery.
 
     Returns:
-        Exact state for final evaluation and allocation-failure flags [B].
+        Exact state, allocation-failure flags [B], and original-parent child bits.
     """
     # Both proofs are complete; no semantic work is repeated during allocation.
     validated = jax.lax.cond(
@@ -359,9 +359,9 @@ def _finish_packed_refinement(
         lambda: physical,
     )
     plan = batching.select_lanes(packed, validated, streamed)
-    refined, _ = _allocate_children(
+    refined, memberships = _allocate_children(
         inputs.state, plan, inputs.selected & ~plan.failed[:, None]
     )
     refined = refined.replace(capacity_overflow=refined.capacity_overflow | plan.failed)
     failed = refined.capacity_overflow & ~rollback_state.capacity_overflow
-    return batching.select_lanes(~failed, refined, rollback_state), failed
+    return batching.select_lanes(~failed, refined, rollback_state), failed, memberships
