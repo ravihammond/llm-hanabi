@@ -443,8 +443,8 @@ def test_selected_clue_groups_alternative_play_and_save_meanings() -> None:
     """Keep alternative meanings together without authorizing an unsafe play.
 
     Clue a red-two chop while only red one is played. One recipient variant
-    retains red-two Play and green, white, and blue Saves. Alice's visible
-    off-chop yellow two excludes that Save without changing literal knowledge.
+    retains red-two Play and yellow, green, white, and blue Saves. Alice does
+    not know her off-chop yellow two, so Bob must allow that Save as well.
     """
     # One clue's alternatives share a frame so later clues can narrow them.
     authority = semantic_cases.boundary(
@@ -471,7 +471,7 @@ def test_selected_clue_groups_alternative_play_and_save_meanings() -> None:
         int(
             jnp.bitwise_or.reduce(state.variant_guard_masks[0, bob_variants, 0])
         )
-        == rank_twos ^ (1 << 6)
+        == rank_twos
     )
     views, _ = authority_lib.project_safe_actions(
         state,
@@ -487,7 +487,7 @@ def test_selected_clue_groups_alternative_play_and_save_meanings() -> None:
         jnp.bitwise_or.reduce(
             note_masks[:, int(hsm_types.CardNoteKind.TWO_SAVE)]
         )
-    ) == rank_twos ^ (1 << 1) ^ (1 << 6)
+    ) == rank_twos ^ (1 << 1)
 
     # The red-two ready subset cannot license playing another surviving two.
     play = machine.evaluate_actions(

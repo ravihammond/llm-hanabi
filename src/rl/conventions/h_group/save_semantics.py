@@ -15,6 +15,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
@@ -164,10 +165,10 @@ def unique_visible_focus_lanes(view, pre):
     return (duplicates[:, None] & hsm_types.IDENTITY_BITS) == 0
 
 
-def _two_save_eligible(
+def two_save_duplicate_lanes(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
-    identity_bits: jax.Array,
+    giver_view: hsm_types.SafeProjection,
 ) -> jax.Array:
     """Check whether known duplicates allow a Two Save.
 
@@ -176,14 +177,18 @@ def _two_save_eligible(
     or when all known duplicates are on Chop and none is off Chop.
 
     Args:
-        view: Flattened safe views with subject identity masks and Chop slots.
+        view: Recipient interpretation with identity masks and Chop slots.
         pre: Matching clue inputs whose focus is excluded from duplicate checks.
-        identity_bits: One-bit uint32 masks for the identities being checked.
+        giver_view: Original actor-safe view, including the giver's own knowledge.
 
     Returns:
         Boolean eligibility shaped [rows, identities]. A known duplicate
         disallows the Save unless all known duplicate copies are on Chop.
     """
+    # A recipient can see the giver's physical cards, but an unknown duplicate
+    # there cannot rule out a Save the giver intends. Use the giver's knowledge
+    # for that hand while preserving the recipient's own uncertain identities.
+    view = clue_knowledge.recipient_with_giver_knowledge(view, giver_view, pre.actor)
     # Match each held slot to chop without building another stable-card lookup.
     other = _known_other_card_identities(view, pre.focus_card_id)
     slots = jnp.arange(view.hand_card_ids.shape[2])[None, None, :]
@@ -193,7 +198,7 @@ def _two_save_eligible(
     off_chop = mask_reductions.union(
         jnp.where(on_chop.reshape(other.shape), 0, other), axis=1
     )
-    return (off_chop[:, None] & identity_bits[None]) == 0
+    return (off_chop[:, None] & hsm_types.IDENTITY_BITS[None]) == 0
 
 
 def _save_clue_eligible(
@@ -257,6 +262,7 @@ def save_principle_lanes(
     good_touch: good_touch_semantics.GoodTouchProjection,
     delayed_play_lanes: jax.Array,
     unique_visible_lanes: jax.Array,
+    duplicate_save_lanes: jax.Array,
 ) -> SaveProjection:
     """Check Save Principle for each possible focus identity.
 
@@ -273,6 +279,8 @@ def save_principle_lanes(
         delayed_play_lanes: Boolean delayed Play support shaped [rows, 25],
             excluding those identities from two-Save eligibility.
         unique_visible_lanes: Boolean giver-visible uniqueness shaped [rows, 25].
+        duplicate_save_lanes: Boolean two-Save duplicate eligibility [rows, 25],
+            respecting the giver's knowledge of their own hand.
 
     Returns:
         SaveProjection containing [rows, 25] Boolean fields. Class eligibility
@@ -281,8 +289,7 @@ def save_principle_lanes(
     """
 
     # Read the focus identities, firework heights, remaining copies, and Trash facts.
-    focus_mask = pre.focus_visible_identity_mask[:, None]
-    supported = (focus_mask & hsm_types.IDENTITY_BITS) != 0
+    supported = (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS) != 0
     heights = view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
     playable = heights == hsm_types.IDENTITY_RANKS
     trash = trash_semantics.trash_identity_membership(view, pre.focus_card_id)
@@ -301,7 +308,7 @@ def save_principle_lanes(
         & (remaining == 2)
         & (heights < 1)
         & ~delayed_play_lanes
-        & _two_save_eligible(view, pre, hsm_types.IDENTITY_BITS)
+        & duplicate_save_lanes
         & (pre.action_kind[:, None] == int(hsm_types.ActionKind.REVEAL_RANK))
         & (pre.clue_value[:, None] == 1)
     )

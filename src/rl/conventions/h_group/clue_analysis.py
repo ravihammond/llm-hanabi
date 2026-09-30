@@ -236,6 +236,7 @@ def _clue_meanings(
     save = save_semantics.save_principle_lanes(
         recipient_pre.view, recipient_pre, direct | connections, good_touch,
         delayed_play_lanes, save_semantics.unique_visible_focus_lanes(view, pre),
+        save_semantics.two_save_duplicate_lanes(recipient_pre.view, pre, view),
     )
     # A higher Save keeps the original response window alive alongside its Play.
     surviving = mask_reductions.union(

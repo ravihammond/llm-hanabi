@@ -15,6 +15,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
@@ -604,6 +605,11 @@ def established_two_play_lanes(
     # A visible physical one cannot erase the recipient's other possible Saves.
     recipient_view = recipient_view.replace(
         semantic_identity_masks=view.semantic_identity_masks
+    )
+    # An observer seeing the giver's playable one cannot certify its color
+    # for a giver who still considers several colors possible.
+    recipient_view = clue_knowledge.recipient_with_giver_knowledge(
+        recipient_view, view, pre.actor
     )
     established = jnp.any(
         established_play_membership(recipient_view, pre, context).ready, axis=1
