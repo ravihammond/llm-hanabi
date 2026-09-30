@@ -103,9 +103,7 @@ def public_copy_capacities(
         Remaining physical-copy counts shaped [..., 25], clamped at zero.
     """
     # Subtract public plays and discards from the standard deck counts.
-    played = (
-        fireworks[..., hsm_types.IDENTITY_COLORS] > hsm_types.IDENTITY_RANKS
-    )
+    played = identity_masks.played_membership(fireworks)
     remaining = (
         hsm_types.IDENTITY_COPY_COUNTS - discards - played.astype(jnp.int8)
     )

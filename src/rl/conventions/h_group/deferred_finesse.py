@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
@@ -27,28 +28,20 @@ def eligible_routes(state, views, pre, transition):
         Boolean original route flags [B, R], before observer-specific proof.
     """
     # The owner must actually supply this route's original established Play.
-    cursor = jnp.clip(state.route_cursor, 0, hsm_types.MAX_PREREQUISITES - 1)
-    cards = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2
-    )[..., 0, :]
+    cards = route_state.stage_values(state.route_candidate_card_ids, state.route_cursor)
     routes = route_state.current_routes(state, jnp.zeros(pre.actor.shape, jnp.int32))
-    revealed = jnp.left_shift(
-        jnp.uint32(1), jnp.maximum(transition.revealed_identity, 0)
+    selected, matches, successful = route_state.response_event(
+        routes.identity_mask[..., None], cards, pre.action_kind, pre.card_id, transition
     )
-    played = transition.accepted & transition.play_successful & (
-        pre.action_kind == int(hsm_types.ActionKind.PLAY)
+    eligible = transition.accepted[:, None] & jnp.any(
+        selected & matches & successful, axis=-1
     )
-    eligible = played[:, None] & (routes.kind == int(hsm_types.RouteKind.PLAY))
-    eligible &= (routes.owner == pre.actor[:, None]) & (
-        (routes.identity_mask & revealed[:, None]) != 0
-    ) & jnp.any(cards == pre.card_id[:, None, None], axis=-1)
+    eligible &= (routes.kind == int(hsm_types.RouteKind.PLAY))
+    eligible &= routes.owner == pre.actor[:, None]
 
     # A current ready finesse cannot be excused by playing a different card.
     _, required, _, pending = conditional_finesse.retained_window(state)
-    playable = jnp.bitwise_or.reduce(jnp.where(
-        views.public_fireworks[:, 0, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS, hsm_types.IDENTITY_BITS, jnp.uint32(0)
-    ), axis=-1)
+    playable = identity_masks.playable_mask(views.public_fireworks[:, 0])
     future = conditional_finesse.retained_response_stage(state) > state.route_cursor
     return eligible & pending & future & ((required & ~playable[:, None]) != 0)
 
@@ -91,7 +84,7 @@ def choice_candidates(state, candidate_bits, played):
     competitor = supported & ~supplied & (~hidden | (positions < position[:, None]))
     certain = (jnp.sum(supplied, axis=-1) == 1) & ~jnp.any(competitor, axis=-1)
     cursor = jnp.clip(state.route_cursor[0], 0, hsm_types.MAX_PREREQUISITES - 1)
-    current = state.route_candidate_card_ids[0, jnp.arange(cards.shape[0]), cursor]
+    current = route_state.stage_values(state.route_candidate_card_ids, state.route_cursor)[0]
     current_bits = candidate_bits[jnp.arange(cards.shape[0]), cursor, None]
     answered = jnp.any(
         (current == card_id) & ((current_bits & position_bits) != 0), axis=-1
@@ -164,7 +157,7 @@ def _insert_supplier(state, source, row, stage, position, memberships):
         jnp.where(window == supplier[:, None], window, jnp.int8(-1))
     )
     record["route_variant_bits"] = memberships
-    return route_store._insert_route_fields(state, memberships != 0, record)
+    return route_store.insert_route(state, valid=memberships != 0, record=record)
 
 
 def _establish(original, lifecycle, parents, evidence, overflow, transition):

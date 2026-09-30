@@ -14,6 +14,59 @@ import jax.numpy as jnp
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 
+
+def playable_mask(fireworks: jax.Array) -> jax.Array:
+    """Identify the next playable cards on each public stack.
+
+    Args:
+        fireworks: Completed ranks per color, shaped [..., 5].
+
+    Returns:
+        Packed playable identities for each leading array position.
+    """
+    # Each stack accepts exactly the rank above its completed cards.
+    return pack_membership(playable_membership(fireworks))
+
+
+def played_mask(fireworks: jax.Array) -> jax.Array:
+    """Identify the cards already completed on the public stacks.
+
+    Args:
+        fireworks: Completed ranks per color, shaped [..., 5].
+
+    Returns:
+        Packed played identities for each leading array position.
+    """
+    # Every rank below a stack's next playable card has already been played.
+    return pack_membership(played_membership(fireworks))
+
+
+def playable_membership(fireworks: jax.Array) -> jax.Array:
+    """Identify playable cards without packing Boolean consumers' results.
+
+    Args:
+        fireworks: Completed ranks per color, shaped [..., 5].
+
+    Returns:
+        Boolean membership with a final axis of 25 identities.
+    """
+    # Both packed and Boolean consumers use the same next-rank comparison.
+    return fireworks[..., hsm_types.IDENTITY_COLORS] == hsm_types.IDENTITY_RANKS
+
+
+def played_membership(fireworks: jax.Array) -> jax.Array:
+    """Identify completed cards without packing Boolean consumers' results.
+
+    Args:
+        fireworks: Completed ranks per color, shaped [..., 5].
+
+    Returns:
+        Boolean membership with a final axis of 25 identities.
+    """
+    # Every rank below the next accepted rank is already on its stack.
+    return fireworks[..., hsm_types.IDENTITY_COLORS] > hsm_types.IDENTITY_RANKS
+
+
 def pack_membership(membership: jax.Array) -> jax.Array:
     """Put the 25 identity flags into one integer.
 

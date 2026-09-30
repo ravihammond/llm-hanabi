@@ -15,10 +15,10 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import trash_semantics
 
@@ -109,10 +109,7 @@ def critical_identity_membership(
     """
 
     # Count the copies left after public plays and discards.
-    playable = (
-        view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS
-    )
+    playable = identity_masks.playable_membership(view.public_fireworks)
     return (
         (
             copy_grounding.public_copy_capacities(
@@ -168,7 +165,6 @@ def unique_visible_focus_lanes(view, pre):
 def two_save_duplicate_lanes(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
-    giver_view: hsm_types.SafeProjection,
 ) -> jax.Array:
     """Check whether known duplicates allow a Two Save.
 
@@ -177,18 +173,13 @@ def two_save_duplicate_lanes(
     or when all known duplicates are on Chop and none is off Chop.
 
     Args:
-        view: Recipient interpretation with identity masks and Chop slots.
+        view: Shared giver-restored recipient identities and Chop slots.
         pre: Matching clue inputs whose focus is excluded from duplicate checks.
-        giver_view: Original actor-safe view, including the giver's own knowledge.
 
     Returns:
         Boolean eligibility shaped [rows, identities]. A known duplicate
         disallows the Save unless all known duplicate copies are on Chop.
     """
-    # A recipient can see the giver's physical cards, but an unknown duplicate
-    # there cannot rule out a Save the giver intends. Use the giver's knowledge
-    # for that hand while preserving the recipient's own uncertain identities.
-    view = clue_knowledge.recipient_with_giver_knowledge(view, giver_view, pre.actor)
     # Match each held slot to chop without building another stable-card lookup.
     other = _known_other_card_identities(view, pre.focus_card_id)
     slots = jnp.arange(view.hand_card_ids.shape[2])[None, None, :]
@@ -291,7 +282,7 @@ def save_principle_lanes(
     # Read the focus identities, firework heights, remaining copies, and Trash facts.
     supported = (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS) != 0
     heights = view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
-    playable = heights == hsm_types.IDENTITY_RANKS
+    playable = identity_masks.playable_membership(view.public_fireworks)
     trash = trash_semantics.trash_identity_membership(view, pre.focus_card_id)
     remaining = copy_grounding.public_copy_capacities(
         view.public_fireworks, view.public_discards

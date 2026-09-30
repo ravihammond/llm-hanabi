@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+from jax.custom_batching import custom_vmap
 
 from rl.conventions.h_group import card_notes
 from rl.conventions.h_group import copy_grounding
@@ -28,7 +29,40 @@ from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import promise_ledger
 from rl.conventions.h_group import promise_records
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
+
+
+@custom_vmap
+def optimization_barrier(value):
+    """Retain one compiler barrier on a possibly batched support pytree.
+
+    Args:
+        value: Complete support whose published witnesses must be retained.
+
+    Returns:
+        The unchanged support behind the ordinary compiler barrier.
+    """
+    # Preserve the compiler boundary without changing any support or witness.
+    return jax.lax.optimization_barrier(value)
+
+
+@optimization_barrier.def_vmap
+def _batch_optimization_barrier(axis_size, in_batched, value):
+    """Apply the barrier once to arrays with their mapped axes exposed.
+
+    Args:
+        axis_size: Size of the newly exposed mapped axis.
+        in_batched: Matching pytree flags for the single support argument.
+        value: Support with each mapped axis moved to the front.
+
+    Returns:
+        Unchanged support and its original per-leaf batching flags.
+    """
+    # Calling the wrapper also handles any surrounding nested vmap trace.
+    del axis_size
+    return optimization_barrier(value), in_batched[0]
+
 
 
 class _QueryFrame(NamedTuple):
@@ -192,7 +226,7 @@ def repair_query_frame(
             stop_after_first, jnp.uint32(0), result.observation_masks
         ))
     # Support callers retain every published witness; existence needs no union.
-    return result if feasibility_only else jax.lax.optimization_barrier(result)
+    return result if feasibility_only else optimization_barrier(result)
 
 
 def _supported_candidate_bits(state, row, pending, stable):
@@ -211,13 +245,13 @@ def _supported_candidate_bits(state, row, pending, stable):
     cards = state.route_candidate_card_ids[0, row]
     safe = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     positions = jnp.arange(cards.shape[-1])
-    retained = (positions >= state.route_candidate_indices[0, row, :, None]) & (
-        positions < state.route_candidate_counts[0, row, :, None]
+    retained = route_state.retained_candidates(
+        cards, state.route_candidate_indices[0, row], state.route_candidate_counts[0, row]
     )
     supported = (
         stable[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
     ) != 0
-    valid = retained & supported & (cards >= 0) & pending[:, None]
+    valid = retained & supported & pending[:, None]
     bits = jnp.left_shift(jnp.uint32(1), positions.astype(jnp.uint32))
     return mask_reductions.union(jnp.where(valid, bits, 0), axis=-1).astype(jnp.uint8)
 
@@ -993,8 +1027,10 @@ def _repair_owner_stage(
     outer = bank.variant_outer[0, 0]
     transfer = ~self_stage & (owner != outer)
     select = lambda own, other: jnp.where(self_stage, own, other)
-    query_frame = jax.tree.map(select, observer.frame, frame)
-    query_literal = jax.tree.map(select, observer.literal, literal)
+    query_frame, query_literal = jax.tree.map(
+        select, query_frames.PreparedQuery(observer.frame, observer.literal),
+        query_frames.PreparedQuery(frame, literal),
+    )
     # Restrict a scratch guard rather than altering literal proof or stored state.
     width = bank.hand_card_ids.shape[-1]
     masks = jnp.where(
@@ -1034,8 +1070,7 @@ def _observer_support(grid, literal, accumulated, game, variant, outer):
     # Original literal inputs remain available for independent omission queries.
     coordinates = (game, variant, outer)
     return _ObserverSupport(
-        jax.tree.map(lambda value: value[coordinates][None, None, None], grid),
-        jax.tree.map(lambda value: value[coordinates][None, None, None], literal),
+        *query_frames.select_query(grid, literal, coordinates),
         jax.tree.map(lambda value: value[coordinates], accumulated.grounding),
         accumulated.overflow[coordinates],
     )
@@ -1070,12 +1105,7 @@ def _repair_owner_queries(
     bank = select_query_bank(state, game, variant)
     outer = jnp.maximum(bank.variant_outer[0, 0], 0)
     observer = _observer_support(grid, literal, accumulated, game, variant, outer)
-    geometry = jax.tree.map(
-        lambda value: value[game, variant, owner][None, None, None], grid
-    )
-    witness = jax.tree.map(
-        lambda value: value[game, variant, owner][None, None, None], literal
-    )
+    geometry, witness = query_frames.select_query(grid, literal, (game, variant, owner))
     original = jax.tree.map(
         lambda value: value[game, variant, owner], baseline
     )

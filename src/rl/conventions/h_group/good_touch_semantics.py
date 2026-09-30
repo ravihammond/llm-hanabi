@@ -30,44 +30,6 @@ from rl.conventions.h_group import trash_semantics
 
 
 @struct.dataclass
-class GoodTouchClueGeometry:
-    """Store the recipient cards and literal touches for a clue.
-
-    Keep the recipient's hand slots, touched cards, focus, and allowed
-    identities together. Allow extra query axes so several clues can share the
-    same leading rows. Use this immutable Flax JAX pytree to return changed
-    fields as another value.
-
-    Attributes:
-        valid: Active legal clue flags shaped [T, ...], requiring an occupied
-            touch.
-        target_player: Recipient seats on the clue coordinates; -1 for
-            non-clues.
-        card_ids: Recipient Stable Card IDs shaped [T, ..., H], -1 for absent
-            slots.
-        source_identity_masks: Actor-frame masks after literal restrictions,
-            with the same hand shape as card_ids.
-        recipient_identity_masks: Modeled-recipient masks after those
-            restrictions, with the same hand shape.
-        touched: Occupied slots touched by the clue, shaped [T, ..., H].
-        newly_touched: Touched slots lacking prior literal or Finesse
-            protection, with the same hand shape.
-        focus_slot: Focus slot on clue coordinates, -1 when absent.
-        clue_identity_mask: Packed matching color/rank identities per clue.
-    """
-
-    valid: jax.Array
-    target_player: jax.Array
-    card_ids: jax.Array
-    source_identity_masks: jax.Array
-    recipient_identity_masks: jax.Array
-    touched: jax.Array
-    newly_touched: jax.Array
-    focus_slot: jax.Array
-    clue_identity_mask: jax.Array
-
-
-@struct.dataclass
 class GoodTouchProjection:
     """Store the Good Touch result and its supporting card identities.
 
@@ -291,73 +253,6 @@ def _actor_frame(
         promise_minimums=grounding.subject_promise_minimums,
         feasible=pre.active & grounding.subject_feasible,
         matching=matching,
-    )
-
-
-def selected_clue_geometry(
-    view: hsm_types.SafeProjection,
-    pre: hsm_types.PreAction,
-) -> GoodTouchClueGeometry:
-    """Read the recipient cards and apply the clue's literal restrictions.
-
-    Find the recipient's occupied cards and their touched and previously clued
-    flags. Keep matching identities for touched cards and nonmatching identities
-    for untouched cards in both views. Locate the focus slot and report whether
-    the active clue touches an occupied card.
-
-    Args:
-        view: SafeProjection with hand facts [T, P, H] and Stable Card facts [T,
-            C].
-        pre: Matching flattened PreAction with recipient, touch, and focus
-            facts.
-
-    Returns:
-        GoodTouchClueGeometry with clue fields [T] and hand fields [T, H]. Both
-        positive and negative literal clue restrictions apply to identity masks.
-        Non-clues or clues without occupied touches have valid=False.
-    """
-
-    # Find the recipient's occupied cards and their touched and previously clued flags.
-    batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
-    target = jnp.clip(
-        pre.target_player.astype(jnp.int32),
-        0,
-        view.hand_card_ids.shape[1] - 1,
-    )
-    cards = view.hand_card_ids[batch, target]
-    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
-    source_domains = view.subject_identity_masks[batch[:, None], safe_cards]
-    recipient = view.semantic_identity_masks[batch, target]
-    clue_mask = identity_masks.pack_membership(
-        identity_masks.clue_membership(pre.clue_is_color, pre.clue_value)
-    )
-    touched = (cards >= 0) & pre.touched_card_mask[batch[:, None], safe_cards]
-    restriction = jnp.where(
-        touched,
-        clue_mask[:, None],
-        hsm_types.FULL_IDENTITY_MASK ^ clue_mask[:, None],
-    )
-    gotten = view.gotten[batch[:, None], safe_cards]
-    slots = jnp.arange(view.hand_card_ids.shape[2], dtype=jnp.int8)
-    focus_match = cards == pre.focus_card_id[:, None]
-    focus_slot = jnp.max(
-        jnp.where(focus_match, slots[None, :], jnp.int8(-1)), axis=1
-    )
-    clue = pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
-    return GoodTouchClueGeometry(
-        valid=pre.active & clue & jnp.any(touched, axis=1),
-        target_player=pre.target_player,
-        card_ids=cards,
-        source_identity_masks=jnp.where(
-            cards >= 0, source_domains & restriction, jnp.uint32(0)
-        ),
-        recipient_identity_masks=jnp.where(
-            cards >= 0, recipient & restriction, jnp.uint32(0)
-        ),
-        touched=touched,
-        newly_touched=touched & ~gotten,
-        focus_slot=focus_slot,
-        clue_identity_mask=clue_mask,
     )
 
 
@@ -800,7 +695,7 @@ def good_touch_context(
 
 def _agreed_focus(
     view: hsm_types.SafeProjection,
-    geometry: GoodTouchClueGeometry,
+    geometry: hsm_types.GoodTouchClueGeometry,
     variant_count: int,
     supported: jax.Array,
 ) -> jax.Array:
@@ -850,7 +745,7 @@ def _agreed_focus(
 
 def _redundant_clue_sides(
     view: hsm_types.SafeProjection,
-    geometry: GoodTouchClueGeometry,
+    geometry: hsm_types.GoodTouchClueGeometry,
     context: GoodTouchContext,
     focus: jax.Array,
     receiver_trash: jax.Array,
@@ -934,7 +829,7 @@ def useful_card_masks(
 
 
 def _good_touch_domains(
-    geometry: GoodTouchClueGeometry,
+    geometry: hsm_types.GoodTouchClueGeometry,
     context: GoodTouchContext,
     trash: jax.Array,
     known_trash: jax.Array,
@@ -991,7 +886,7 @@ def _good_touch_domains(
 
 
 def _complete_clue_geometry(
-    geometry: GoodTouchClueGeometry,
+    geometry: hsm_types.GoodTouchClueGeometry,
     complete: jax.Array,
     source_domains: jax.Array,
 ) -> jax.Array:
@@ -1024,7 +919,7 @@ def _complete_clue_geometry(
 
 def project_good_touch(
     view: hsm_types.SafeProjection,
-    geometry: GoodTouchClueGeometry,
+    geometry: hsm_types.GoodTouchClueGeometry,
     context: GoodTouchContext,
 ) -> GoodTouchProjection:
     """Check each new clue touch and return the Good Touch result.

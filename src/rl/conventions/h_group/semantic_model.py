@@ -11,6 +11,7 @@ flatten [B, A, V] in that order into N rule rows.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from typing import NamedTuple
 
 import jax
@@ -19,6 +20,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import action_batches
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import discard_semantics
@@ -983,9 +985,12 @@ class HSM:
         """
         # Keep evaluation read-only by returning the shared classification
         # result.
-        return _classify_action_matrix(
-            state, authority_state, action_ids, legal_mask, self.topology
-        ).result
+        return batching.map_games(
+            lambda current, authority, actions, legal: _classify_action_matrix(
+                current, authority, actions, legal, self.topology
+            ).result,
+            state, authority_state, action_ids, legal_mask,
+        )
 
     def step_selected(
         self,
@@ -1025,8 +1030,8 @@ class HSM:
             are never mutated.
         """
         # One schedule owns original classification and every restricted proof.
-        return selected_actions.step_selected(
-            self,
+        return batching.map_games(
+            functools.partial(selected_actions.step_selected, self),
             state,
             authority_before,
             authority_after,

@@ -171,6 +171,7 @@ def _prompt_options(
     required_bits: jax.Array,
     focus_card_ids: jax.Array,
     context: good_touch_semantics.GoodTouchContext,
+    suppliers: established_connections.SupplierMasks,
 ) -> tuple[jax.Array, ...]:
     """Find gotten cards that could supply a required identity.
 
@@ -185,6 +186,7 @@ def _prompt_options(
         focus_card_ids: Excluded Stable Card IDs, with required_bits.shape.
         context: Good Touch evidence including actor domains [T, H] and required
             identity masks [T] and owner-relative useful possibilities.
+        suppliers: Recipient alternatives and separate owner-attempt evidence.
 
     Returns:
         A tuple (hands, selected, owner_proven). Hands and the Boolean selected
@@ -203,6 +205,8 @@ def _prompt_options(
         context.actor_identity_domains[:, None],
         domains,
     )
+    # Public clue facts narrow giver proof without importing recipient copy deductions.
+    domains &= pre.clue_evidence.literal_hand_restrictions
     shape = required_bits.shape + hands.shape[1:]
     expanded_hands = jnp.broadcast_to(_expand_queries(hands, required_bits), shape)
     expanded_domains = _expand_queries(domains, required_bits)
@@ -219,7 +223,7 @@ def _prompt_options(
         actor_mask & actor_proven[..., None]
     )
     # A giver's visible identity cannot silently skip an owner's earlier attempt.
-    owner_domains = _expand_queries(context.receiver_useful_masks, required_bits)
+    owner_domains = _expand_queries(suppliers.attempts, required_bits)
     selected = (
         _expand_queries(valid & gotten, required_bits)
         & ((owner_domains & required_bits[..., None, None]) != 0)
@@ -339,7 +343,7 @@ def _clued_prerequisites(
     proof, owner_masks, agreed = _agreed_established_plays(view, pre, context)
     supplier_context = context.replace(actor_required_identity_mask=agreed[:, 0])
     hands, selected, owner_proven = _prompt_options(
-        view, pre, required_bits, focus_card_ids, supplier_context
+        view, pre, required_bits, focus_card_ids, supplier_context, conditional_masks
     )
     owner_count = jnp.sum(owner_proven, axis=-1)
     owner = jnp.argmax(owner_proven, axis=-1)
@@ -374,7 +378,7 @@ def _clued_prerequisites(
 
 
 def finesse_positions(
-    view: hsm_types.SafeProjection,
+    view: hsm_types.SafeProjection, compatible: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Find each owner's next possible Finesse card.
 
@@ -385,6 +389,7 @@ def finesse_positions(
     Args:
         view: Observer-safe state with hands and card notes shaped [T, P, H,
             ...].
+        compatible: Optional clue-conditioned hand masks, preserving original positions.
 
     Returns:
         A tuple (cards, domains, eligible), each shaped [T, P]. Cards contain
@@ -393,6 +398,8 @@ def finesse_positions(
     """
     # Find each hand's leftmost ungotten card and any existing obligation.
     hands, valid, gotten, domains = _hand_facts(view)
+    if compatible is not None:
+        domains &= compatible
     slots = jnp.arange(hands.shape[2])
     position = jnp.max(jnp.where(valid & ~gotten, slots, -1), axis=-1)
     safe_position = jnp.clip(position, 0, hands.shape[2] - 1)[..., None]
@@ -467,7 +474,8 @@ def _finesse_candidate(
         required_bits.shape; cards adds the existing hand-size candidate axis.
         A conditional stage has owner -1 until its response is established.
     """
-    cards, domains, eligible = finesse_positions(view)
+    # Narrow compatibility without removing earlier owner-attempt positions.
+    cards, domains, eligible = finesse_positions(view, pre.clue_evidence.literal_hand_restrictions)
     players = jnp.arange(view.hand_card_ids.shape[1])
     owner_distance = (players[None] - pre.actor[:, None]) % topology.num_players
     actor = _expand_queries(pre.actor, required_bits)
@@ -557,9 +565,7 @@ def _include_recipient(pre, required, cards, window, targets, enabled):
         jnp.where(hand == pre.focus_card_id[:, None], domains, jnp.uint32(0)),
         axis=-1,
     )
-    clue = identity_masks.pack_membership(
-        identity_masks.clue_membership(pre.clue_is_color, pre.clue_value)
-    )
+    clue = pre.clue_evidence.geometry.clue_identity_mask
     supported = (_expand_queries(focus & clue, required) & required) != 0
     included = enabled & supported
 

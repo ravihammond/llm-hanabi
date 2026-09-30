@@ -20,10 +20,12 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import connection_good_touch
 from rl.conventions.h_group import clue_completion
+from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import connection_semantics
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import save_semantics
@@ -122,10 +124,7 @@ def direct_clue_routes(
     supported = (
         pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS
     ) != 0
-    playable = (
-        view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS
-    )
+    playable = identity_masks.playable_membership(view.public_fireworks)
     is_clue = pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
     focus_valid = (
         (pre.focus_card_id >= 0)
@@ -229,14 +228,17 @@ def _clue_meanings(
     )
     connections = connection_semantics.expand_connection_lanes(plan)
     # The active-clue branch also owns the established-play proof for Two Saves.
+    giver_view = clue_knowledge.recipient_with_giver_knowledge(
+        recipient_pre.view, view, pre.actor
+    )
     delayed_play_lanes = play_semantics.established_two_play_lanes(
-        view, pre, context, recipient_pre.view
+        view, pre, context, giver_view
     )
     # The giver can see duplicate recipient cards that recipient grounding hides.
     save = save_semantics.save_principle_lanes(
         recipient_pre.view, recipient_pre, direct | connections, good_touch,
         delayed_play_lanes, save_semantics.unique_visible_focus_lanes(view, pre),
-        save_semantics.two_save_duplicate_lanes(recipient_pre.view, pre, view),
+        save_semantics.two_save_duplicate_lanes(giver_view, pre),
     )
     # A higher Save keeps the original response window alive alongside its Play.
     surviving = mask_reductions.union(
@@ -351,7 +353,7 @@ def analyze_clue(
         clue_promises.condition_clue_analysis. Inputs remain unchanged.
     """
     # Combine connection, protection, and usefulness evidence for this clue.
-    geometry = good_touch_semantics.selected_clue_geometry(view, pre)
+    geometry = pre.clue_evidence.geometry
     good_touch = good_touch_semantics.project_good_touch(view, geometry, context)
     selected = _active_clue_meanings(
         view, pre, topology, context, good_touch, recipient_pre

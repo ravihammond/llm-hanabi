@@ -118,7 +118,7 @@ def safe_focus_masks(
         persistent state are changed; existing matching still checks joint support.
     """
     # Share literal geometry and stage facts across the bounded focus alternatives.
-    geometry = good_touch_semantics.selected_clue_geometry(view, pre)
+    geometry = pre.clue_evidence.geometry
     # A genuine prerequisite is below the focus; only its same-card fallback
     # can share the focus identity. Neither case introduces a duplicate focus.
     focused = jnp.arange(geometry.card_ids.shape[-1]) == geometry.focus_slot[:, None]

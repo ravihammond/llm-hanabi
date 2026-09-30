@@ -5,7 +5,6 @@
 
 import jax.numpy as jnp
 
-from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import trash_semantics
@@ -23,7 +22,7 @@ def side_masks(pre, analysis, filters):
         Useful side masks [N, G, H], with the focus slot cleared.
     """
     # Distinct focus identities can share one group when their sides mean the same.
-    geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
+    geometry = pre.clue_evidence.geometry
     sides = geometry.card_ids != pre.focus_card_id[:, None]
     return jnp.where(sides[:, None], touch_masks(pre, analysis, filters), 0)
 
@@ -63,7 +62,7 @@ def touch_masks(pre, analysis, filters):
         jnp.any(members, axis=-1) & (analysis.completion_focus_mask != 0)[:, None],
         shared, 0,
     )
-    geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
+    geometry = pre.clue_evidence.geometry
     focus = geometry.card_ids == pre.focus_card_id[:, None]
     restrictions = jnp.where(focus[:, None], filters[..., None], ~shared[..., None])
     return analysis.good_touch.useful_identity_masks[:, None, 0] & restrictions
@@ -119,7 +118,7 @@ def project_good_touch(view, pre, good_touch, complete):
     """
     # Prove completion from the focus and its prerequisites, before adding any
     # promise for a side card. Thus a side cannot justify its own exemption.
-    geometry = good_touch_semantics.selected_clue_geometry(view, pre)
+    geometry = pre.clue_evidence.geometry
     supported = pre.focus_visible_identity_mask
     accepted = (supported & complete) != 0
     accepted &= (supported & ~complete) == 0

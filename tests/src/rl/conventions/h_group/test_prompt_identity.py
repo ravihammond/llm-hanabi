@@ -158,3 +158,96 @@ def test_supplier_keeps_safe_multistage_prompt_alternatives(green_height, extra_
     assert not bool(jnp.any(profiled.result.capacity_overflow))
     assert int(notes[3]) & (1 << 21)
     assert int(notes[1]) & (1 << 22)
+
+
+def _clue_conditioned_supplier_boundary(color, giver, compatible):
+    """Arrange an old rank-two candidate beside a new color-three focus.
+
+    Args:
+        color: Color shared by the new clue and its blind connector.
+        giver: Physical giver seat; the other two roles follow cyclically.
+        compatible: Whether the old rank-two card receives the new color clue.
+
+    Returns:
+        The authority boundary and recipient seat before the color clue.
+    """
+    # The recipient's old two initially allows every color. Its new negative
+    # information must remove it before choosing between Prompt and Finesse.
+    hands = (
+        (5, 10, 15, 20, 8),
+        (7, 11, 16, 21, 1),
+        (1 if compatible else 11, 8, 17, 23, 2),
+    )
+    before = semantic_test_fixtures.authority_boundary(
+        3,
+        {
+            (giver + role) % 3: tuple(
+                ((identity // 5 + color) % 5) * 5 + identity % 5
+                for identity in hand
+            )
+            for role, hand in enumerate(hands)
+        },
+        fireworks=tuple(int(index == color) for index in range(5)),
+    )
+    recipient = (giver + 2) % 3
+    return semantic_test_fixtures.after_clue(
+        before, target=recipient, rank=1, next_player=giver
+    ), recipient
+
+
+@pytest.fixture(scope="module")
+def supplier_clue_operations():
+    """Share compiled public operations across color and seat rotations.
+
+    Returns:
+        The initializer and profiled classifier for the three-player cases.
+    """
+    topology = game_topology.Topology.standard(3)
+    machine = h_group.HSM(topology)
+    return jax.jit(machine.initialize), jax.jit(
+        lambda state, boundary, actions: semantic_model.evaluate_actions_profiled(
+            state, boundary, actions, jnp.ones_like(actions, dtype=jnp.bool_),
+            topology,
+        )
+    )
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("color,giver", ((0, 0), (3, 1)))
+@pytest.mark.parametrize("compatible", (False, True))
+def test_new_clue_conditions_supplier_before_prompt_precedence(
+    supplier_clue_operations, color, giver, compatible,
+):
+    """Exclude an untouched supplier while retaining a compatible Prompt.
+
+    Args:
+        supplier_clue_operations: Shared compiled public HSM operations.
+        color: Rotated clue color.
+        giver: Rotated giver seat.
+        compatible: Whether the old candidate still matches the new clue.
+    """
+    initialize, profile = supplier_clue_operations
+    before, recipient = _clue_conditioned_supplier_boundary(color, giver, compatible)
+    state = initialize(before)
+    clue = 15 + color
+    classification = profile(state, before, jnp.asarray([[clue]]))
+    assert classification.result.follows.tolist() == [[True]]
+    assert classification.evidence.prompt_route.tolist() == [[compatible]]
+    assert classification.evidence.finesse_route.tolist() == [[not compatible]]
+
+    # Apply the real clue, then inspect the recipient's own modeled knowledge.
+    after, update = semantic_test_fixtures.selected_turn(
+        state, before, clue, num_players=3
+    )
+    assert update.follows.tolist() == [True]
+    assert not bool(jnp.any(update.capacity_overflow))
+    own_view = after.replace(
+        cur_player_idx=jnp.zeros_like(after.cur_player_idx).at[0, recipient].set(1)
+    )
+    observed = profile(update.next_state, own_view, jnp.asarray([[9]]))
+    notes = observed.evidence.card_note_masks[0, recipient]
+    assert not bool(jnp.any(observed.result.capacity_overflow))
+    assert int(notes[4, hsm_types.CardNoteKind.GOOD_TOUCH]) & (1 << (color * 5 + 2))
+    assert int(notes[4, hsm_types.CardNoteKind.PLAY]) & (1 << (color * 5 + 2))
+    prompted_two = int(notes[0, hsm_types.CardNoteKind.PROMPT]) & (1 << (color * 5 + 1))
+    assert bool(prompted_two) == compatible

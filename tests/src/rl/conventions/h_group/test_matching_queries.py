@@ -3,6 +3,8 @@
 
 """Exercise canonical scalar matching banks with real retained constraints."""
 
+from types import SimpleNamespace
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import promise_frames
+from rl.conventions.h_group import query_frames
 from tests.src.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )
@@ -115,3 +118,67 @@ def test_query_bank_preserves_memberships_and_omits_only_present_target():
         assert not bool(result.overflow)
         assert result.grounding.identity_masks.tolist() == [expected] + [0] * 9
         assert result.grounding.matching[1:].tolist() == [-1] * 9
+
+
+def _actor_query_inputs(owner):
+    """Keep an invalidated original seed distinct from a repaired actor witness.
+
+    Args:
+        owner: Observer zero itself or a distinct modeled actor.
+
+    Returns:
+        Selected bank, original saved evidence, actor restrictions and repair.
+    """
+    # Card seven lost its original identity zero, so a repair must retain that
+    # original seed independently of the newly restricted domains and baseline.
+    bank = SimpleNamespace(
+        variant_outer=jnp.asarray([[0]], jnp.int8),
+        hand_card_ids=jnp.asarray([[[7, -1], [19, 23]]], jnp.int8),
+    )
+    grounding = SimpleNamespace(
+        query_coordinates=jnp.asarray([[2, 4]], jnp.int32),
+        subject_domains=jnp.asarray([[3, 0, 12, 16] if owner else [3, 0, 0, 0]], jnp.uint32),
+        subject_valid=jnp.asarray([[True, False, bool(owner), bool(owner)]]),
+        subject_capacities=(1 + jnp.arange(25, dtype=jnp.int8) % 3)[None],
+        subject_feasible=jnp.asarray([True]),
+        subject_matching=jnp.asarray([[0, -1, 2, 4] if owner else [0, -1, -1, -1]], jnp.int8),
+    )
+    # These actor-first arrays deliberately put the other hand before card seven.
+    domains = jnp.asarray([[[8, 16, 2, 0] if owner else [2, 0, 0, 0]]], jnp.uint32)
+    matching = jnp.asarray([[[3, 4, 1, -1] if owner else [1, -1, -1, -1]]], jnp.int8)
+    baseline = copy_grounding.GroundedDomains(domains, jnp.asarray([[True]]), matching)
+    return bank, grounding, domains, baseline
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("owner", (0, 1), ids=("same-owner", "different-owner"))
+def test_actor_query_preparation_keeps_original_witness_with_card_geometry(owner):
+    """Preserve original card evidence while restoring actor restrictions.
+
+    Args:
+        owner: Observer zero itself or a distinct modeled actor.
+    """
+    bank, grounding, domains, baseline = _actor_query_inputs(owner)
+    query, ordinary = query_frames.actor_query(
+        grounding, jnp.asarray([owner]), jnp.asarray([0]), domains,
+        jnp.asarray([[True]]), baseline,
+    )
+    scalar = query._replace(**{name: value[0, 0] for name, value in query._asdict().items()})
+    frame, witness = query_frames.prepare_query(bank, scalar)
+
+    # Numeric card IDs name the original positions, including the absent slot.
+    assert frame.outer_cards.ravel().tolist() == [7, -1]
+    assert frame.owner_cards.ravel().tolist() == ([19, 23] if owner else [7, -1])
+    assert bool(frame.distinct[0, 0, 0]) is bool(owner)
+    assert frame.domains.ravel().tolist() == ([2, 0, 8, 16] if owner else [2, 0, 0, 0])
+    np.testing.assert_array_equal(frame.valid[0, 0, 0], grounding.subject_valid[0])
+    np.testing.assert_array_equal(frame.capacities[0, 0, 0], grounding.subject_capacities[0])
+    np.testing.assert_array_equal(query.coordinates[0, 0], (2, 4))
+
+    # The original seed can violate the new exclusion; the ordinary repair's
+    # different assignment must never replace that original saved evidence.
+    np.testing.assert_array_equal(witness.matching[0, 0, 0], grounding.subject_matching[0])
+    np.testing.assert_array_equal(witness.identity_masks, frame.domains)
+    assert ordinary.matching.ravel().tolist() == ([1, -1, 3, 4] if owner else [1, -1, -1, -1])
+    np.testing.assert_array_equal(ordinary.identity_masks[0, 0], frame.domains[0, 0, 0])
+    assert bool(witness.feasible[0, 0, 0])

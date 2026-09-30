@@ -76,7 +76,7 @@ def _replace_saved_alternative(state, original, row, retired, incoming):
             route_group_id=original.route_group_id[:, row],
         )
         valid = incoming[:, index] & (bits != 0) & (identities != 0)
-        return route_store._insert_route_fields(carry, valid, record)
+        return route_store.insert_route(carry, valid=valid, record=record)
 
     return jax.lax.fori_loop(0, incoming.shape[1], insert, state)
 
@@ -149,16 +149,15 @@ def _response_candidates(state):
     """
     # Completed stages and tried positions cannot acquire a replacement role.
     cards = state.route_candidate_card_ids
-    positions = jnp.arange(cards.shape[-1])
     kinds = state.route_prerequisite_kinds
     responding = (kinds == int(hsm_types.RouteKind.PROMPT)) | (
         kinds == int(hsm_types.RouteKind.FINESSE)
     ) | (kinds == int(hsm_types.RouteKind.CONDITIONAL_FINESSE))
     pending = route_state.remaining_prerequisites(state) & responding
-    untried = (positions >= state.route_candidate_indices[..., None]) & (
-        positions < state.route_candidate_counts[..., None]
+    retained = route_state.retained_candidates(
+        cards, state.route_candidate_indices, state.route_candidate_counts
     )
-    return pending[..., None] & untried & (cards >= 0)
+    return pending[..., None] & retained
 
 
 def candidate_split_memberships(state):
@@ -204,8 +203,8 @@ def _split_response_candidates(state, record, stage, focused, eligible):
     other["route_candidate_card_ids"] = cards.at[:, stage].set(
         jnp.where(~focused, original, jnp.int8(-1))
     )
-    state = route_store._insert_route_fields(
-        state, jnp.any(eligible & ~focused, axis=-1), other
+    state = route_store.insert_route(
+        state, valid=jnp.any(eligible & ~focused, axis=-1), record=other
     )
 
     # The focused branch keeps every dependency; only this supplier's role changes.
@@ -223,8 +222,8 @@ def _split_response_candidates(state, record, stage, focused, eligible):
     current["route_prerequisite_owners"] = record["route_prerequisite_owners"].at[
         :, stage
     ].set(owners[batch, card])
-    return route_store._insert_route_fields(
-        state, jnp.any(eligible & focused, axis=-1), current
+    return route_store.insert_route(
+        state, valid=jnp.any(eligible & focused, axis=-1), record=current
     )
 
 

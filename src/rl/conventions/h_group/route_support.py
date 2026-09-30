@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 
@@ -49,16 +50,11 @@ def _observer_support(state, prepared, game, variant):
             The same compact unions including this owner.
         """
         # Slice literal evidence before compiling this owner's promises.
-        frame = jax.tree.map(
-            lambda value: value[game, outer, owner][None, None, None],
-            prepared.literal.frames,
-        )
-        literal = jax.tree.map(
-            lambda value: value[game, outer, owner][None, None, None],
-            prepared.literal.grounded,
+        query = query_frames.select_query(
+            prepared.literal.frames, prepared.literal.grounded, (game, outer, owner),
         )
         support = grouped_grounding.repair_query_frame(
-            bank, frame, literal, prepared.physical[game][None],
+            bank, query.frame, query.witness, prepared.physical[game][None],
             prepared.literal.unreachable[game][None], owner,
             forced_routes=forced,
         )

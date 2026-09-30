@@ -21,7 +21,7 @@ class SupplierMasks(NamedTuple):
         established: Existing Play dependencies, conditional in the recipient's
             own hand and independently established in other hands.
         prompt: Retained Play possibilities without independent permission.
-        attempts: Original owner-compatible identities on all gotten cards.
+        attempts: Owner-compatible attempts after the complete literal clue.
     """
 
     established: jax.Array
@@ -79,7 +79,8 @@ def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
     return SupplierMasks(
         existing & possible,
         retained & possible & ~existing,
-        jnp.where(eligible, context.receiver_useful_masks, jnp.uint32(0)),
+        jnp.where(eligible, context.receiver_useful_masks
+                  & recipient_pre.clue_evidence.literal_hand_restrictions, jnp.uint32(0)),
     )
 
 

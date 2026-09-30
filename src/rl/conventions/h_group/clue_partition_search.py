@@ -21,6 +21,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
 
 
@@ -231,27 +232,23 @@ def _feasible_children(
             value[:, :, None], restriction.shape[:-1] + value.shape[2:]
         )
 
+    query = query_frames.expand_query(
+        query_frames.saved_query(
+            grounding, "observer", _inherit(views.outer_observer, origins)
+        ), restriction.shape[:-1],
+    )
+    query = query._replace(
+        domains=query.domains & restriction,
+        feasible=query.feasible & selected[..., None],
+    )
     repaired = copy_grounding.repair_grounding(
-        expand(domains) & restriction,
-        expand(grounding.observer_valid),
-        expand(grounding.observer_capacities),
-        expand(grounding.observer_feasible) & selected[..., None],
-        expand(grounding.observer_matching),
+        query.domains, query.valid, query.capacities, query.feasible, query.matching,
         max_repairs=domains.shape[-1],
         promised=expand(grounding.observer_promised),
         promise_capacities=expand(grounding.observer_promise_capacities),
         promise_minimums=expand(grounding.observer_promise_minimums),
     )
     # Every retained relationship must also fit the new observer-hand guard.
-    query = semantic_queries.MatchingQuery(
-        expand(grounding.query_coordinates),
-        expand(_inherit(views.outer_observer, origins)),
-        expand(domains) & restriction,
-        expand(grounding.observer_valid),
-        expand(grounding.observer_capacities),
-        expand(grounding.observer_feasible) & selected[..., None],
-        expand(grounding.observer_matching),
-    )
     feasible, overflow = semantic_queries.repair_queries(
         views.grounding.program, query, repaired, feasibility_only=True
     )

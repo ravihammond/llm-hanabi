@@ -140,23 +140,18 @@ def unreachable_identity_mask(
     """
 
     # Compare public discards with the number of copies of each color and rank.
-    rank_axis = jnp.arange(5, dtype=jnp.int16)
     discarded = discard_counts.astype(jnp.int16).reshape(
         discard_counts.shape[:-1] + (5, 5)
     )
     copy_counts = hsm_types.IDENTITY_COPY_COUNTS.astype(jnp.int16).reshape(5, 5)
-    exhausted = (discarded >= copy_counts) & (
-        rank_axis >= fireworks[..., :, None]
-    )
+    played = identity_masks.played_membership(fireworks)
+    completed = played.reshape(played.shape[:-1] + (5, 5))
+    exhausted = (discarded >= copy_counts) & ~completed
     exhausted_below = jnp.cumsum(
         exhausted.astype(jnp.int8), axis=-1
     ) - exhausted.astype(jnp.int8)
-    unreachable = (rank_axis < fireworks[..., :, None]) | (exhausted_below > 0)
-    return identity_masks.pack_membership(
-        unreachable.reshape(
-            unreachable.shape[:-2] + (hsm_types.NUM_IDENTITIES,)
-        )
-    )
+    blocked = (exhausted_below > 0).reshape(exhausted_below.shape[:-2] + (hsm_types.NUM_IDENTITIES,))
+    return identity_masks.pack_membership(played | blocked)
 
 
 def trash_identity_mask(

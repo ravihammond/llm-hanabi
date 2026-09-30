@@ -621,6 +621,58 @@ class SafeProjection:
 
 
 @struct.dataclass
+class GoodTouchClueGeometry:
+    """Store the recipient cards and literal touches for a clue.
+
+    Keep the recipient's hand slots, touched cards, focus, and allowed
+    identities together. Allow extra query axes so several clues can share the
+    same leading rows. Use this immutable Flax JAX pytree to return changed
+    fields as another value.
+
+    Attributes:
+        valid: Active legal clue flags shaped [T, ...], requiring an occupied
+            touch.
+        target_player: Recipient seats on the clue coordinates; -1 for
+            non-clues.
+        card_ids: Recipient Stable Card IDs shaped [T, ..., H], -1 for absent
+            slots.
+        source_identity_masks: Actor-frame masks after literal restrictions,
+            with the same hand shape as card_ids.
+        recipient_identity_masks: Modeled-recipient masks after those
+            restrictions, with the same hand shape.
+        touched: Occupied slots touched by the clue, shaped [T, ..., H].
+        newly_touched: Touched slots lacking prior literal or Finesse
+            protection, with the same hand shape.
+        focus_slot: Focus slot on clue coordinates, -1 when absent.
+        clue_identity_mask: Packed matching color/rank identities per clue.
+    """
+
+    valid: jax.Array
+    target_player: jax.Array
+    card_ids: jax.Array
+    source_identity_masks: jax.Array
+    recipient_identity_masks: jax.Array
+    touched: jax.Array
+    newly_touched: jax.Array
+    focus_slot: jax.Array
+    clue_identity_mask: jax.Array
+
+
+@struct.dataclass
+class ClueEvidence:
+    """Store one clue's reusable literal geometry without solving another frame.
+
+    Attributes:
+        geometry: Recipient touches and original safe identity restrictions.
+        literal_hand_restrictions: Allowed identities [rows, players, slots],
+            unrestricted outside the active clue's occupied recipient hand.
+    """
+
+    geometry: GoodTouchClueGeometry
+    literal_hand_restrictions: jax.Array
+
+
+@struct.dataclass
 class PreAction:
     """Keep the selected action and player-safe facts used by a rule check.
 
@@ -644,6 +696,7 @@ class PreAction:
         focus_card_id: Focus-card ID, or -1 when there is none.
         focus_visible_identity_mask: Focus identities possible in the
             actor's view and consistent with the literal clue.
+        clue_evidence: Prepared literal facts, absent for card-only preparation.
     """
 
     view: SafeProjection
@@ -657,6 +710,7 @@ class PreAction:
     touched_card_mask: jax.Array
     focus_card_id: jax.Array
     focus_visible_identity_mask: jax.Array
+    clue_evidence: ClueEvidence | None = None
 
 
 @struct.dataclass

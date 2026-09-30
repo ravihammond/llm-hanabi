@@ -23,6 +23,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import clue_analysis
+from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import conditional_finesse
@@ -155,7 +156,8 @@ def build_clue_pre(views, context, actions, legal_mask, actor_only, check_capaci
     giver = pre.view.outer_observer == pre.view.subject_player
     tight = check_capacity & clue_storage.needs_full_views(views.grounding.program.state)
     tight = jnp.repeat(tight, legal_mask.shape[1] * views.variant_active.shape[1])
-    return pre.replace(active=active & (~jnp.asarray(actor_only) | giver | tight))
+    pre = pre.replace(active=active & (~jnp.asarray(actor_only) | giver | tight))
+    return clue_knowledge.prepare_clue_evidence(pre)
 
 
 def _empty_last_axis(value: jax.Array) -> jax.Array:

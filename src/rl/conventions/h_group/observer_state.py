@@ -22,6 +22,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_state
 
 
 def initialize_variants(owner_masks: jax.Array) -> dict[str, jax.Array]:
@@ -644,10 +645,9 @@ def retain_route_groups(state, keys, membership, keep):
     """
     # Losing one alternative is harmless; losing an entire clue explanation
     # also invalidates the side promises and hand assumptions attached to it.
-    keys = jnp.broadcast_to(keys[:, None], membership.shape)
-    surviving = mask_reductions.lookup(keys, keep.astype(jnp.uint32), keys) != 0
-    retained = ~jnp.any(membership & ~surviving, axis=-1)
     bits = jnp.uint32(1) << jnp.arange(membership.shape[1], dtype=jnp.uint32)
+    surviving = route_state.group_membership(keys, keep)
+    retained = ~jnp.any(membership & ~surviving, axis=-1)
     removed = mask_reductions.union(jnp.where(
         membership & ~keep, bits[None, :, None], jnp.uint32(0)
     ), axis=1)

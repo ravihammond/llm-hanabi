@@ -13,6 +13,7 @@ from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import prospective_groups
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
 from tests.src.rl.conventions.h_group import test_grouped_omission_reuse as cases
 from tests.src.rl.conventions.h_group import test_redundancy_projection as projection_cases
@@ -40,7 +41,7 @@ def _restricted_queries(scenario):
     baseline = copy_grounding.repair_grounding(
         domains, valid, capacities, active, matching, max_repairs=domains.shape[-1]
     )
-    query = semantic_queries.MatchingQuery(
+    query = query_frames.MatchingQuery(
         jnp.zeros((4, 2), jnp.int32), jnp.zeros((4,), jnp.int32),
         domains, valid, capacities, active, matching,
     )
@@ -117,13 +118,7 @@ def _repair_with_optional_witness_stop(program, queries, stop_after_first):
         # Reuse the production query geometry and preserve disabled feasibility.
         game, variant = query.coordinates
         bank = grouped_grounding.select_query_bank(program.state, game, variant)
-        frame = semantic_queries._query_frame(
-            bank, query.owner, query.domains, query.valid, query.capacities
-        )
-        literal = copy_grounding.GroundedDomains(
-            frame.domains, query.feasible[None, None, None],
-            query.matching[None, None, None],
-        )
+        frame, literal = query_frames.prepare_query(bank, query)
         return grouped_grounding.repair_query_frame(
             bank, frame, literal, program.physical[game][None],
             program.unreachable[game][None], query.owner,
@@ -221,7 +216,7 @@ def _prefix_outcome_queries():
         grid.domains[0, 0], grid.valid[0, 0], grid.capacities[0, 0]
     )
     baseline = copy_grounding.ground_domains(domains, valid, capacities)
-    query = semantic_queries.MatchingQuery(
+    query = query_frames.MatchingQuery(
         jnp.zeros((1, 2), jnp.int32), jnp.zeros((1,), jnp.int32),
         domains, valid, capacities, baseline.feasible, baseline.matching,
     )
@@ -300,13 +295,7 @@ def _repair_empty_incoming_queries(program, queries):
         # Reserve empty incoming rows without overwriting the retained records.
         game, variant = query.coordinates
         bank = grouped_grounding.prepare_query_bank(program.state, game, variant)
-        frame = semantic_queries._query_frame(
-            bank, query.owner, query.domains, query.valid, query.capacities
-        )
-        literal = copy_grounding.GroundedDomains(
-            frame.domains, query.feasible[None, None, None],
-            query.matching[None, None, None],
-        )
+        frame, literal = query_frames.prepare_query(bank, query)
         retained = program.state.route_identity_mask.shape[1]
         forced = jnp.arange(bank.route_identity_mask.shape[1]) >= retained
         physical, unreachable = program.physical[game][None], program.unreachable[game][None]

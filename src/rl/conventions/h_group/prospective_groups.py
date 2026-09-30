@@ -8,10 +8,11 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import query_frames
+from rl.conventions.h_group import route_prescriptions
 from rl.conventions.h_group import semantic_queries
 
 
@@ -55,29 +56,23 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
     """
     # The first row has no prerequisite; every subsequent row keeps its own
     # complete prescription. None of these temporary rows becomes a variant.
-    masks = jnp.concatenate((jnp.atleast_1d(unconditional), plan.identity_mask))
-    valid = jnp.concatenate((jnp.atleast_1d(unconditional != 0), plan.valid))
-    additions = {
-        "route_variant_bits": valid.astype(jnp.uint32),
-        "route_focus_card_id": jnp.full(masks.shape, focus, dtype=jnp.int8),
-        "route_group_id": jnp.full(
-            masks.shape, retained_routes, dtype=bank.route_group_id.dtype
-        ),
-        "route_identity_mask": masks,
-        "route_final_kind": jnp.full(masks.shape, int(hsm_types.RouteKind.PLAY), jnp.int8),
-        "route_cursor": jnp.zeros(masks.shape, dtype=jnp.int8),
-    }
-    fields = {
-        "route_candidate_card_ids": (plan.candidate_card_ids, -1),
-        "route_candidate_counts": (plan.candidate_counts, 0),
-        "route_candidate_indices": (jnp.zeros_like(plan.candidate_counts), 0),
-        "route_prerequisite_identity_masks": (plan.prerequisite_masks, 0),
-        "route_prerequisite_kinds": (plan.prerequisite_kinds, 0),
-        "route_prerequisite_owners": (plan.prerequisite_owners, -1),
-        "route_prerequisite_count": (plan.prerequisite_count, 0),
-    }
-    for name, (value, fill) in fields.items():
-        additions[name] = jnp.concatenate((jnp.full_like(value[:1], fill), value))
+    fields = route_prescriptions.connection_fields(plan)
+    metadata = dict(
+        focus_card_id=focus, group_id=retained_routes,
+        final_kind=int(hsm_types.RouteKind.PLAY),
+    )
+    connections = route_prescriptions.route_record(
+        fields, variant_bits=plan.valid.astype(jnp.uint32), **metadata,
+    )
+    immediate = route_prescriptions.route_record(
+        jax.tree.map(lambda value: value[:1], fields),
+        variant_bits=(unconditional != 0).astype(jnp.uint32),
+        identity_mask=jnp.atleast_1d(unconditional), connected=False, **metadata,
+    )
+    additions = jax.tree.map(
+        lambda direct, connected: jnp.concatenate((direct, connected)),
+        immediate, connections,
+    )
     bank = bank.replace(**{
         name: getattr(bank, name).at[:, retained_routes:].set(
             value[None].astype(getattr(bank, name).dtype)
@@ -115,18 +110,12 @@ def _repair_incoming(
     game, variant = query.coordinates
     retained_routes = program.state.route_identity_mask.shape[1]
     bank = grouped_grounding.prepare_query_bank(program.state, game, variant)
-    frame = semantic_queries._query_frame(
-        bank, query.owner, query.domains, query.valid, query.capacities
-    )
-    literal = copy_grounding.GroundedDomains(
-        frame.domains, query.feasible[None, None, None],
-        query.matching[None, None, None],
-    )
+    prepared = query_frames.prepare_query(bank, query)
     incoming, forced = _write_meanings(
         bank, retained_routes, focus, unconditional, plan
     )
     return _repair_incoming_queries(
-        incoming, frame, literal, program.physical[game][None],
+        incoming, prepared.frame, prepared.witness, program.physical[game][None],
         program.unreachable[game][None], query.owner, retained_routes, forced,
         touch_baseline, retained_conditional, cards, touches, filters, focus,
     )
@@ -271,11 +260,10 @@ def accepted_meanings(
     )
     owners = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
     cards = pre.view.hand_card_ids[jnp.arange(owners.size), owners]
-    queries = semantic_queries.MatchingQuery(
-        grounding.query_coordinates, owners, recipient.identity_masks,
-        grounding.recipient_valid, grounding.recipient_capacities,
-        recipient.feasible & pre.active & (pre.action_kind >= 2)
-        & (pre.target_player >= 0), recipient.matching,
+    queries = query_frames.saved_query(grounding, "recipient", owners)._replace(
+        domains=recipient.identity_masks,
+        feasible=recipient.feasible & pre.active & (pre.action_kind >= 2)
+        & (pre.target_player >= 0), matching=recipient.matching,
     )
     required = queries.feasible & (
         conditional | jnp.any(analysis.connection_plan.valid, axis=-1)

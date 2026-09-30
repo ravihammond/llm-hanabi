@@ -23,6 +23,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
 from rl.conventions.h_group import route_state
+from rl.conventions.h_group import route_prescriptions
 from rl.conventions.h_group import route_store
 
 
@@ -106,24 +107,16 @@ def _insert_play_route(
     """
 
     # Store the Play focus on card five with no prerequisite supplier.
-    topology = game_topology.Topology.standard(2)
-    prerequisites = (1, 4)
-    candidates = prerequisites + (topology.hand_size,)
-    return route_store.insert_route(
-        state,
-        valid=jnp.asarray([True]),
-        variant_bits=jnp.asarray([variant_bits], dtype=jnp.uint32),
-        focus_card_id=jnp.asarray([5], dtype=jnp.int8),
-        identity_mask=jnp.asarray([identity_mask], dtype=jnp.uint32),
-        final_kind=jnp.asarray([final_kind], dtype=jnp.int8),
-        prerequisite_masks=jnp.zeros(prerequisites, dtype=jnp.uint32),
-        candidate_card_ids=jnp.full(candidates, -1, dtype=jnp.int8),
-        candidate_counts=jnp.zeros(prerequisites, dtype=jnp.int8),
-        candidate_indices=jnp.zeros(prerequisites, dtype=jnp.int8),
-        prerequisite_kinds=jnp.zeros(prerequisites, dtype=jnp.int8),
-        prerequisite_owners=jnp.full(prerequisites, -1, dtype=jnp.int8),
-        prerequisite_count=jnp.zeros((1,), dtype=jnp.int8),
+    fields = jax.tree.map(
+        lambda value: value[:, 0], route_store.empty_routes(1, 1, state.hand_card_ids.shape[-1])
     )
+    record = route_prescriptions.route_record(
+        fields, variant_bits=jnp.asarray([variant_bits], jnp.uint32),
+        focus_card_id=jnp.asarray([5], jnp.int8),
+        identity_mask=jnp.asarray([identity_mask], jnp.uint32),
+        final_kind=jnp.asarray([final_kind], jnp.int8),
+    )
+    return route_store.insert_route(state, valid=jnp.asarray([True]), record=record)
 
 
 def _connection_route(
@@ -153,25 +146,26 @@ def _connection_route(
     cards = cards.at[0, 0, : len(candidates)].set(
         jnp.asarray(candidates, dtype=jnp.int8)
     )
-    return route_store.insert_route(
-        state,
-        valid=jnp.asarray([True]),
-        variant_bits=jnp.asarray([1], dtype=jnp.uint32),
-        focus_card_id=jnp.asarray([5], dtype=jnp.int8),
-        identity_mask=jnp.asarray([1], dtype=jnp.uint32),
-        final_kind=jnp.asarray([final_kind], dtype=jnp.int8),
-        prerequisite_masks=jnp.asarray([[1, 0, 0, 0]], dtype=jnp.uint32),
-        candidate_card_ids=cards,
-        candidate_counts=jnp.asarray(
-            [[len(candidates), 0, 0, 0]], dtype=jnp.int8
-        ),
-        candidate_indices=jnp.zeros((1, 4), dtype=jnp.int8),
-        prerequisite_kinds=jnp.asarray(
-            [[int(hsm_types.RouteKind.PROMPT), 0, 0, 0]], dtype=jnp.int8
-        ),
-        prerequisite_owners=jnp.asarray([[0, -1, -1, -1]], dtype=jnp.int8),
-        prerequisite_count=jnp.asarray([1], dtype=jnp.int8),
+    fields = jax.tree.map(
+        lambda value: value[:, 0], route_store.empty_routes(1, 1, hand_size)
     )
+    fields.update(
+        route_prerequisite_identity_masks=jnp.asarray([[1, 0, 0, 0]], jnp.uint32),
+        route_candidate_card_ids=cards,
+        route_candidate_counts=jnp.asarray([[len(candidates), 0, 0, 0]], jnp.int8),
+        route_prerequisite_kinds=jnp.asarray(
+            [[int(hsm_types.RouteKind.PROMPT), 0, 0, 0]], jnp.int8
+        ),
+        route_prerequisite_owners=jnp.asarray([[0, -1, -1, -1]], jnp.int8),
+        route_prerequisite_count=jnp.asarray([1], jnp.int8),
+    )
+    record = route_prescriptions.route_record(
+        fields, variant_bits=jnp.asarray([1], jnp.uint32),
+        focus_card_id=jnp.asarray([5], jnp.int8),
+        identity_mask=jnp.asarray([1], jnp.uint32),
+        final_kind=jnp.asarray([final_kind], jnp.int8),
+    )
+    return route_store.insert_route(state, valid=jnp.asarray([True]), record=record)
 
 
 def _transition(
@@ -335,6 +329,21 @@ def test_compatible_identity_lanes_share_one_variant_tagged_route() -> None:
     assert int(merged.route_variant_bits[0, 0]) == 1
     assert int(merged.route_identity_mask[0, 0]) == (1 | (1 << 5))
     assert not bool(merged.capacity_overflow[0])
+
+
+@pytest.mark.jax
+def test_route_allocation_overflow_preserves_complete_existing_records():
+    """Reject a third distinct prescription without partially replacing storage."""
+    # Two unrelated memberships fill the bank; a third cannot merge either row.
+    state = _insert_play_route(_insert_play_route(_state(), 1, 1), 32, 2)
+    assert not bool(state.capacity_overflow[0])
+    rejected = _insert_play_route(state, 1024, 4)
+
+    # Only the sticky failure flag changes when no complete record can fit.
+    assert bool(rejected.capacity_overflow[0])
+    retained = rejected.replace(capacity_overflow=state.capacity_overflow)
+    for original, actual in zip(jax.tree.leaves(state), jax.tree.leaves(retained)):
+        np.testing.assert_array_equal(actual, original)
 
 
 @pytest.mark.jax
@@ -684,6 +693,8 @@ def test_save_provenance_survives_split_lifecycle_and_clear() -> None:
         jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=0, successful=True, fireworks=1),
+        effective_indices=jnp.zeros((1, 3, 2), dtype=jnp.int8),
+        variant_active=split.variant_outer[:, :3] >= 0,
     )
     first = route_state.current_routes(advanced, jnp.asarray([0]))
     second = route_state.current_routes(advanced, jnp.asarray([2]))
@@ -741,6 +752,8 @@ def test_successful_prompt_advances_to_the_publicly_ready_focus() -> None:
         jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=0, successful=True, fireworks=1),
+        effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+        variant_active=jnp.asarray([[True, True]]),
     )
     routes = route_state.current_routes(advanced, jnp.asarray([0]))
 
@@ -768,6 +781,8 @@ def test_wrong_successful_prompt_advances_to_the_next_candidate() -> None:
         jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=5, successful=True, fireworks=0),
+        effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+        variant_active=jnp.asarray([[True, True]]),
     )
     routes = route_state.current_routes(advanced, jnp.asarray([0]))
 
@@ -838,7 +853,6 @@ def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("observer_specific", [False, True])
 @pytest.mark.parametrize(
     "action_kind",
     [
@@ -848,13 +862,10 @@ def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
         hsm_types.ActionKind.REVEAL_RANK,
     ],
 )
-def test_other_actions_preserve_stored_and_observer_prompts(
-    observer_specific, action_kind
-):
-    """Defer the same prompt in stored and observer-specific advancement.
+def test_other_actions_preserve_observer_prompts(action_kind):
+    """Defer each observer's prompt when its owner chooses another action.
 
     Args:
-        observer_specific: Whether advancement uses each observer's candidate.
         action_kind: Unrelated play, discard, or clue chosen by the prompt owner.
     """
     # Keep the original supplier and focus while another card or clue is chosen.
@@ -865,16 +876,11 @@ def test_other_actions_preserve_stored_and_observer_prompts(
         removed_card_id=jnp.asarray([card_id], dtype=jnp.int8),
         removed_slot=jnp.asarray([card_id], dtype=jnp.int8),
     )
-    arguments = {}
-    if observer_specific:
-        arguments = dict(
-            effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
-            variant_active=jnp.asarray([[True, True]]),
-        )
     advanced = relationship_lifecycle.advance_route_lifecycle(
         state, jnp.asarray([0]), jnp.asarray([int(action_kind)]),
         jnp.asarray([card_id]), transition,
-        **arguments,
+        effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+        variant_active=jnp.asarray([[True, True]]),
     )
     routes = route_state.current_routes(advanced, jnp.asarray([0]))
 
@@ -888,31 +894,22 @@ def test_other_actions_preserve_stored_and_observer_prompts(
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("observer_specific", [False, True])
 @pytest.mark.parametrize("revealed, successful", [(5, True), (0, False)])
-def test_failed_or_exhausted_prompts_still_end(
-    observer_specific, revealed, successful
-):
+def test_failed_or_exhausted_prompts_still_end(revealed, successful):
     """Retire a failed prescribed play or an exhausted wrong candidate.
 
     Args:
-        observer_specific: Whether each observer supplies its candidate index.
         revealed: Identity revealed by the only original prompt candidate.
         successful: Whether that candidate actually played successfully.
     """
     # Deferral applies to other choices, not an unsuccessful prescribed response.
     state = _connection_route(_state(), (0,))
-    arguments = {}
-    if observer_specific:
-        arguments = dict(
-            effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
-            variant_active=jnp.asarray([[True, True]]),
-        )
     advanced = relationship_lifecycle.advance_route_lifecycle(
         state, jnp.asarray([0]), jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=revealed, successful=successful, fireworks=0),
-        **arguments,
+        effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+        variant_active=jnp.asarray([[True, True]]),
     )
     assert int(advanced.route_variant_bits[0, 0]) == 0
     assert int(advanced.route_focus_card_id[0, 0]) == -1

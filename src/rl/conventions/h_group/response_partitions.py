@@ -6,8 +6,8 @@
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_state
 from rl.conventions.h_group import observer_state
 
 
@@ -108,11 +108,10 @@ def _parents_needing_partitions(state, supporting, witnesses, enabled):
     membership = observer_state.variant_membership(
         state.route_variant_bits, supporting.shape[1]
     )
-    keys = jnp.broadcast_to(group_choices.group_keys(state)[:, None], supporting.shape)
-    other = mask_reductions.lookup(
-        keys, (membership & ~supporting).astype(jnp.uint32), keys
+    other = route_state.group_membership(
+        route_state.group_keys(state), membership & ~supporting
     )
-    compulsory = jnp.any(membership & supporting & (other == 0), axis=-1)
+    compulsory = jnp.any(membership & supporting & ~other, axis=-1)
     return enabled & ~compulsory & (jnp.sum(witnesses, axis=-1) > 1)
 
 
@@ -187,7 +186,7 @@ def preserve_correlations(state, supporting, witnesses, enabled):
     pending &= ~state.capacity_overflow[:, None]
     parents = jnp.broadcast_to(jnp.arange(supporting.shape[1]), pending.shape)
     passed = jnp.full(pending.shape, -1, dtype=jnp.int32)
-    keys = group_choices.group_keys(state)
+    keys = route_state.group_keys(state)
     result = jax.lax.while_loop(
         lambda carry: jnp.any(carry[2]),
         lambda carry: _split_pending(carry, supporting, witnesses, keys),

@@ -20,7 +20,6 @@ import jax.numpy as jnp
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import connection_semantics
-from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
@@ -174,7 +173,7 @@ def _clue_predicates(
     # Combine side-touch questions with the clue's established dependencies.
     batch_size, variants = views.variant_active.shape
     hand_size = views.hand_card_ids.shape[-1]
-    geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
+    geometry = pre.clue_evidence.geometry
     side = geometry.newly_touched & (geometry.card_ids != pre.focus_card_id[:, None])
     side &= ~analysis.good_touch.known_trash_by_card
     relevant = mask_reductions.union(

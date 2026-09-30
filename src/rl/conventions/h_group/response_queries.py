@@ -6,12 +6,11 @@
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
-from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import query_frames
+from rl.conventions.h_group import route_state
 from rl.conventions.h_group import observer_state
-from rl.conventions.h_group import semantic_queries
 
 
 def _request_frame(original, live, views, game, variant, response):
@@ -35,30 +34,16 @@ def _request_frame(original, live, views, game, variant, response):
     )
     bank = grouped_grounding.select_query_bank(source, jnp.int32(0), variant)
     grounding = views.grounding
-    owner = jnp.where(response, views.subject_player[game, variant], bank.variant_outer[0, 0])
-
-    def saved(name):
-        """Read the same original frame coordinates for every witness field.
-
-        Args:
-            name: Shared suffix of the observer and subject witness attributes.
-
-        Returns:
-            Selected original witness field for this request.
-        """
-        # Choose fields together so domains and their saved matching never diverge.
-        observer = getattr(grounding, "observer_" + name)[game, variant]
-        subject = getattr(grounding, "subject_" + name)[game, variant]
-        return jnp.where(response, subject, observer)
-
-    frame = semantic_queries._query_frame(
-        bank, owner, saved("domains"), saved("valid"), saved("capacities")
+    # Choose the original coordinates and witness together before adding axes.
+    query = jax.tree.map(
+        lambda observer, subject: jnp.where(
+            response, subject[game, variant], observer[game, variant]
+        ),
+        query_frames.saved_query(grounding, "observer", views.outer_observer),
+        query_frames.saved_query(grounding, "subject", views.subject_player),
     )
-    literal = copy_grounding.GroundedDomains(
-        frame.domains, saved("feasible")[None, None, None],
-        saved("matching")[None, None, None],
-    )
-    return bank, frame, literal, owner
+    prepared = query_frames.prepare_query(bank, query)
+    return bank, prepared.frame, prepared.witness, query.owner
 
 
 def _prove_request(original, live, views, supporting, eligible, played, index):
@@ -83,8 +68,8 @@ def _prove_request(original, live, views, supporting, eligible, played, index):
     game, variant = (index % size) // variants, index % variants
     bank, frame, literal, owner = _request_frame(original, live, views, game, variant, response)
     supports = supporting[game, variant]
-    keys = group_choices.group_keys(bank)[0]
-    separate = mask_reductions.lookup(keys, supports.astype(jnp.uint32), keys) != 0
+    keys = route_state.group_keys(bank)[0]
+    separate = route_state.group_masks(keys, supports)
     forced = jnp.where(response, separate, eligible[game])
     grounding = views.grounding
     result, witnesses = grouped_grounding.repair_query_frame(

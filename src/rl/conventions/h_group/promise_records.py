@@ -289,34 +289,6 @@ def route_focus_promises(
     )
 
 
-def stage_candidate(state: hsm_types.HSMState, position: int) -> jax.Array:
-    """Read the current candidate card for a prerequisite.
-
-    Select the candidate list for the requested prerequisite position. Read each
-    Route's saved candidate index, clip it to the list bounds, and return the
-    card at that index.
-
-    Args:
-        state: Current Route candidate arrays and stored candidate indices.
-        position: Scalar prerequisite index shared across Routes.
-
-    Returns:
-        Stable Card IDs shaped [B, R], with -1 when the selected stored slot is
-        empty. This helper does not determine semantic candidate support.
-    """
-
-    # Select the candidate list for the requested prerequisite position.
-    candidates = state.route_candidate_card_ids[:, :, position]
-    index = state.route_candidate_indices[:, :, position]
-    # Explicit clipping keeps every index valid, so missing-index fill is unnecessary.
-    return jnp.take_along_axis(
-        candidates,
-        jnp.clip(index, 0, candidates.shape[2] - 1)[..., None],
-        axis=2,
-        mode="clip",
-    )[..., 0]
-
-
 def supplier_frame(
     state: hsm_types.HSMState,
     memberships: jax.Array,
@@ -345,10 +317,9 @@ def supplier_frame(
 
     # Read the requested stage's candidate lists, counts, and current indices.
     hands = state.hand_card_ids
-    cards = state.route_candidate_card_ids[:, :, position]
-    indices = state.route_candidate_indices[:, :, position]
-    counts = state.route_candidate_counts[:, :, position]
-    candidate_axis = jnp.arange(cards.shape[2], dtype=jnp.int8)
+    cards = route_state.stage_values(state.route_candidate_card_ids, position)
+    indices = route_state.stage_values(state.route_candidate_indices, position)
+    counts = route_state.stage_values(state.route_candidate_counts, position)
     omitted_targets = (
         None
         if omitted_card_ids is None
@@ -363,7 +334,5 @@ def supplier_frame(
         ),
     )
 
-    retained = (candidate_axis >= indices[..., None]) & (
-        candidate_axis < counts[..., None]
-    )
+    retained = route_state.retained_candidates(cards, indices, counts)
     return cards, retained, frame_cards, omitted_targets

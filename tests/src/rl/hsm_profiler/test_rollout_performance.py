@@ -5,16 +5,22 @@ import re
 import pytest
 
 from rl.hsm_profiler.configuration import parse_args
-from rl.hsm_profiler.rollout_timing import time_rollout
+from rl.hsm_profiler.compiler_configuration import configure_compiler
+from rl.hsm_profiler.computation import computation
 
 
 @pytest.mark.jax
 def test_rollout_displays_guard_metrics_without_changing_saved_measurements():
-    """Report actual selected-only work beside a complete five-player seed-nine run."""
+    """Report actual selected-only work beside a complete five-player seed-six run."""
+    # Initialize the same compiler and dispatch settings as the standalone CLI.
+    configure_compiler()
     # A rollout must not compile a catalogue just to fill its otherwise absent rows.
-    result = time_rollout(
-        parse_args(["--num-players", "5", "--num-games", "1", "--seed", "9"])
-    )
+    with computation():
+        from rl.hsm_profiler.rollout_timing import time_rollout
+
+        result = time_rollout(
+            parse_args(["--num-players", "5", "--num-games", "1", "--seed", "6"])
+        )
     text = result["text"]
     assert "PERFORMANCE GUARDS" not in text
     assert "PASS" not in text and "FAIL" not in text
@@ -30,5 +36,9 @@ def test_rollout_displays_guard_metrics_without_changing_saved_measurements():
     assert int(temporary.group(1).replace(",", "")) < 600_000
     assert "Arguments:" not in text and "generated code:" not in text
     assert "performance" not in result["result"]
-    assert result["result"]["hsm_call_count"] == 54
-    assert result["result"]["games"][0]["score"] == 20
+    assert result["result"]["hsm_call_count"] == 52
+    assert result["result"]["games"][0]["score"] == 23
+    # Every real turn must fit the budget, including seed six's slow discard.
+    turns = result["result"]["timed_turns"]
+    assert len(turns) == 52
+    assert max(turn["duration_seconds"] for turn in turns) < 0.030

@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
@@ -141,7 +142,8 @@ def compile_selected_step(machine, state, authority, *, enabled=True):
     """
     # Standalone callers use exactly the same preparation as worker startup.
     with _coalesce_compiler_collections():
-        return lower_selected_step(machine, state, authority, enabled=enabled).compile()
+        lowered = lower_selected_step(machine, state, authority, enabled=enabled)
+        return lowered.compile(compiler_configuration.hsm_compiler_options())
 
 
 def _profile_catalogue(
@@ -172,14 +174,30 @@ def _profile_catalogue(
     action_ids = jnp.broadcast_to(
         jnp.arange(topology.action_count, dtype=jnp.int32), shape
     )
-    work = semantic_model._classify_action_matrix(
-        state, authority, action_ids, legal_mask, topology,
-        report_actions_available=True, complete_catalogue=True,
-        project_observer_finesses=True,
-    )
-    return profiler_evidence.ProfiledClassification(
-        work.result, profiler_evidence.profile_evidence(work)
-    )
+
+    def classify(current, engine, actions, legal):
+        """Build one game's catalogue and evidence from the same classification.
+
+        Args:
+            current: Convention state with its singleton game axis.
+            engine: Matching singleton engine boundary.
+            actions: Complete canonical action IDs [1, action_count].
+            legal: Unfiltered authority legality for those actions.
+
+        Returns:
+            Classification and rich evidence with leading singleton game axes.
+        """
+        # Keep published evidence attached to this game's canonical calculation.
+        work = semantic_model._classify_action_matrix(
+            current, engine, actions, legal, topology,
+            report_actions_available=True, complete_catalogue=True,
+            project_observer_finesses=True,
+        )
+        return profiler_evidence.ProfiledClassification(
+            work.result, profiler_evidence.profile_evidence(work)
+        )
+
+    return batching.map_games(classify, state, authority, action_ids, legal_mask)
 
 
 def lower_catalogue(
@@ -227,7 +245,7 @@ def compile_catalogue(topology, state, authority, legal_mask):
     # Keep one catalogue preparation contract across every compilation caller.
     with _coalesce_compiler_collections():
         lowered = lower_catalogue(topology, state, authority, legal_mask)
-        return lowered.compile(compiler_configuration.catalogue_compiler_options())
+        return lowered.compile(compiler_configuration.hsm_compiler_options())
 
 
 class BoundaryCompilation(NamedTuple):
@@ -263,33 +281,31 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
     """
     # One owner collects after both native compilers finish, including failures.
     with _coalesce_compiler_collections():
-        # Prepare the catalogue on the owner, then overlap its backend with
-        # selected lowering and compilation. Both lowerings stay on this thread.
-        catalogue_started = clock()
+        # Start the longer selected compilation before preparing the catalogue.
+        # Both lowerings stay on the owner; native backend work can overlap.
+        selected_started = clock()
         if progress:
-            progress("catalogue", "running")
-        catalogue = lower_catalogue(machine.topology, state, authority, legal_mask)
+            progress("selected", "running")
+        selected = lower_selected_step(machine, state, authority)
 
-        def compile_catalogue_backend():
-            """Return the finished catalogue and its actual completion time.
+        def compile_selected_backend():
+            """Return the finished selected operation and its completion time.
 
             Returns:
                 Executable and completion timestamp from the supplied clock.
             """
             # No runtime mutation or progress callback crosses into this worker.
-            executable = catalogue.compile(
-                compiler_configuration.catalogue_compiler_options()
-            )
+            executable = selected.compile(compiler_configuration.hsm_compiler_options())
             return executable, clock()
 
         with ThreadPoolExecutor(max_workers=1) as executor:
-            pending = executor.submit(compile_catalogue_backend)
-            selected_started = clock()
+            pending = executor.submit(compile_selected_backend)
+            catalogue_started = clock()
             if progress:
-                progress("selected", "running")
-            selected = compile_selected_step(machine, state, authority)
-            selected_finished = clock()
-            catalogue, catalogue_finished = pending.result()
+                progress("catalogue", "running")
+            catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
+            catalogue_finished = clock()
+            selected, selected_finished = pending.result()
         # Joining also happens on failure; readiness can never precede either result.
         if progress:
             progress("selected", "done")

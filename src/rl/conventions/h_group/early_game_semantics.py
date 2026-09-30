@@ -15,7 +15,6 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import clue_analysis
-from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 
@@ -45,7 +44,7 @@ def minimum_clue_value(
     """
 
     # Find newly touched recipient cards that can be useful and are not known Trash.
-    geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
+    geometry = pre.clue_evidence.geometry
     good_touch = analysis.good_touch
     useful = good_touch.useful_identity_masks[:, 1]
     # Completion's side consequences come from the accepted group, just as they

@@ -30,15 +30,15 @@ def _flag_names(flags: str) -> set[str]:
     return {flag.partition("=")[0] for flag in shlex.split(flags)}
 
 
-def catalogue_compiler_options() -> dict[str, bool] | None:
-    """Select direct catalogue execution unless the user chose a CPU runtime.
+def hsm_compiler_options() -> dict[str, bool] | None:
+    """Select direct HSM execution unless the user chose a CPU runtime.
 
-    This executable policy avoids per-operation dispatch in the full catalogue.
-    Selected actions retain their ordinary runtime. Explicit HLO pass selection
-    remains unchanged; an explicit CPU runtime flag also controls the catalogue.
+    Both selected actions and catalogues avoid per-operation dispatch. Explicit
+    HLO pass selection remains unchanged; an explicit CPU runtime flag controls
+    both operations.
 
     Returns:
-        The catalogue backend option, or None to inherit an explicit runtime.
+        The HSM backend option, or None to inherit an explicit runtime.
 
     Raises:
         ValueError: XLA_FLAGS contains an unterminated quoted value.

@@ -219,24 +219,26 @@ def test_compiler_cleanup_finishes_inside_measured_preparation(compiler_context,
         ("--xla_cpu_use_thunk_runtime=", None),
     ),
 )
-def test_catalogue_backend_preserves_explicit_runtime_choice(
+def test_hsm_backends_preserve_explicit_runtime_choice(
     compiler_context, monkeypatch, entry, flags, expected,
 ):
-    """Use direct execution only for catalogues without a user runtime override.
+    """Use direct execution for both operations without a user runtime override.
 
     Args:
         compiler_context: Real compiler wrappers with observable backend endpoints.
         monkeypatch: Isolated inherited compiler flags for this request.
         entry: Selected, catalogue, or combined public preparation entry point.
         flags: User-owned environment flags, including quoted unrelated values.
-        expected: Catalogue compiler options, or None to inherit the user's choice.
+        expected: HSM compiler options, or None to inherit the user's choice.
     """
     # Pass selection controls transformations; the runtime has its own override.
     monkeypatch.setenv("XLA_FLAGS", flags)
     compile_entry(compiler_context, entry)
 
-    # Selected preparation keeps the ordinary backend and catalogue callers agree.
-    assert compiler_context.selected.compiler_options is None
+    # Standalone and combined callers use the same policy for each executable.
+    assert compiler_context.selected.compiler_options == (
+        None if entry == "catalogue" else expected
+    )
     assert compiler_context.catalogue.compiler_options == (
         None if entry == "selected" else expected
     )

@@ -15,7 +15,6 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
@@ -85,10 +84,7 @@ def _known_playable(
         Boolean flags with the same shape as masks; empty support is false.
     """
     # Every supported bit must belong to the board's playable identity set.
-    playable = identity_masks.pack_membership(
-        view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS
-    )
+    playable = identity_masks.playable_mask(view.public_fireworks)
     playable = playable.reshape(
         (playable.shape[0],) + (1,) * (masks.ndim - 1)
     )
@@ -595,7 +591,7 @@ def established_two_play_lanes(
         view: Flattened safe views with public firework heights.
         pre: Action inputs aligned with the view rows.
         context: Prepared Good Touch context for those action interpretations.
-        recipient_view: Prepared visibility used to prove identity guarantees,
+        recipient_view: Shared giver-restored visibility proving identity guarantees,
             while ordinary readiness still comes from the pre-clue boundary.
 
     Returns:
@@ -606,18 +602,13 @@ def established_two_play_lanes(
     recipient_view = recipient_view.replace(
         semantic_identity_masks=view.semantic_identity_masks
     )
-    # An observer seeing the giver's playable one cannot certify its color
-    # for a giver who still considers several colors possible.
-    recipient_view = clue_knowledge.recipient_with_giver_knowledge(
-        recipient_view, view, pre.actor
-    )
     established = jnp.any(
         established_play_membership(recipient_view, pre, context).ready, axis=1
     )
     ready_ones = (
         established
         & (hsm_types.IDENTITY_RANKS == 0)
-        & (view.public_fireworks[:, hsm_types.IDENTITY_COLORS] == 0)
+        & identity_masks.playable_membership(view.public_fireworks)
     )
     predecessor_mask = identity_masks.pack_membership(ready_ones)
     successor_mask = predecessor_mask << jnp.uint32(1)

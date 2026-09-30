@@ -181,26 +181,14 @@ def _response_window(
         flags [B, R, H], and conditional-stage flags [B, R].
     """
     # Clip only for safe gathering; an absent stage remains inactive below.
-    cursor = jnp.clip(stage, 0, hsm_types.MAX_PREREQUISITES - 1)
-    cards = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2, mode="clip"
-    )[..., 0, :]
-    required = jnp.take_along_axis(
-        state.route_prerequisite_identity_masks, cursor[..., None], axis=2, mode="clip"
-    )[..., 0]
-    kind = jnp.take_along_axis(
-        state.route_prerequisite_kinds, cursor[..., None], axis=2, mode="clip"
-    )[..., 0]
-    count = jnp.take_along_axis(
-        state.route_candidate_counts, cursor[..., None], axis=2, mode="clip"
-    )[..., 0]
-    index = jnp.take_along_axis(
-        state.route_candidate_indices, cursor[..., None], axis=2, mode="clip"
-    )[..., 0]
+    cards = route_state.stage_values(state.route_candidate_card_ids, stage)
+    required = route_state.stage_values(state.route_prerequisite_identity_masks, stage)
+    kind = route_state.stage_values(state.route_prerequisite_kinds, stage)
+    count = route_state.stage_values(state.route_candidate_counts, stage)
+    index = route_state.stage_values(state.route_candidate_indices, stage)
 
     # Passed positions stay passed, even if a new card enters that hand slot.
-    positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
-    retained = (positions >= index[..., None]) & (positions < count[..., None])
+    retained = route_state.retained_candidates(cards, index, count)
     pending = (kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)) & (
         stage < state.route_prerequisite_count
     )
@@ -673,10 +661,11 @@ def _linked_side_groups(state):
         state.variant_outer[:, None] == recipient[..., None],
         jnp.uint32(1) << variants, 0,
     ), -1)
-    keys = group_choices.group_keys(state)
-    members = mask_reductions.lookup(keys, state.route_variant_bits, keys)
+    keys = route_state.group_keys(state)
+    # Membership and identity unions share keys, but keep separate value banks.
+    masks = jnp.stack((state.route_variant_bits, state.route_identity_mask))
+    members, meanings = route_state.group_masks(keys, masks)
     members &= recipient_bits
-    meanings = mask_reductions.lookup(keys, state.route_identity_mask, keys)
     # Completion and its lower fallback belong to one stack. Rank-clue choices
     # across different colors keep their existing response treatment.
     colors = jnp.uint32(31) << (jnp.arange(5, dtype=jnp.uint32) * 5)
@@ -712,8 +701,8 @@ def retain_explanations(original, changed):
                    == focus[..., None], axis=-1) & (focus >= 0)
     conditional = original.route_prerequisite_kinds == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
     relevant = live & jnp.any(conditional, axis=-1) & _linked_side_groups(original)
-    keys = group_choices.group_keys(original)
-    relevant = mask_reductions.lookup(keys, relevant.astype(jnp.uint32), keys) != 0
+    keys = route_state.group_keys(original)
+    relevant = route_state.group_masks(keys, relevant)
     width = original.variant_outer.shape[1]
     membership = observer_state.variant_membership(original.route_variant_bits, width)
     keep = observer_state.variant_membership(changed.route_variant_bits, width)

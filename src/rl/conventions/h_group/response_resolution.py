@@ -9,8 +9,8 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import batching
-from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import response_partitions
@@ -35,7 +35,7 @@ def _group_evidence(keys, evidence, observers):
         jnp.where(evidence & (observers[..., None] >= 0), bits[..., None], 0),
         axis=1,
     )
-    groups = mask_reductions.lookup(keys, witnesses, keys)
+    groups = route_state.group_masks(keys, witnesses)
     return (groups[:, None] & bits[..., None]) != 0
 
 
@@ -170,10 +170,7 @@ def _ready_responses(state, views):
         state.route_variant_bits, views.variant_active.shape[1]
     ) & views.variant_active[..., None]
     actor = views.subject_player[:, 0]
-    playable = mask_reductions.union(jnp.where(
-        views.public_fireworks[:, 0, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS, hsm_types.IDENTITY_BITS, jnp.uint32(0)
-    ), axis=-1)
+    playable = identity_masks.playable_mask(views.public_fireworks[:, 0])
     candidates = route_state.effective_candidate_cards(
         state, views.effective_route_indices
     )
@@ -210,16 +207,13 @@ def _response_evidence(state, views, action_kind, card_id, transition):
     membership, usable, demonstration, missable, routes, playable, candidates = (
         _ready_responses(state, views)
     )
-    selected = (candidates == card_id[:, None, None]) & (
-        action_kind[:, None, None] == int(hsm_types.ActionKind.PLAY)
+    selected, matches, successful = route_state.response_event(
+        routes.identity_mask[:, None], candidates, action_kind, card_id, transition
     )
-    revealed = jnp.left_shift(jnp.uint32(1), jnp.maximum(transition.revealed_identity, 0))
-    matches = (routes.identity_mask & revealed[:, None]) != 0
     supports = usable & selected & (
         routes.kind[:, None] >= int(hsm_types.RouteKind.PLAY)
     )
-    answered = demonstration & selected & matches[:, None]
-    answered &= transition.play_successful[:, None, None]
+    answered = demonstration & selected & matches & successful
     # An observed answer is not a missed opportunity, even when the actor's
     # information does not establish it as evidence for that clue explanation.
     return (
@@ -242,12 +236,12 @@ def passed_clue_state(state, views, response):
     # Prospective and committed clues pass exactly the same current opportunity.
     membership, _, _, missable, _, _, _ = _ready_responses(state, views)
     missed = _missed_responses(
-        state, views, response, group_choices.group_keys(state), missable,
+        state, views, response, route_state.group_keys(state), missable,
         jnp.zeros_like(missable),
     )
     complete = ~state.capacity_overflow[:, None] & ~views.capacity_overflow
     return observer_state.retain_route_groups(
-        state, group_choices.group_keys(state), membership,
+        state, route_state.group_keys(state), membership,
         membership & ~(missed & complete[..., None]),
     )
 
@@ -337,7 +331,7 @@ def prepare_responses(state, views, response, action_kind, card_id, transition):
     membership, missable, demonstrated, answered, supports, independent = (
         _response_evidence(state, views, action_kind, card_id, transition)
     )
-    keys = group_choices.group_keys(state)
+    keys = route_state.group_keys(state)
     confirmed = _group_evidence(keys, demonstrated, views.outer_observer)
     enabled = transition.accepted & ~state.capacity_overflow
     needs_proof = jnp.any(confirmed, axis=-1) & ~independent

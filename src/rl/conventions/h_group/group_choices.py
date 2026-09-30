@@ -85,24 +85,6 @@ class ChoiceCursor(NamedTuple):
     outcomes: jax.Array
 
 
-def group_keys(state):
-    """Give each Route its clue-group/focus key without merging legacy rows.
-
-    Args:
-        state: Current Route group identifiers and Stable Card focuses.
-
-    Returns:
-        Integer keys [B, R], shared only by alternatives for the same focus.
-    """
-    # A missing group identifier means an independent retained prescription.
-    width = state.route_group_id.shape[-1]
-    independent = jnp.arange(width, dtype=jnp.int32) + width
-    groups = jnp.where(
-        state.route_group_id >= 0, state.route_group_id, independent
-    )
-    return groups * hsm_types.MAX_CARDS + state.route_focus_card_id
-
-
 def pending_membership_union(state, membership):
     """Identify queries or observers containing an unfinished dependency.
 
@@ -140,12 +122,10 @@ def conditional_membership(state, membership):
     shape = (
         (state.route_group_id.shape[0],) + (1,) * (membership.ndim - 2) + (-1,)
     )
-    keys = jnp.broadcast_to(group_keys(state).reshape(shape), membership.shape)
+    keys = jnp.broadcast_to(route_state.group_keys(state).reshape(shape), membership.shape)
     conditional = membership & supplier.reshape(shape)
-    present = mask_reductions.lookup(
-        keys, conditional.astype(jnp.uint32), keys
-    )
-    return membership & (present != 0)
+    present = route_state.group_masks(keys, conditional)
+    return membership & present
 
 
 def _card_domains(state, frame_cards, domains, physical):
@@ -204,8 +184,7 @@ def _candidate_window(cards, indices, counts, kinds):
     """
     # Draws never enter the original window; a finesse names one position.
     positions = jnp.arange(cards.shape[-1])
-    retained = (cards >= 0) & (positions >= indices[..., None])
-    retained &= positions < counts[..., None]
+    retained = route_state.retained_candidates(cards, indices, counts)
     designated = kinds == int(hsm_types.RouteKind.FINESSE)
     return retained & (~designated[..., None] | (positions == indices[..., None]))
 
@@ -404,7 +383,7 @@ def prepare_choices(
         compatible |= state.route_focus_card_id[0] == omitted_card_id
     weights = jnp.prod(counts, axis=-1, dtype=jnp.int32)
     weights = jnp.where(membership & compatible, weights, 0)
-    keys = group_keys(state)[0]
+    keys = route_state.group_keys(state)[0]
     representatives, totals, route_ends, conditional, complete = _group_counts(
         keys, membership, pending, weights, forced_choices
     )

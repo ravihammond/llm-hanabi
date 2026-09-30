@@ -6,8 +6,7 @@
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import group_choices
-from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 
 
@@ -48,7 +47,7 @@ def _include_alternative(state, keys, bit, identities, row, covered, missing):
     matching = _matching_records(state, row)
     present = (state.route_variant_bits & bit[:, None]) != 0
     matching_identities = jnp.where(matching & present, state.route_identity_mask, 0)
-    found = mask_reductions.lookup(keys, matching_identities, keys)
+    found = route_state.group_masks(keys, matching_identities)
     return (
         covered | jnp.where(matching, identities[:, None], 0),
         missing | ((identities[:, None] & ~found) != 0),
@@ -92,11 +91,10 @@ def _equivalent_for_observer(state, keys, incoming, bit):
 
     covered, missing = jax.lax.fori_loop(0, incoming.shape[1], compare, initial)
     extra = present & ((state.route_identity_mask & ~covered) != 0)
-    extra = mask_reductions.lookup(keys, jnp.where(extra, bit[:, None], 0), keys)
-    present_bits = mask_reductions.lookup(
-        keys, jnp.where(present, bit[:, None], 0), keys
-    )
-    return present_bits & ~jnp.where(missing, bit[:, None], 0) & ~extra
+    # One group scan records presence and unmatched alternatives independently.
+    flags = present.astype(jnp.uint8) | (extra.astype(jnp.uint8) << jnp.uint8(1))
+    groups = route_state.group_masks(keys, flags)
+    return jnp.where((groups == 1) & ~missing, bit[:, None], jnp.uint32(0))
 
 
 def _equivalent_memberships(state, keys, incoming, memberships):
@@ -158,7 +156,7 @@ def coalesce_focus_groups(state, group_id, focus, memberships):
         """
         # Stable group keys keep alternatives separate from independent clues.
         equivalent = _equivalent_memberships(
-            state, group_choices.group_keys(state), incoming, memberships
+            state, route_state.group_keys(state), incoming, memberships
         )
         bits = state.route_variant_bits & ~jnp.where(older, equivalent, 0)
         return route_store.clear_route_rows(

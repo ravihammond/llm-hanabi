@@ -10,6 +10,7 @@ import pytest
 from rl.conventions import h_group
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
+from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
@@ -38,7 +39,9 @@ def test_nonclue_recipient_witness_matches_the_complete_repair(active, minimum):
         machine.initialize(authority), authority, jnp.asarray([[5]]),
         machine.topology, all_outer=True, variant_limit=3,
     )
-    pre = action_projection.build_pre(views, actions, jnp.asarray([[active]]))
+    pre = clue_knowledge.prepare_clue_evidence(
+        action_projection.build_pre(views, actions, jnp.asarray([[active]]))
+    )
     grounding = action_projection.action_grounding(views, pre, (1, 1))
     rows = jnp.arange(pre.active.size)
     identity = grounding.recipient_matching[:, 0].astype(jnp.int32)

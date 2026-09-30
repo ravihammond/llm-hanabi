@@ -14,6 +14,7 @@ from rl.conventions.h_group import connection_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import route_compaction
+from rl.conventions.h_group import route_prescriptions
 from rl.conventions.h_group import route_replacement
 from rl.conventions.h_group import route_store
 from rl.conventions.h_group import save_semantics
@@ -74,6 +75,7 @@ def _insert_routes(state, focus, analysis, enabled, memberships, support, group_
     # One compiled insertion serves direct Play, connections, then named Saves.
     masks, kinds = _simple_routes(analysis)
     plan = analysis.connection_plan
+    prescriptions = route_prescriptions.connection_fields(plan)
     count = connection_semantics.MAX_CONNECTION_LANES
 
     def insert(index, carry):
@@ -95,19 +97,13 @@ def _insert_routes(state, focus, analysis, enabled, memberships, support, group_
         valid = enabled & (identity != 0) & (~connected | plan.valid[:, lane])
         # Empty alternatives leave storage untouched, so avoid scanning its rows.
         return jax.lax.cond(jnp.any(valid), lambda: route_store.insert_route(
-            carry, valid=valid,
-            variant_bits=memberships, focus_card_id=focus, identity_mask=identity,
-            final_kind=jnp.full(focus.shape, jnp.where(
-                connected, int(hsm_types.RouteKind.PLAY), kinds[simple]
-            ), dtype=jnp.int8),
-            prerequisite_masks=jnp.where(connected, plan.prerequisite_masks[:, lane], 0),
-            candidate_card_ids=jnp.where(connected, plan.candidate_card_ids[:, lane], -1),
-            candidate_counts=jnp.where(connected, plan.candidate_counts[:, lane], 0),
-            candidate_indices=jnp.zeros_like(plan.candidate_counts[:, lane]),
-            prerequisite_kinds=jnp.where(connected, plan.prerequisite_kinds[:, lane], 0),
-            prerequisite_owners=jnp.where(connected, plan.prerequisite_owners[:, lane], -1),
-            prerequisite_count=jnp.where(connected, plan.prerequisite_count[:, lane], 0),
-            group_id=group_id,
+            carry, valid=valid, record=route_prescriptions.route_record(
+                jax.tree.map(lambda value: value[:, lane], prescriptions),
+                variant_bits=memberships, focus_card_id=focus, identity_mask=identity,
+                final_kind=jnp.where(
+                    connected, int(hsm_types.RouteKind.PLAY), kinds[simple]
+                ), group_id=group_id, connected=connected,
+            ),
         ), lambda: carry)
 
     return jax.lax.fori_loop(0, count + 4, insert, state)

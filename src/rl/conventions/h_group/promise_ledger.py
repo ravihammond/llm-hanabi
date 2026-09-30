@@ -127,7 +127,7 @@ def _finesse_promises(state, memberships, remaining, position, projection):
         Projection including the stage's direct Finesse records.
     """
     # Waiting restrictions remain active; only current stages add Finesse notes.
-    kind = state.route_prerequisite_kinds[:, :, position]
+    kind = route_state.stage_values(state.route_prerequisite_kinds, position)
     active = remaining[:, :, position] & (kind == int(hsm_types.RouteKind.FINESSE))
     lanes = jnp.arange(hsm_types.NUM_CARD_NOTES) == int(hsm_types.CardNoteKind.FINESSE)
     lanes = jnp.broadcast_to(lanes, kind.shape + (hsm_types.NUM_CARD_NOTES,))
@@ -136,8 +136,8 @@ def _finesse_promises(state, memberships, remaining, position, projection):
         projection,
         state.hand_card_ids,
         memberships & active[:, None],
-        promise_records.stage_candidate(state, position),
-        state.route_prerequisite_identity_masks[:, :, position],
+        route_state.stage_candidate(state, position),
+        route_state.stage_values(state.route_prerequisite_identity_masks, position),
         lanes,
         jnp.zeros_like(kind, dtype=jnp.bool_),
     )
@@ -405,8 +405,7 @@ def build_ledger(state, variants, *, defer_conditional=True, initial_promises=No
     cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)[:, :stages]
     indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)[:, :stages]
     counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)[:, :stages]
-    axis = jnp.arange(cards.shape[-1], dtype=jnp.int8)
-    valid = (axis >= indices[..., None]) & (axis < counts[..., None])
+    valid = route_state.retained_candidates(cards, indices, counts)
     return PromiseLedger(
         raw,
         state.hand_card_ids,

@@ -21,7 +21,6 @@ from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_completion
 from rl.conventions.h_group import clue_meaning_groups
 from rl.conventions.h_group import copy_grounding
-from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import prospective_groups
@@ -60,7 +59,7 @@ def _touch_identity_masks(
         Focus cards additionally obey nonzero group filters. Zero means that no
         useful-touch promise is created for that slot.
     """
-    geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
+    geometry = pre.clue_evidence.geometry
     accepted = geometry.newly_touched & good_touch_trusted[:, None]
     # The zero-filter lane checks Good Touch without imposing a focus meaning.
     focus_filters = jnp.where(

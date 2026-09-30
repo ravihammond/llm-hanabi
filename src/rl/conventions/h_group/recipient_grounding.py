@@ -15,46 +15,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import semantic_queries
-
-
-def _literal_hand_restriction(
-    pre: hsm_types.PreAction, owner: jax.Array
-) -> tuple[jax.Array, jax.Array]:
-    """Read a hand and the identities allowed by the literal clue.
-
-    Gather the selected owner's Stable Card IDs and their touched flags. Build
-    the clue's color or rank identity mask, use it for touched cards, and use
-    its complement for untouched cards.
-
-    Args:
-        pre: Selected clue facts for N rows, including touched Stable Card IDs.
-        owner: Int hand-owner seats [N]. Valid recipients are expected; inactive
-            sentinels are clipped for safe indexing.
-
-    Returns:
-        A tuple of Stable Card IDs [N, H] and packed restrictions [N, H].
-        Touched slots allow the clue's color/rank identities; untouched slots
-        allow their complement. The caller handles empty slots and clue
-        applicability.
-    """
-    # Read every hand slot so untouched cards receive the negative clue too.
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    safe_owner = jnp.clip(
-        owner.astype(jnp.int32), 0, pre.view.hand_card_ids.shape[1] - 1
-    )
-    cards = pre.view.hand_card_ids[batch, safe_owner]
-    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
-    touched = pre.touched_card_mask[batch[:, None], safe_cards]
-    matches = identity_masks.clue_membership(pre.clue_is_color, pre.clue_value)
-    clue_mask = identity_masks.pack_membership(matches)
-    restriction = jnp.where(
-        touched,
-        clue_mask[:, None],
-        hsm_types.FULL_IDENTITY_MASK ^ clue_mask[:, None],
-    )
-    return cards, restriction
 
 
 def literal_observer_guards(
@@ -171,8 +132,10 @@ def prepare_literal_recipient(
         0,
         pre.view.hand_card_ids.shape[1] - 1,
     )
-    cards, restriction = _literal_hand_restriction(pre, target)
-    hand_size = cards.shape[-1]
+    hand_size = pre.view.hand_card_ids.shape[-1]
+    restriction = pre.clue_evidence.literal_hand_restrictions[
+        jnp.arange(pre.active.shape[0]), target
+    ]
     same = pre.target_player == pre.view.outer_observer
     applies = pre.active & (
         pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
