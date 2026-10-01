@@ -145,6 +145,8 @@ class HSMState:
             fact.
         good_touch_variant_bits: Interpretations that use each Good Touch
             fact, with one bit per interpretation.
+        good_touch_requires_useful_copy: Whether each fact also guarantees a
+            distinct useful copy, rather than positive identity information alone.
         route_variant_bits: Interpretations that use each Route, one bit
             each.
         route_focus_card_id: Focus-card ID for each Route.
@@ -176,6 +178,7 @@ class HSMState:
     good_touch_card_id: jax.Array
     good_touch_identity_mask: jax.Array
     good_touch_variant_bits: jax.Array
+    good_touch_requires_useful_copy: jax.Array
     route_variant_bits: jax.Array
     route_focus_card_id: jax.Array
     route_group_id: jax.Array
@@ -370,8 +373,10 @@ class CluePromiseProjection:
         recipient_masks: Recipient-hand possibilities after the literal
             clue.
         recipient_feasible: Whether those cards have a complete assignment.
-        touch_identity_masks: Useful identities promised by new touches, by
+        touch_identity_masks: Positive identities retained by new touches, by
             observer, meaning group, and hand slot.
+        touch_requires_useful_copy: Useful-copy guarantees on those same touch
+            coordinates, separate from positive identity information.
         good_touch_trusted: Whether every giver interpretation accepts Good
             Touch.
         good_touch_feasible: Whether Good Touch by itself allows an
@@ -390,6 +395,7 @@ class CluePromiseProjection:
     recipient_masks: jax.Array
     recipient_feasible: jax.Array
     touch_identity_masks: jax.Array
+    touch_requires_useful_copy: jax.Array
     good_touch_trusted: jax.Array
     good_touch_feasible: jax.Array
     capacity_overflow: jax.Array

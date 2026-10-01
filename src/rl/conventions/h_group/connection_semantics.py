@@ -189,9 +189,11 @@ def _prompt_options(
         suppliers: Recipient alternatives and separate owner-attempt evidence.
 
     Returns:
-        A tuple (hands, selected, owner_proven). Hands and the Boolean selected
+        A tuple (hands, selected, owner_proven, possible). Hands and the selected
         mask have shape [T, *query_axes, P, H]; owner_proven has shape [T,
         *query_axes, P] and records the giver's independent supplier guarantees.
+        Possible has shape [T, *query_axes, P] and retains each owner's original
+        eligible attempts even when a hypothetical guard removes current proof.
     """
     # A gotten card can answer a Prompt only with an identity its owner still
     # considers. Literal uncertainty in the actor's frame must not repurpose
@@ -229,7 +231,12 @@ def _prompt_options(
         & ((owner_domains & required_bits[..., None, None]) != 0)
         & (expanded_hands != focus_card_ids[..., None, None])
     )
-    return expanded_hands, selected & owner_proven[..., None], owner_proven
+    # Preserve original eligibility without skipping any earlier owner attempt.
+    eligible = _expand_queries(suppliers.eligibility, required_bits)
+    possible = jnp.any(
+        selected & ((eligible & required_bits[..., None, None]) != 0), axis=-1
+    )
+    return expanded_hands, selected & owner_proven[..., None], owner_proven, possible
 
 
 def _ordered_candidates(
@@ -330,19 +337,21 @@ def _clued_prerequisites(
 
     Returns:
         A tuple (unique, owner_count, owner, cards, counts, established, proven,
-        independent). Except cards, arrays have required_bits.shape; cards
-        appends an H axis.
+        independent, possible). Cards append an H axis and possible appends a P
+        axis to required_bits.shape; the other arrays have required_bits.shape.
         Unique marks exactly one proven owner, owner_count counts proven owners,
         owner gives the selected seat, cards and counts describe its candidates,
         and established marks an existing Play guarantee. Owner and candidate
         fields are placeholders when unique is false. Proven retains the
         original giver proof; owner_count likewise retains giver evidence.
         Independent requires support without an unresolved earlier response.
+        Possible preserves each owner's original eligible attempts independently
+        of proof, without vetoing another owner's blind response.
     """
     # Agree on identities before selecting cards; different cards may supply them.
     proof, owner_masks, agreed = _agreed_established_plays(view, pre, context)
     supplier_context = context.replace(actor_required_identity_mask=agreed[:, 0])
-    hands, selected, owner_proven = _prompt_options(
+    hands, selected, owner_proven, possible = _prompt_options(
         view, pre, required_bits, focus_card_ids, supplier_context, conditional_masks
     )
     owner_count = jnp.sum(owner_proven, axis=-1)
@@ -372,8 +381,9 @@ def _clued_prerequisites(
         proof.retained_card_masks, required_bits, owner,
     )
     cards, counts = _ordered_candidates(hands, selected)
-    return unique, owner_count, owner, cards, counts, established, proven, (
-        established & independent
+    return (
+        unique, owner_count, owner, cards, counts, established, proven,
+        established & independent, possible,
     )
 
 
@@ -452,6 +462,7 @@ def _finesse_candidate(
     prompt_owner_count: jax.Array,
     topology: game_topology.Topology,
     recipient_fallback: jax.Array,
+    prompt_possible: jax.Array,
 ) -> tuple[jax.Array, ...]:
     """Find Finesse support and remember unresolved response positions.
 
@@ -468,6 +479,7 @@ def _finesse_candidate(
         prompt_owner_count: Proven clued-owner counts with required_bits.shape.
         topology: Static player count used for cyclic turn distances.
         recipient_fallback: Whether each query permits the lower focus meaning.
+        prompt_possible: Original clued eligibility [T, *query_axes, P].
 
     Returns:
         A tuple (found, owner, cards, count, conditional). Scalar fields use
@@ -483,9 +495,9 @@ def _finesse_candidate(
     distance = _expand_queries(owner_distance, required_bits)
     window = (
         _expand_queries(eligible, required_bits)
-        & (distance > 0)
-        & (distance < target_distance[..., None])
+        & (distance > 0) & (distance < target_distance[..., None])
         & (prompt_owner_count[..., None] == 0)
+        & ~prompt_possible
     )
     # A known focus cannot be its own missing rank outside the narrow contingency.
     allowed = recipient_fallback | (
@@ -666,7 +678,7 @@ def finesse_stage_eligibility(needed: jax.Array, established: jax.Array) -> jax.
 
 def _finesse_prerequisite(
     view, pre, required_bits, needed, established, owner_count,
-    target_players, topology, recipient_fallback,
+    target_players, topology, recipient_fallback, prompt_possible,
 ):
     """Find one new blind supplier among otherwise established dependencies.
 
@@ -680,6 +692,7 @@ def _finesse_prerequisite(
         target_players: Recipient seats without the stage axis.
         topology: Static player and hand geometry.
         recipient_fallback: Existing one-rank recipient-contingency eligibility.
+        prompt_possible: Original clued eligibility with an appended owner axis.
 
     Returns:
         Selected-stage flags and the supplier's owner, cards, count, and
@@ -695,9 +708,14 @@ def _finesse_prerequisite(
     clued_owners = jnp.take_along_axis(
         owner_count, stage[..., None], axis=-1, mode="clip"
     )[..., 0]
+    # An owner tries their own eligible clued card before their blind card.
+    # Another owner's uncertainty cannot hide this owner's recognizable finesse.
+    clued_attempts = jnp.take_along_axis(
+        prompt_possible, stage[..., None, None], axis=-2, mode="clip"
+    )[..., 0, :]
     found, owner, cards, counts, conditional = _finesse_candidate(
         view, pre, required, target_players, clued_owners, topology,
-        recipient_fallback,
+        recipient_fallback, clued_attempts,
     )
 
     # Search once, then place that original-card obligation at its actual stage.
@@ -745,17 +763,17 @@ def resolve_prerequisites(
         state.
     """
     # Find established dependencies before looking for one new blind connector.
-    prompt, owner_count, owners, cards, counts, established, proven, independent = (
-        _clued_prerequisites(
-            view, pre, required_bits, focus_card_ids, context, conditional_masks
-        )
+    (prompt, owner_count, owners, cards, counts, established, proven,
+     independent, prompt_possible) = _clued_prerequisites(
+        view, pre, required_bits, focus_card_ids, context, conditional_masks
     )
     finesse, finesse_owner, finesse_cards, finesse_counts, conditional = (
         _finesse_prerequisite(
             view, pre, required_bits, needed, independent, owner_count,
-            target_players, topology, recipient_fallback,
+            target_players, topology, recipient_fallback, prompt_possible,
         )
     )
+    # Each blind candidate already excludes its owner's eligible clued attempts.
     use_finesse = finesse & ~prompt
     kinds = _prerequisite_kinds(established, prompt, use_finesse)
     kinds = jnp.where(

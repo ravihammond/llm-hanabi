@@ -23,19 +23,26 @@ class ParentKnowledge(NamedTuple):
             original interpretation, shaped [games, variants].
         established_play_cards: Packed hand-position permissions on those rows;
             bit player * hand_size + slot represents one independently known play.
+        positive_masks: Original owner-compatible identity support shaped
+            [games, variants, players, hand_slots], before hypothetical guards.
+        connector_eligibility_masks: Original giver-compatible connector
+            eligibility on the same hand axes, with independent self-Prompt proof.
     """
 
     card_ids: object
     useful_masks: object
     giver_possibilities: object
     established_play_cards: object
+    positive_masks: object
+    connector_eligibility_masks: object
 
 
-def empty_parent_knowledge(variant_shape):
+def empty_parent_knowledge(variant_shape, hand_shape):
     """Create empty knowledge for a scheduler that needs no clue refinement.
 
     Args:
         variant_shape: Game and observer-variant dimensions of the scheduler.
+        hand_shape: Actual player and hand-slot dimensions of this game.
 
     Returns:
         Shape-compatible knowledge with no focused card or identity evidence.
@@ -45,6 +52,8 @@ def empty_parent_knowledge(variant_shape):
     return ParentKnowledge(
         jnp.full(variant_shape, -1, dtype=jnp.int8),
         empty_masks, empty_masks, empty_masks,
+        jnp.zeros(variant_shape + hand_shape, dtype=jnp.uint32),
+        jnp.zeros(variant_shape + hand_shape, dtype=jnp.uint32),
     )
 
 
@@ -68,6 +77,12 @@ def original_parent_knowledge(pre, context, variant_shape):
         pre.focus_card_id.reshape(variant_shape), useful.reshape(variant_shape),
         protected_giver_possibilities(pre, context, variant_shape[1]).reshape(variant_shape),
         context.established_play_cards.reshape(variant_shape),
+        context.receiver_positive_masks.reshape(
+            variant_shape + pre.view.hand_card_ids.shape[-2:]
+        ),
+        context.connector_eligibility_masks.reshape(
+            variant_shape + pre.view.hand_card_ids.shape[-2:]
+        ),
     )
 
 
@@ -104,7 +119,7 @@ def preserve_parent_knowledge(views, context, original, initial):
         initial: Whether this query establishes original knowledge.
 
     Returns:
-        Good Touch context retaining the original giver and focus premises.
+        Good Touch context retaining original giver, focus, and owner possibilities.
     """
     # Only the original focused card retains the side-exception premise. Fresh
     # side-card support still decides whether that independently known focus helps.
@@ -120,6 +135,18 @@ def preserve_parent_knowledge(views, context, original, initial):
         existing_gotten_counts=jnp.where(initial, counts, retained),
         receiver_useful_masks=jnp.where(initial, fresh, restored).reshape(
             context.receiver_useful_masks.shape
+        ),
+        # A trial B2 assignment cannot erase an earlier eligible W2 attempt.
+        # Actual clue restrictions still apply when candidates are selected.
+        receiver_positive_masks=jnp.where(
+            initial, context.receiver_positive_masks,
+            original.positive_masks.reshape(context.receiver_positive_masks.shape),
+        ),
+        connector_eligibility_masks=jnp.where(
+            initial, context.connector_eligibility_masks,
+            original.connector_eligibility_masks.reshape(
+                context.connector_eligibility_masks.shape
+            ),
         ),
     )
 

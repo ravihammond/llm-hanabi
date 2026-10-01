@@ -305,6 +305,7 @@ def _repair_empty_incoming_queries(program, queries):
             retained, forced, query.feasible, jnp.bool_(True),
             cards, jnp.zeros((2, cards.size), jnp.uint32),
             jnp.zeros((1,), jnp.uint32), cards[0],
+            jnp.ones((2, cards.size), jnp.bool_),
         )
         expected = grouped_grounding.repair_query_frame(
             bank, frame, literal, physical, unreachable, query.owner,

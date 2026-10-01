@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_coverage
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import promise_preparation
@@ -56,6 +57,8 @@ def _target_support(
     feasible: jax.Array,
     matching: jax.Array,
     literal_support_complete: jax.Array | bool = False,
+    weak_masks: jax.Array | None = None,
+    visible_weak: jax.Array | int = 0,
 ) -> jax.Array:
     """Find the target identities that remain possible and useful.
 
@@ -81,6 +84,8 @@ def _target_support(
         literal_support_complete: Optional proof from
             copy_grounding.literal_support_is_complete that these domains
             already have complete ordinary support.
+        weak_masks: Optional independent weak-positive identities on card axes.
+        visible_weak: Exact visible weak-positive identities on frame axes.
 
     Returns:
         Uint32 masks shaped [..., 2], ordered ordinary then additional-useful
@@ -117,7 +122,44 @@ def _target_support(
         reused[..., None], domains & ~available_useful[..., None],
         result.duplicate_identity_masks,
     )
-    return _target_masks(support, duplicates, target, useful_eligible)
+    compared = _target_masks(support, duplicates, target, useful_eligible)
+    if weak_masks is not None:
+        absence = identity_coverage.refine_absence(
+            domains, valid, capacities, promised, promise_capacities, minimums,
+            feasible, matching, target, compared[..., 1], weak_masks, visible_weak,
+        )
+        compared = compared.at[..., 1].set(absence)
+    return compared
+
+
+def _target_comparison_geometry(
+    state, grid, literal, raw, unreachable, slot, owner, card_ids, visible,
+):
+    """Locate an omitted target and determine its frame and useful eligibility.
+
+    Args:
+        state: Observer variant occupancy for the original comparison.
+        grid: Selected owner frame with a singleton modeled-owner axis.
+        literal: Original literal feasibility on the same frame coordinates.
+        raw: Positive restrictions compiled after omitting the target.
+        unreachable: Publicly unusable identity masks [B].
+        slot: Queried hand-slot index.
+        owner: Absolute seat of the target's owner.
+        card_ids: Target Stable Card IDs [B].
+        visible: Whether the frame's visible positive facts are consistent.
+
+    Returns:
+        Hidden target positions, useful eligibility, and enabled frame flags.
+    """
+    # The target belongs inside this owner's frame, not its visible load.
+    cards = jnp.concatenate((grid.outer_cards, grid.owner_cards), axis=-1)
+    target = (cards[:, :, 0] == card_ids[:, None, None]) & grid.valid[:, :, 0]
+    eligible = (
+        raw.prompt_eligible_masks[:, :, owner, slot] & ~unreachable[:, None]
+    )
+    feasible = literal.feasible[:, :, 0] & visible[:, :, 0]
+    feasible &= state.variant_outer[:, : grid.owner_cards.shape[1]] >= 0
+    return target, eligible, feasible
 
 
 def _prepare_omitted_owner(
@@ -170,17 +212,15 @@ def _prepare_omitted_owner(
             modeled_owners=owner,
         )
     )
-    # The target belongs inside this owner's frame, not its visible load.
-    cards = jnp.concatenate((grid.outer_cards, grid.owner_cards), axis=-1)
-    target = (cards[:, :, 0] == card_ids[:, None, None]) & grid.valid[:, :, 0]
-    eligible = (
-        raw.prompt_eligible_masks[:, :, owner, slot] & ~unreachable[:, None]
+    target, eligible, feasible = _target_comparison_geometry(
+        state, grid, literal, raw, unreachable, slot, owner, card_ids, visible
     )
-    feasible = literal.feasible[:, :, 0] & visible[:, :, 0]
-    feasible &= state.variant_outer[:, : grid.owner_cards.shape[1]] >= 0
     # Reuse only already-proven physical support with no remaining hidden promises.
     literal_support_complete = copy_grounding.literal_support_is_complete(
         domains, promised, minimums, grid.valid, literal.identity_masks
+    )
+    weak_masks, visible_weak = identity_coverage.weak_sources(
+        state, grid, raw, physical_domains, owner
     )
     return (
         domains[:, :, 0],
@@ -194,6 +234,8 @@ def _prepare_omitted_owner(
         feasible,
         literal.matching[:, :, 0],
         literal_support_complete[:, :, 0],
+        weak_masks[:, :, 0],
+        visible_weak[:, :, 0],
     )
 
 

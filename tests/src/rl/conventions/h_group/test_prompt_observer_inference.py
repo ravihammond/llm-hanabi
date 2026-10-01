@@ -77,11 +77,13 @@ def test_empty_observer_hand_cannot_transfer_an_impossible_explanation():
 
 @pytest.mark.jax
 @pytest.mark.parametrize("independent", (False, True))
-def test_prompt_skips_only_independently_excluded_cards(independent):
+@pytest.mark.parametrize("strong", (False, True), ids=("weak", "strong"))
+def test_prompt_skips_only_independently_excluded_cards(independent, strong):
     """Distinguish an established Y5 from a hypothetical guard assigning Y5.
 
     Args:
-        independent: Whether a prior useful-touch fact independently names Y5.
+        independent: Whether a prior positive-touch fact independently names Y5.
+        strong: Whether that fact also requires a distinct useful copy.
     """
     # The original prompt window contains two yellow cards before Bob's Y4.
     state, authority, topology = semantic_test_fixtures.prompt_projection_case(False)
@@ -105,6 +107,9 @@ def test_prompt_skips_only_independently_excluded_cards(independent):
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(0),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1 << 9),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(int(independent)),
+        good_touch_requires_useful_copy=(
+            state.good_touch_requires_useful_copy.at[0, 0].set(strong)
+        ),
     )
 
     # A hypothetical assignment cannot invent permission to skip an unsafe card.

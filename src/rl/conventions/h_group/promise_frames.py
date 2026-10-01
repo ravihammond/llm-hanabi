@@ -81,10 +81,10 @@ def gather_owner(values: jax.Array, owner: jax.Array) -> jax.Array:
 def _promise_capacity(
     local, promised, physical_domains, outer, unreachable, modeled_owners
 ):
-    """Count visible useful copies using each joint frame's own requirements.
+    """Check visible positive facts and count only strong useful-copy guarantees.
 
     Args:
-        local: Allowed card identities [B, V, frame_owner, card_owner, H].
+        local: All positive identity restrictions [B, V, frame_owner, card_owner, H].
         promised: Established useful-card flags with the same shape.
         physical_domains: Exact visible identities [B, card_owner, H].
         outer: Outer-observer seats [B, V].
@@ -111,10 +111,15 @@ def _promise_capacity(
         "bvmph,bphi->bvmi", visible_cards.astype(jnp.int8), exact
     )
 
-    # A visible promise must agree with both its identity and the public board.
+    # Every visible positive fact must fit the observed card. Weak evidence
+    # neither reserves a useful copy nor requires that identity to remain useful.
+    # Empty hand positions have no physical identity to check against a fact.
     allowed = (local & physical) != 0
     useful = (physical & unreachable[:, None, None, None, None]) == 0
-    invalid = jnp.any(visible_cards & ~(allowed & useful), axis=(3, 4))
+    present = outside[..., None] & (physical != 0)
+    invalid = jnp.any(
+        (present & ~allowed) | (visible_cards & ~(allowed & useful)), axis=(3, 4)
+    )
     feasible = jnp.all(visible <= 1, axis=-1) & ~invalid
     return jnp.maximum(jnp.int8(1) - visible, jnp.int8(0)), feasible, visible
 

@@ -34,7 +34,8 @@ class ClueInsertion(NamedTuple):
         cards: Recipient stable card IDs [N, H].
         meanings: Accepted direct, connected, and named Save focus meanings.
         recipient_support: Recipient focus possibilities [N].
-        touches: Validated useful-card promises [N, G, H].
+        touches: Validated positive touch masks [N, G, H].
+        touch_requires_useful_copy: Useful-copy guarantees [N, G, H].
         filters: Focus identities for each group [N, G].
     """
 
@@ -44,6 +45,7 @@ class ClueInsertion(NamedTuple):
     meanings: clue_routes.FocusMeanings
     recipient_support: jax.Array
     touches: jax.Array
+    touch_requires_useful_copy: jax.Array
     filters: jax.Array
 
 
@@ -53,7 +55,7 @@ def prepare_insertion(pre, analysis, projection):
     Args:
         pre: Original clue and observer coordinates [N].
         analysis: Validated focus and connection meanings.
-        projection: Exact recipient support and group-specific useful promises.
+        projection: Exact recipient support and group-specific positive touches.
 
     Returns:
         Compact facts with the same N parent rows and existing group axes.
@@ -71,26 +73,30 @@ def prepare_insertion(pre, analysis, projection):
         clue_routes.FocusMeanings(
             analysis.direct_play_lanes, analysis.connection_plan, analysis.save
         ),
-        support, projection.touch_identity_masks, projection.identity_filters,
+        support, projection.touch_identity_masks,
+        projection.touch_requires_useful_copy, projection.identity_filters,
     )
 
 
-def _insert_good_touch_facts(state, cards, enabled, variant_bits, touch_masks):
-    """Store useful-card promises using their exact child memberships.
+def _insert_good_touch_facts(
+    state, cards, enabled, variant_bits, touch_masks, requires_useful_copy,
+):
+    """Store positive touch facts using their exact child memberships.
 
     Args:
         state: Bounded convention storage for B games.
         cards: Recipient stable card IDs [B, H].
         enabled: Following clue flags [B].
         variant_bits: Allocated child memberships [B].
-        touch_masks: This group's validated useful identities [B, H].
+        touch_masks: This group's validated positive identities [B, H].
+        requires_useful_copy: This group's useful-copy guarantees [B, H].
 
     Returns:
         Updated storage with merged facts or an explicit capacity failure.
     """
     # Visit recipient slots without gathering full hands or matching evidence.
     def insert(slot, carry):
-        """Merge one recipient slot's useful promise into bounded storage.
+        """Merge one recipient slot's positive touch fact into bounded storage.
 
         Args:
             slot: Recipient hand position.
@@ -104,6 +110,7 @@ def _insert_good_touch_facts(state, cards, enabled, variant_bits, touch_masks):
             carry, valid=enabled & (touch_masks[:, slot] != 0),
             card_id=cards[:, slot], identity_mask=touch_masks[:, slot],
             variant_bits=variant_bits,
+            requires_useful_copy=requires_useful_copy[:, slot],
         )
 
     return jax.lax.fori_loop(0, cards.shape[1], insert, state)
@@ -179,10 +186,10 @@ def prepare_following_clue_variants(
 ) -> tuple[hsm_types.HSMState, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Keep literal knowledge and allocate the accepted clue children.
 
-    Apply the literal clue restrictions first. Select active accepted clues that
-    follow and have feasible meaning groups, then allocate those groups as
-    observer children. Return the child memberships, focus filters, recipient
-    support, and useful-touch masks needed for insertion.
+    Apply literal restrictions first. When an observer has a supported meaning,
+    replace every participating parent with its valid children, removing parents
+    without an explanation. Otherwise retain that observer's literal fallback.
+    Return the memberships and identity masks needed for insertion.
 
     Args:
         state: Batched state before selected clue insertion.
@@ -196,7 +203,7 @@ def prepare_following_clue_variants(
         A tuple (next_state, memberships, filters, recipient_masks,
         touch_masks).
         Literal knowledge is retained first; accepted active following clues
-        with feasible witnesses then allocate exact children atomically.
+        with feasible witnesses then replace observer alternatives atomically.
         memberships is uint32 [B, V, G] with allocated bits; filters is uint32
         [B, V, G]. recipient_masks is uint32 [B*V, H], zero for infeasible
         recipients; touch_masks is uint32 [B*V, G, H]. Failed splits preserve
@@ -216,9 +223,17 @@ def prepare_following_clue_variants(
     valid_rows = projection.valid.reshape(group_shape)
     filter_rows = projection.identity_filters.reshape(group_shape)
     participates_rows = (follows & accepted_clue).reshape(batch_size, variants)
-    selected_rows = (
-        participates_rows & literal_rows & jnp.any(valid_rows, axis=2)
+    outer = state.variant_outer[:, :variants]
+    participating = participates_rows & literal_rows & (outer >= 0)
+    supported = participating & jnp.any(valid_rows, axis=-1)
+
+    # Trust a supported explanation without rescuing its unsupported siblings.
+    # An observer with no explanation keeps the existing literal-only fallback.
+    same_observer = outer[:, :, None] == outer[:, None, :]
+    observer_has_support = jnp.any(
+        same_observer & supported[:, None, :], axis=-1
     )
+    selected_rows = participating & observer_has_support
     split_state, memberships = (
         observer_state.split_all_variants_with_membership(
             state,
@@ -253,16 +268,17 @@ def apply_following_clue(state, insertion, follows, membership, group, group_id)
         group_id: Shared clue-group IDs [B].
 
     Returns:
-        Storage containing this group's useful promises and focus routes.
+        Storage containing this group's positive touch facts and focus routes.
         Failure sets overflow; the enclosing update owns atomic rollback.
     """
-    # Select the matching focus filter and side promises together.
+    # Select the matching focus filter and positive side facts together.
     rows = jnp.arange(follows.size)
     identity_filter = insertion.filters[rows, group]
     touches = insertion.touches[rows, group]
     enabled = follows & insertion.active & (membership != 0)
     state = _insert_good_touch_facts(
-        state, insertion.cards, enabled, membership, touches
+        state, insertion.cards, enabled, membership, touches,
+        insertion.touch_requires_useful_copy[rows, group],
     )
     return clue_routes.insert_group(
         state, insertion.focus, insertion.meanings, enabled, membership,

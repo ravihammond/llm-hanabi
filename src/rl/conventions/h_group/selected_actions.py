@@ -743,7 +743,9 @@ def _initial_schedule(inputs, topology):
     # Abstract templates establish shapes without executing an extra proof.
     # Each evaluation owns its original-to-prospective projection cache.
     trust = jnp.zeros((inputs.state.variant_outer.size,), dtype=jnp.bool_)
-    knowledge = clue_evidence.empty_parent_knowledge(inputs.state.variant_outer.shape)
+    knowledge = clue_evidence.empty_parent_knowledge(
+        inputs.state.variant_outer.shape, inputs.state.hand_card_ids.shape[-2:]
+    )
     candidates = selected_evaluation.ActionQuery(
         inputs.facts, inputs.candidates, inputs.candidate_legal
     )

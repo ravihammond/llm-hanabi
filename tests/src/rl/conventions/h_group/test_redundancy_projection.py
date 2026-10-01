@@ -39,7 +39,8 @@ class _Case:
         name: Readable case name used in pytest parameter IDs.
         domains: Literal identity masks for the three variable cards.
         records: Tuples of card position, allowed identity mask, and meaning
-            name.
+            name. The weak_good_touch meaning retains positive information
+            without requiring a distinct useful copy.
         groups: Tuples of candidate card positions and their required identity
             index.
         guards: Allowed identity masks from the observer interpretation.
@@ -123,7 +124,12 @@ def _assignment_follows(
     for card, allowed, _ in case.records:
         if card != target and not allowed & (1 << assignment[card]):
             return False
-    promised = {card for card, _, _ in case.records}
+    # Positive information can share an identity; only strong promises reserve
+    # distinct useful copies in a complete assignment.
+    promised = {
+        card for card, _, meaning in case.records
+        if meaning != "weak_good_touch"
+    }
     promised.update(
         card for candidates, _ in case.groups for card in candidates
     )
@@ -143,8 +149,8 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
     """Enumerate possible and useful identities for every target card.
 
     Try every three-card assignment after removing each target's own meanings in
-    turn. Keep its possible identities and mark those that no other promised
-    card already uses as useful.
+    turn. Keep its possible identities and mark those that no other independent
+    positive card already uses as useful, including weak Good Touch facts.
 
     Args:
         case: Named three-card scenario defining literal choices, saved
@@ -157,8 +163,8 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
 
     # Enumerate assignments for each target and collect its possible and useful
     # identities.
-    promised = {card for card, _, _ in case.records}
-    promised.update(
+    positive = {card for card, _, _ in case.records}
+    positive.update(
         card for candidates, _ in case.groups for card in candidates
     )
     possible, useful = [0] * 3, [0] * 3
@@ -168,7 +174,7 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
                 continue
             identity = assignment[target]
             possible[target] |= 1 << identity
-            others = {assignment[card] for card in promised if card != target}
+            others = {assignment[card] for card in positive if card != target}
             if identity not in others:
                 useful[target] |= 1 << identity
     return possible, useful
@@ -322,7 +328,7 @@ def _install_records(
     # Translate the scenario’s focus and supplier meanings into the existing record
     # tables.
     for row, (card, mask, meaning) in enumerate(case.records):
-        if meaning == "good_touch":
+        if meaning in ("good_touch", "weak_good_touch"):
             state = state.replace(
                 good_touch_card_id=state.good_touch_card_id.at[0, row].set(
                     card
@@ -333,6 +339,11 @@ def _install_records(
                 good_touch_variant_bits=state.good_touch_variant_bits.at[
                     0, row
                 ].set(1),
+                good_touch_requires_useful_copy=(
+                    state.good_touch_requires_useful_copy.at[0, row].set(
+                        meaning == "good_touch"
+                    )
+                ),
             )
         elif meaning == "finesse":
             state = _install_group(
@@ -425,6 +436,140 @@ def _project_target_comparisons(state, grid, literal, physical, unreachable):
 
 
 _compiled_projection = jax.jit(_project_target_comparisons)
+
+
+@pytest.mark.jax
+def test_weak_positive_duplicates_are_symmetrically_redundant() -> None:
+    """Keep both positive copies possible while neither is independently needed."""
+    # Two independent weak facts identify the same card value. Each copy has
+    # another supplier even after its own positive meaning has been omitted.
+    case = _Case(
+        "weak-duplicates",
+        domains=(1, 1, 4),
+        records=((0, 1, "weak_good_touch"), (1, 1, "weak_good_touch")),
+    )
+    expected_possible, expected_useful = _oracle(case)
+    assert expected_possible == [1, 1, 4]
+    assert expected_useful == [0, 0, 4]
+
+    # Read the production comparison for every target, so neither stored row
+    # can gain precedence merely by being the older positive fact.
+    possible, useful, overflow = _compiled_projection(*_projection_inputs(case))
+    assert not bool(jnp.any(overflow))
+    assert possible[0, 0, 0, :3].tolist() == expected_possible
+    assert useful[0, 0, 0, :3].tolist() == expected_useful
+
+
+@pytest.mark.parametrize(
+    "case, expected_possible, expected_useful",
+    (
+        pytest.param(
+            _Case(
+                "weak-ambiguity", domains=(3, 3, 4),
+                records=((0, 3, "weak_good_touch"), (1, 3, "weak_good_touch")),
+            ),
+            [3, 3, 4], [3, 3, 4], id="weak-ambiguity",
+        ),
+        pytest.param(
+            _Case(
+                "sole-weak-copy", domains=(1, 2, 4),
+                records=((0, 1, "weak_good_touch"),),
+            ),
+            [1, 2, 4], [1, 2, 4], id="sole-weak-copy",
+        ),
+        pytest.param(
+            _Case(
+                "mixed-strength-duplicates", domains=(1, 1, 4),
+                records=((0, 1, "good_touch"), (1, 1, "weak_good_touch")),
+            ),
+            [1, 1, 4], [0, 0, 4], id="mixed-strength-duplicates",
+        ),
+        pytest.param(
+            _Case(
+                "guarded-weak-coverage", domains=(3, 3, 3), guards=(1, 2, 3),
+                records=((0, 3, "weak_good_touch"), (1, 3, "weak_good_touch")),
+            ),
+            [3, 3, 3], [1, 2, 0], id="guarded-weak-coverage",
+        ),
+        pytest.param(
+            _Case(
+                "strong-correlated-coverage", domains=(3, 3, 3),
+                records=((0, 3, "good_touch"), (1, 3, "good_touch")),
+            ),
+            [3, 3, 3], [3, 3, 0], id="strong-correlated-coverage",
+        ),
+    ),
+)
+@pytest.mark.jax
+def test_positive_coverage_matches_independent_assignments(
+    case: _Case, expected_possible: list[int], expected_useful: list[int]
+) -> None:
+    """Separate certain duplicate coverage from possible or self-supported copies.
+
+    Args:
+        case: Complete hand constraints and independent positive records.
+        expected_possible: Worked ordinary-support masks after target omission.
+        expected_useful: Worked masks admitting no other positive copy.
+    """
+    # Enumerate all assignments without consulting production support or Trash.
+    # Weak ambiguity cannot prove coverage, while retained guards and distinct
+    # strong commitments can jointly rule out an identity's absence.
+    assert _oracle(case) == (expected_possible, expected_useful)
+
+    # Each target loses its own record and guard during the comparison. This
+    # prevents either positive evidence or a previous Trash result proving itself.
+    possible, useful, overflow = _compiled_projection(*_projection_inputs(case))
+    assert not bool(jnp.any(overflow))
+    assert possible[0, 0, 0, :3].tolist() == expected_possible
+    assert useful[0, 0, 0, :3].tolist() == expected_useful
+
+
+@pytest.mark.parametrize(
+    "strong_domain, expected_possible, expected_absence",
+    (
+        pytest.param(2, [1, 2, 1], [1, 2, 0], id="weak-copy-forced"),
+        pytest.param(4, [3, 4, 1], [3, 4, 1], id="sole-copy-possible"),
+        pytest.param(6, [3, 6, 1], [3, 6, 1], id="alternatives-unioned"),
+    ),
+)
+@pytest.mark.jax
+def test_weak_coverage_unions_absence_across_complete_finesse_choices(
+    strong_domain, expected_possible, expected_absence,
+) -> None:
+    """Let a complete alternative lacking another positive copy veto Trash.
+
+    Args:
+        strong_domain: Literal identities admitting either or both Finesse choices.
+        expected_possible: Worked ordinary masks for the three variable cards.
+        expected_absence: Worked masks with no other independently positive copy.
+    """
+    # One strong card choosing identity 1 consumes its only physical copy and
+    # forces the weak card to duplicate target identity 0. Choosing identity 2
+    # instead lets the weak card hold identity 1, leaving the target necessary.
+    case = _Case(
+        "weak-complete-alternatives", domains=(3, strong_domain, 1),
+        records=((0, 3, "weak_good_touch"), (1, 6, "play")),
+        capacities=(2, 1, 1),
+    )
+    assert _oracle(case) == (expected_possible, expected_absence)
+    state, grid, literal, physical, unreachable = _projection_inputs(case)
+
+    # The independent oracle's strong domain is the disjunction of two full
+    # production explanations, each requiring its own single Finesse identity.
+    for row, identity in ((1, 1), (2, 2)):
+        state = _install_group(
+            state, row, (1,), identity, hsm_types.RouteKind.FINESSE
+        )
+    state = state.replace(
+        route_group_id=state.route_group_id.at[0, 1:3].set(7)
+    )
+    possible, absence, overflow = _compiled_projection(
+        state, grid, literal, physical, unreachable
+    )
+
+    assert not bool(jnp.any(overflow))
+    assert possible[0, 0, 0, :3].tolist() == expected_possible
+    assert absence[0, 0, 0, :3].tolist() == expected_absence
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case.name)

@@ -140,8 +140,8 @@ def stage_values(values, stage):
     return jnp.take_along_axis(values, indices, axis=2, mode="clip").squeeze(axis=2)
 
 
-def retained_candidates(cards, indices, counts):
-    """Keep remaining positions in each original candidate window.
+def candidate_window(cards, indices, counts):
+    """Locate remaining positions in each original candidate window.
 
     Args:
         cards: Original stable card references on the final axis.
@@ -149,12 +149,27 @@ def retained_candidates(cards, indices, counts):
         counts: Original number of candidates in each window.
 
     Returns:
-        Boolean membership with the same shape as cards.
+        Boolean position membership, including absent card references.
     """
-    # Replacement draws cannot enter a window of original stable references.
+    # Keep position membership separate from whether a stored card is present.
+    # The promise ledger also needs equality between absent references and slots.
     positions = jnp.arange(cards.shape[-1])
-    return ((cards >= 0) & (positions >= indices[..., None])
-            & (positions < counts[..., None]))
+    return ((positions >= indices[..., None]) & (positions < counts[..., None]))
+
+
+def retained_candidates(cards, indices, counts):
+    """Keep present card references within each remaining candidate window.
+
+    Args:
+        cards: Original stable card references on the final axis.
+        indices: First remaining position in each window.
+        counts: Original number of candidates in each window.
+
+    Returns:
+        Boolean membership excluding absent card references.
+    """
+    # Route eligibility requires a real original reference; draws cannot enter it.
+    return (cards >= 0) & candidate_window(cards, indices, counts)
 
 
 def stage_candidate(state, position):

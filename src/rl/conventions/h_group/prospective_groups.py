@@ -16,13 +16,14 @@ from rl.conventions.h_group import route_prescriptions
 from rl.conventions.h_group import semantic_queries
 
 
-def _write_touches(bank, cards, masks):
-    """Fill the reserved useful-touch rows of one scalar constraint bank.
+def _write_touches(bank, cards, masks, strengths):
+    """Fill the reserved positive touch rows of one scalar constraint bank.
 
     Args:
         bank: Scalar constraints with one reserved row per recipient hand slot.
         cards: Recipient Stable Card IDs [H].
-        masks: Trusted useful-touch identity masks [H].
+        masks: Proposed positive touch identity masks [H].
+        strengths: Useful-copy guarantees for those same positive facts [H].
 
     Returns:
         Temporary bank including the incoming Good Touch facts.
@@ -32,6 +33,7 @@ def _write_touches(bank, cards, masks):
         "good_touch_card_id": cards,
         "good_touch_identity_mask": masks,
         "good_touch_variant_bits": (masks != 0).astype(jnp.uint32),
+        "good_touch_requires_useful_copy": strengths,
     }
     return bank.replace(**{
         name: getattr(bank, name).at[:, -cards.shape[0]:].set(
@@ -45,7 +47,7 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
     """Fill reserved Routes with every incoming connection prescription.
 
     Args:
-        bank: Scalar original bank with the incoming useful-touch facts.
+        bank: Scalar original bank with the incoming positive touch facts.
         retained_routes: Original Route width before reserving incoming rows.
         focus: Canonical incoming Stable Card ID.
         unconditional: Packed immediate Play and Save union.
@@ -85,7 +87,7 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
 
 def _repair_incoming(
     program, query, cards, touches, filters, focus, unconditional, plan, touch_baseline,
-    retained_conditional,
+    retained_conditional, strengths,
 ):
     """Require each new meaning to fit a complete retained explanation.
 
@@ -93,13 +95,14 @@ def _repair_incoming(
         program: Shared original game, Route, and physical-card bank.
         query: Scalar prepared recipient MatchingQuery.
         cards: Recipient Stable Card IDs [H].
-        touches: Group promises followed by independent touch masks [G+1, H].
+        touches: Group positive masks followed by independent touches [G+1, H].
         filters: Focus identities belonging to each proposed group [G].
         focus: Incoming canonical focus Stable Card ID.
         unconditional: Incoming immediate Play and Save union.
         plan: All incoming connection prescriptions.
         touch_baseline: Independent touch feasibility from ordinary matching.
         retained_conditional: Whether retained groups need complete-choice repair.
+        strengths: Useful-copy guarantees matching touches [G+1, H].
 
     Returns:
         Unconditional support, per-plan support, independent touch feasibility,
@@ -117,13 +120,13 @@ def _repair_incoming(
     return _repair_incoming_queries(
         incoming, prepared.frame, prepared.witness, program.physical[game][None],
         program.unreachable[game][None], query.owner, retained_routes, forced,
-        touch_baseline, retained_conditional, cards, touches, filters, focus,
+        touch_baseline, retained_conditional, cards, touches, filters, focus, strengths,
     )
 
 
 def _repair_incoming_queries(
     bank, frame, literal, physical, unreachable, owner, retained_routes, forced,
-    touch_baseline, retained_conditional, cards, touches, filters, focus,
+    touch_baseline, retained_conditional, cards, touches, filters, focus, strengths,
 ):
     """Check independent touches and incoming meanings through one repair loop.
 
@@ -139,9 +142,10 @@ def _repair_incoming_queries(
         touch_baseline: Ordinary independent-touch feasibility.
         retained_conditional: Whether touches require retained-group repair.
         cards: Recipient Stable Card IDs [H].
-        touches: Group promises followed by independent touch masks [G+1, H].
+        touches: Group positive masks followed by independent touches [G+1, H].
         filters: Focus identity groups [G].
         focus: Incoming stable focus card ID.
+        strengths: Useful-copy guarantees matching touches [G+1, H].
 
     Returns:
         Immediate/Save support, per-connection support, independent touch
@@ -157,12 +161,13 @@ def _repair_incoming_queries(
     # Identical side consequences still use one union query. Only a meaningful
     # side difference requires the bounded sequence of separate explanations.
     distinct = jnp.any((filters != 0)[:, None] & (cards != focus)[None] & (
-        touches[:-1] != touches[-1]
+        (touches[:-1] != touches[-1]) | (strengths[:-1] != strengths[-1])
     ))
     filters = jnp.where(distinct, filters, jnp.where(
         jnp.arange(filters.size) == 0, hsm_types.FULL_IDENTITY_MASK, 0
     ))
     touches = jnp.where(distinct, touches, touches[-1])
+    strengths = jnp.where(distinct, strengths, strengths[-1])
 
     def repair(index, accumulated):
         """Check touches before collecting each incoming meaning's support.
@@ -178,7 +183,7 @@ def _repair_incoming_queries(
         checking_meanings = index > 0
         group = jnp.maximum(index - 1, 0)
         selected = _select_incoming_group(
-            bank, cards, touches, filters, group, forced, checking_meanings,
+            bank, cards, touches, filters, group, forced, checking_meanings, strengths,
         )
         result = grouped_grounding.repair_query_frame(
             selected, frame, literal, physical, unreachable, owner,
@@ -205,7 +210,9 @@ def _repair_incoming_queries(
     return jax.lax.fori_loop(start, end, repair, initial)
 
 
-def _select_incoming_group(bank, cards, touches, filters, group, forced, meanings):
+def _select_incoming_group(
+    bank, cards, touches, filters, group, forced, meanings, strengths,
+):
     """Pair one group's focus restrictions with that group's side promises.
 
     Args:
@@ -216,13 +223,17 @@ def _select_incoming_group(bank, cards, touches, filters, group, forced, meaning
         group: Selected meaning-group index.
         forced: Incoming-route flags on the full route axis.
         meanings: Whether to enable incoming meanings rather than touches alone.
+        strengths: Useful-copy guarantees matching touches [G+1, H].
 
     Returns:
         A temporary bank containing precisely this query's correlated facts.
     """
     # Retained routes never inherit the new focus filter. The independent query
     # has no incoming routes, while each meaning keeps its own exact touches.
-    bank = _write_touches(bank, cards, jnp.where(meanings, touches[group], touches[-1]))
+    bank = _write_touches(
+        bank, cards, jnp.where(meanings, touches[group], touches[-1]),
+        jnp.where(meanings, strengths[group], strengths[-1]),
+    )
     masks = bank.route_identity_mask & jnp.where(
         forced[None], filters[group], hsm_types.FULL_IDENTITY_MASK
     )
@@ -236,6 +247,7 @@ def _select_incoming_group(bank, cards, touches, filters, group, forced, meaning
 
 def accepted_meanings(
     pre, analysis, grounding, recipient, touches, filters, unconditional, baseline,
+    strengths,
 ):
     """Use joint group repair only where relationships require it.
 
@@ -244,10 +256,11 @@ def accepted_meanings(
         analysis: Incoming clue meanings and complete connection prescriptions.
         grounding: Original shared constraints and recipient matching geometry.
         recipient: Prepared literal recipient witness.
-        touches: Group promises followed by independent touch masks [N, G+1, H].
+        touches: Group positive masks followed by independent touches [N, G+1, H].
         filters: Focus restrictions for each proposed group [N, G].
         unconditional: Packed immediate Play and Save unions [N].
         baseline: Ordinary unconditional support and independent touch validity.
+        strengths: Useful-copy guarantees matching touches [N, G+1, H].
 
     Returns:
         Accepted unconditional masks, per-plan masks, touch validity, overflow.
@@ -284,7 +297,7 @@ def accepted_meanings(
         plan = jax.tree.map(lambda value: value[row], analysis.connection_plan)
         return _repair_incoming(
             program, query, cards[row], touches[row], filters[row], pre.focus_card_id[row],
-            unconditional[row], plan, baseline[1][row], conditional[row],
+            unconditional[row], plan, baseline[1][row], conditional[row], strengths[row],
         )
 
     # Unchanged rows retain exact ordinary support, touch feasibility and overflow.

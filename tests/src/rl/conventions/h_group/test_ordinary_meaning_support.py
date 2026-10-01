@@ -35,11 +35,13 @@ def _ordinary_case(minimum, obligation):
         promise_capacities=upper, promise_minimums=minimums,
     )
     grounding = SimpleNamespace(
+        program=None,
         recipient_valid=valid, recipient_capacities=capacities,
         recipient_promised=promised, recipient_promise_capacities=upper,
         recipient_promise_minimums=minimums,
     )
     pre = SimpleNamespace(
+        action_kind=jnp.asarray([2], jnp.int8),
         active=jnp.asarray([obligation != "retained-touch"]),
         target_player=jnp.asarray([1]), focus_card_id=jnp.asarray([2]),
         view=SimpleNamespace(

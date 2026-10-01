@@ -105,6 +105,7 @@ def apply_records(
     ready: jax.Array,
     omitted_card_ids: jax.Array | None = None,
     local_identity_masks: jax.Array | None = None,
+    requires_useful_copy: jax.Array | None = None,
 ) -> hsm_types.PromiseProjection:
     """Apply stored card meanings to the matching hand slots.
 
@@ -125,6 +126,8 @@ def apply_records(
             excluded from this projection.
         local_identity_masks: Optional grouped restrictions [B, V, R], leaving
             each record's own note identities separate.
+        requires_useful_copy: Optional guarantees [B, R]. Omission preserves
+            the strong guarantees of Route records.
 
     Returns:
         A new PromiseProjection with applicable domains intersected and promise,
@@ -179,9 +182,12 @@ def apply_records(
         ready_mask = jnp.where(
             applies & ready[:, row, None, None, None], mask, jnp.uint32(0)
         )
+        # Every fact narrows identities; only stronger facts reserve useful copies.
+        strong = (True if requires_useful_copy is None else
+                  requires_useful_copy[:, row, None, None, None])
         return hsm_types.PromiseProjection(
             local,
-            current.promised | applies,
+            current.promised | (applies & strong),
             current.prompt_eligible_masks,
             current.promise_minimums,
             current.reason_masks | contribution,
@@ -334,5 +340,6 @@ def supplier_frame(
         ),
     )
 
-    retained = route_state.retained_candidates(cards, indices, counts)
+    # Preserve absent references for the ledger's exact hand-position equality.
+    retained = route_state.candidate_window(cards, indices, counts)
     return cards, retained, frame_cards, omitted_targets

@@ -25,6 +25,7 @@ from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group.grouped_query_cache import GroupedSupport
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_coverage
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import promise_ledger
@@ -152,8 +153,12 @@ def prepare_query_bank(state, game, variant):
             continue
         values = getattr(bank, name)
         padding = ((0, 0), (0, count)) + ((0, 0),) * (values.ndim - 2)
+        # Temporary facts inherit the same strong default as persistent empty rows.
+        fill = -1 if name in absent_fields else (
+            1 if name == "good_touch_requires_useful_copy" else 0
+        )
         additions[name] = jnp.pad(
-            values, padding, constant_values=-1 if name in absent_fields else 0
+            values, padding, constant_values=fill
         )
     return bank.replace(**additions)
 
@@ -345,7 +350,63 @@ def _repair_choice(
     useful = None if not project_duplicate_trash else _useful_card_support(
         chosen, grid, raw, repaired, unreachable
     )
+    if project_duplicate_trash:
+        useful = _positive_absence_support(
+            chosen, grid, raw, physical, owner, domains, promised, capacities,
+            minimums, repaired, useful,
+        )
     return repaired, useful, raw.reason_masks[..., int(hsm_types.CardNoteKind.FINESSE)]
+
+
+def _positive_absence_support(
+    state, grid, raw, physical, owner, domains, promised, capacities,
+    minimums, repaired, useful,
+):
+    """Refine absence inside one complete choice before alternative unions.
+
+    Args:
+        state: The complete selected Route and independent-fact bank.
+        grid: Original joint-frame geometry with singleton leading axes.
+        raw: Positive facts compiled with the requested target omission.
+        physical: Visible physical hand identities [1, P, H].
+        owner: Absolute modeled-owner seat.
+        domains: This choice's final restricted hidden-card domains.
+        promised: Strong useful-copy flags on hidden positions.
+        capacities: Remaining strong useful-copy bounds.
+        minimums: Required strong useful-copy counts.
+        repaired: Complete ordinary support and its matching seed.
+        useful: Strong-only absence masks [C].
+
+    Returns:
+        Absence support [C] accounting for weak and strong positive sources.
+    """
+    weak, visible = identity_coverage.weak_sources(state, grid, raw, physical, owner)
+    positions = jnp.arange(useful.shape[0])
+
+    def refine(card, result):
+        """Check one target against this complete explanation's other sources.
+
+        Args:
+            card: Frame-card index whose absence support is requested.
+            result: Accumulated absence masks on frame-card coordinates.
+
+        Returns:
+            Masks with the current target's exact weak-positive comparison.
+        """
+        target = (positions == card) & grid.valid
+        absent = identity_coverage.refine_absence(
+            domains, grid.valid, grid.capacities, promised, capacities, minimums,
+            repaired.feasible, repaired.matching, target,
+            jnp.broadcast_to(useful[card], repaired.feasible.shape), weak, visible,
+        )
+        return result.at[card].set(absent[0, 0, 0])
+
+    # No weak evidence leaves the existing residual calculation unchanged.
+    return jax.lax.cond(
+        jnp.any(weak != 0) | jnp.any(visible != 0),
+        lambda: jax.lax.fori_loop(0, useful.shape[0], refine, useful),
+        lambda: useful,
+    )
 
 
 def _repair_choice_support(

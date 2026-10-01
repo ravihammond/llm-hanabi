@@ -138,6 +138,93 @@ def test_rank_three_connections_respect_supplier_visibility(supplier, observer):
     assert int(jnp.sum(update.next_state.variant_outer >= 0)) == 3
 
 
+def _weak_good_touch_supplier_boundary():
+    """Give Bob an established W2/B2 using only weak positive information.
+
+    Returns:
+        The HSM, authority, and retained weak touch before Alice's rank clue.
+    """
+    # Literal rank information stays broad; only the earlier weak touch excludes
+    # the other colors. Both retained possibilities are immediately playable.
+    machine, authority = _rank_three_supplier_boundary(1)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 1, 1].set(
+            jnp.arange(25) % 5 == 1
+        )
+    )
+    state = machine.initialize(authority)
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(
+            state.hand_card_ids[0, 1, 1]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
+            (1 << 16) | (1 << 21)
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
+        good_touch_requires_useful_copy=(
+            state.good_touch_requires_useful_copy.at[0, 0].set(False)
+        ),
+    )
+    return machine, authority, state
+
+
+@pytest.mark.jax
+def test_weak_good_touch_established_supplier_retains_its_dependency():
+    """Remove a delayed W3 when literal blue disproves its weak W2 supplier."""
+    # The real Y3 focus independently justifies Alice's clue. Its W3 alternative
+    # must nevertheless stay paired with Bob's clued W2/B2 supplier.
+    machine, authority, state = _weak_good_touch_supplier_boundary()
+    before = _profile_actions(
+        state, authority, jnp.asarray([[22]]), jnp.asarray([[True]]), machine.topology,
+    )
+    assert before.result.follows.tolist() == [[True]]
+    assert int(before.evidence.meaning_identities.delayed_play[0, 0]) & (1 << 17)
+    clued = semantic_test_fixtures.after_clue(
+        authority, target=1, rank=2, next_player=2,
+    )
+    clue = _step_selected(
+        machine, state, authority, clued, jnp.asarray([22]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert clue.follows.tolist() == [True]
+    assert clue.capacity_overflow.tolist() == [False]
+    inspected = clued.replace(cur_player_idx=jax.nn.one_hot(1, 3)[None])
+    retained = _profile_actions(
+        clue.next_state, inspected, jnp.asarray([[6]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    assert retained.result.follows.tolist() == [[True]]
+    focus = retained.evidence.card_note_masks[0, 1, 0]
+    assert int(focus[hsm_types.CardNoteKind.PLAY]) & (1 << 17)
+    connector = retained.evidence.card_note_masks[0, 1, 1]
+    assert int(connector[hsm_types.CardNoteKind.GOOD_TOUCH]) == (1 << 16) | (1 << 21)
+    assert int(connector[hsm_types.CardNoteKind.PLAY]) == (1 << 16) | (1 << 21)
+    assert int(connector[hsm_types.CardNoteKind.PROMPT]) == 0
+
+    # Cathy's blue clue identifies B2 without literally excluding W3 on the old
+    # focus. Only the retained supplier relationship can remove that W3 Play.
+    narrowed = semantic_test_fixtures.after_clue(
+        clued, target=1, color=4, next_player=1,
+    )
+    reclued = _step_selected(
+        machine, clue.next_state, clued, narrowed, jnp.asarray([19]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert reclued.capacity_overflow.tolist() == [False]
+    result = _profile_actions(
+        reclued.next_state, narrowed, jnp.asarray([[5]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    notes = result.evidence.card_note_masks[0, 1]
+    assert not int(notes[0, hsm_types.CardNoteKind.PLAY]) & (1 << 17)
+    immediate = (1 << 7) | (1 << 12)
+    assert int(notes[0, hsm_types.CardNoteKind.PLAY]) & immediate == immediate
+    assert int(notes[1, hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 21
+    assert int(notes[1, hsm_types.CardNoteKind.PROMPT]) == 0
+    assert not bool(jnp.any(notes[:, hsm_types.CardNoteKind.FINESSE] & (1 << 16)))
+    assert result.result.capacity_overflow.tolist() == [[False]]
+
+
 @pytest.mark.jax
 @pytest.mark.parametrize("save_class", ["five", "critical"])
 @pytest.mark.parametrize("observer", [0, 1, 2], ids=["giver", "recipient", "third"])

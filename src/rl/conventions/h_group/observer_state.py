@@ -73,7 +73,8 @@ def empty_good_touch_facts(batch_size: int) -> dict[str, jax.Array]:
     Returns:
         HSMState field mapping with [B, F] arrays: card IDs are int8 -1,
         identity masks are uint32 zero, and membership bitsets are uint32 zero.
-        Zero membership marks a free row.
+        Zero membership marks a free row. Strength defaults to a useful-copy
+        guarantee, preserving direct population of the original record fields.
     """
 
     # Allocate the fixed number of fact rows and fill card IDs with -1.
@@ -82,6 +83,7 @@ def empty_good_touch_facts(batch_size: int) -> dict[str, jax.Array]:
         "good_touch_card_id": jnp.full(shape, -1, dtype=jnp.int8),
         "good_touch_identity_mask": jnp.zeros(shape, dtype=jnp.uint32),
         "good_touch_variant_bits": jnp.zeros(shape, dtype=jnp.uint32),
+        "good_touch_requires_useful_copy": jnp.ones(shape, dtype=jnp.bool_),
     }
 
 
@@ -92,11 +94,12 @@ def insert_good_touch_facts(
     card_id: jax.Array,
     identity_mask: jax.Array,
     variant_bits: jax.Array,
+    requires_useful_copy: jax.Array | bool = True,
 ) -> hsm_types.HSMState:
     """Add one Good Touch fact per game or share an existing matching fact.
 
-    Look for an occupied row with the same card and identity mask, then for the
-    first free row. Add the requested variant bits to the matching row or write
+    Look for an occupied row with the same card, identity mask, and strength,
+    then for the first free row. Add variant bits to the matching row or write
     the new fact in free space; record overflow when a valid request has no
     space.
 
@@ -108,10 +111,11 @@ def insert_good_touch_facts(
             ignored.
         variant_bits: uint32 observer membership bitsets shaped [B]; zero is
             ignored.
+        requires_useful_copy: Boolean guarantees [B], defaulting to strong facts.
 
     Returns:
-        A new state. An occupied row with the same card and identity mask gains
-        the requested memberships; otherwise the first free row is used.
+        A new state. A row with the same card, mask, and strength gains the
+        requested memberships; otherwise the first free row is used.
         Requests without space leave their facts unchanged and set sticky
         capacity_overflow. The caller must undo any other additions from a
         failed update.
@@ -119,11 +123,13 @@ def insert_good_touch_facts(
 
     # Look for an occupied row with the same card and identity mask, then for the first
     # free row.
+    strength = jnp.broadcast_to(requires_useful_copy, card_id.shape)
     occupied = state.good_touch_variant_bits != 0
     matching = (
         occupied
         & (state.good_touch_card_id == card_id[:, None])
         & (state.good_touch_identity_mask == identity_mask[:, None])
+        & (state.good_touch_requires_useful_copy == strength[:, None])
     )
     has_match = jnp.any(matching, axis=1)
     match_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
@@ -147,10 +153,16 @@ def insert_good_touch_facts(
     masks = state.good_touch_identity_mask.at[batch, slot].set(
         jnp.where(commit, identity_mask, current_mask)
     )
+    # Reused rows take the new guarantee; inactive requests preserve their payload.
+    current_strength = state.good_touch_requires_useful_copy[batch, slot]
+    strengths = state.good_touch_requires_useful_copy.at[batch, slot].set(
+        jnp.where(commit, strength, current_strength)
+    )
     return state.replace(
         good_touch_card_id=cards,
         good_touch_identity_mask=masks,
         good_touch_variant_bits=bits,
+        good_touch_requires_useful_copy=strengths,
         capacity_overflow=state.capacity_overflow | (write & ~available),
     )
 
@@ -817,6 +829,9 @@ def retain_good_touch_identities(
         good_touch_card_id=jnp.where(clear, -1, state.good_touch_card_id),
         good_touch_identity_mask=jnp.where(
             clear, jnp.uint32(0), masks
+        ),
+        good_touch_requires_useful_copy=jnp.where(
+            clear, True, state.good_touch_requires_useful_copy
         ),
         good_touch_variant_bits=jnp.where(
             clear, jnp.uint32(0), state.good_touch_variant_bits

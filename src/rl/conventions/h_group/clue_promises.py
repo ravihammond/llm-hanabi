@@ -4,9 +4,10 @@
 """Check whether proposed clue meanings can fit the available cards.
 
 Call project_clue_promises with prepared literal support to group focus identities
-with the same meaning, and check their useful-card and connection requirements
-together. Use condition_clue_analysis to remove meanings with no valid card
-assignment. Neither call adds stored records. Shapes use N action/observer rows,
+with the same meaning, and check their positive information, useful-copy
+guarantees, and connections together. Use condition_clue_analysis to remove
+meanings with no valid card assignment. Neither call adds stored records.
+Shapes use N action/observer rows,
 H hand slots, L=5 focus choices, G meaning groups, K prerequisite stages, and S
 candidates per stage. The C=2*H card positions hold the outer observer first and
 the recipient second; only the first half is used when they are the same player.
@@ -26,6 +27,7 @@ from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import semantic_queries
+from rl.conventions.h_group import trash_semantics
 
 MAX_SEMANTIC_GROUPS = clue_meaning_groups.MAX_SEMANTIC_GROUPS
 
@@ -37,12 +39,12 @@ def _touch_identity_masks(
     identity_filters: jax.Array,
     good_touch_trusted: jax.Array,
 ) -> jax.Array:
-    """Find useful identities promised by each new clue touch.
+    """Keep supported positive identities for each proposed new clue touch.
 
-    Intersect the recipient's Good Touch possibilities with its repaired literal
-    hand support. Keep only newly touched cards when the giver's Good Touch
-    result is trusted. At the focus, also apply each group's identity filter; a
-    zero filter leaves the focus unrestricted.
+    Clean clues retain their existing useful-copy evidence. A bad side touch
+    instead preserves recipient-compatible positive identities, including
+    duplicates, without promising a distinct useful copy. Final acceptance
+    controls insertion after these prospective meanings have been checked.
 
     Args:
         pre: Safe selected-action facts for N rows.
@@ -54,13 +56,13 @@ def _touch_identity_masks(
         good_touch_trusted: Boolean [N] original giver-established Good Touch.
 
     Returns:
-        Packed promise masks [N, G, H], restricted to newly touched cards whose
-        useful identities survive literal recipient support and giver trust.
-        Focus cards additionally obey nonzero group filters. Zero means that no
-        useful-touch promise is created for that slot.
+        Packed positive masks [N, G, H], restricted to newly touched cards and
+        repaired literal support. Focus cards obey nonzero group filters.
+        Weak touches contribute positive evidence only when every supported
+        identity remains publicly useful; a public-Trash possibility prevents it.
     """
     geometry = pre.clue_evidence.geometry
-    accepted = geometry.newly_touched & good_touch_trusted[:, None]
+    touched = geometry.newly_touched & geometry.valid[:, None]
     # The zero-filter lane checks Good Touch without imposing a focus meaning.
     focus_filters = jnp.where(
         identity_filters != 0, identity_filters, hsm_types.FULL_IDENTITY_MASK
@@ -69,8 +71,21 @@ def _touch_identity_masks(
     # Independent touch queries retain the original, unconditioned side facts.
     useful = jnp.where(identity_filters[..., None] == 0,
                        analysis.good_touch.useful_identity_masks[:, None, 0], useful)
+
+    # An accepted exception cannot exclude public Trash from an ambiguous side.
+    # Check the recipient's complete support without using giver-private identities.
+    unreachable = trash_semantics.unreachable_identity_mask(
+        pre.view.public_fireworks, pre.view.public_discards
+    )
+    positive = geometry.recipient_identity_masks & recipient_masks
+    focus = geometry.card_ids == pre.focus_card_id[:, None]
+    positive = positive[:, None] & jnp.where(
+        focus[:, None], focus_filters[..., None], hsm_types.FULL_IDENTITY_MASK
+    )
+    positive = jnp.where((positive & unreachable[:, None, None]) == 0, positive, 0)
+    supported = jnp.where(good_touch_trusted[:, None, None], useful, positive)
     return jnp.where(
-        accepted[:, None], useful & recipient_masks[:, None], jnp.uint32(0)
+        touched[:, None], supported & recipient_masks[:, None], jnp.uint32(0)
     )
 
 
@@ -78,25 +93,26 @@ def _target_promise_masks(
     pre: hsm_types.PreAction,
     touch_identity_masks: jax.Array,
     identity_filters: jax.Array,
+    requires_useful_copy: jax.Array | bool = True,
 ) -> tuple[jax.Array, jax.Array]:
     """Build the recipient's useful-card flags and identity restrictions.
 
-    Find the focus in the recipient's hand. Mark cards with useful-touch masks
-    as promised, and also mark the focus when the group has a meaning. Apply the
-    touch masks and focus filter while leaving other card identities
-    unrestricted.
+    Find the focus in the recipient's hand. Apply every positive touch mask,
+    but promise useful copies only for strong touches and a focus with a
+    meaning. Leave unrelated card identities unrestricted.
 
     Args:
         pre: Selected-action facts identifying recipient hands and focus cards.
-        touch_identity_masks: Packed prospective useful-touch masks [N, G, H].
+        touch_identity_masks: Packed prospective positive touch masks [N, G, H].
         identity_filters: Packed focus filters [N, G]; zero means no independent
             focus obligation for that group.
+        requires_useful_copy: Touch guarantees [N, G, H], strong by default.
 
     Returns:
         A tuple of local identity restrictions and boolean promised flags, both
-        [N, G, H]. Unpromised slots remain unrestricted. Focus slots with a
-        nonzero filter become promised and intersect any useful-touch
-        restriction.
+        [N, G, H]. Weak positive slots remain restricted without a useful-copy
+        commitment. Focus slots with a nonzero filter become promised and
+        intersect any positive touch restriction.
     """
 
     # Find the focus in the recipient's hand.
@@ -108,12 +124,13 @@ def _target_promise_masks(
         pre.view.hand_card_ids.shape[1] - 1,
     )
     cards = pre.view.hand_card_ids[batch, target]
-    touch_promised = touch_identity_masks != 0
+    positive = touch_identity_masks != 0
+    touch_promised = positive & requires_useful_copy
     focus = cards == pre.focus_card_id[:, None]
     has_meaning = identity_filters != 0
     promised = touch_promised | (focus[:, None] & has_meaning[..., None])
     local = jnp.where(
-        touch_promised, touch_identity_masks, hsm_types.FULL_IDENTITY_MASK
+        positive, touch_identity_masks, hsm_types.FULL_IDENTITY_MASK
     )
     local &= jnp.where(
         focus[:, None] & has_meaning[..., None],
@@ -239,15 +256,18 @@ def _repair_prospective_promises(
     return repaired
 
 
-def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional):
+def _ordinary_meaning_support(
+    pre, grounding, recipient, touches, unconditional, requires_useful_copy=True,
+):
     """Check new ordinary promises, reusing feasibility when no promise is added.
 
     Args:
         pre: Flattened focus and recipient geometry.
         grounding: Shared original constraints and matching geometry.
         recipient: Exact literal recipient support and its existing witness.
-        touches: Actual trusted useful-touch masks shaped [N, H].
+        touches: Proposed positive touch masks shaped [N, H].
         unconditional: Packed immediate Play and Save meanings shaped [N].
+        requires_useful_copy: Touch guarantees [N, H], strong by default.
 
     Returns:
         Supported unconditional identities and independent touch feasibility.
@@ -261,7 +281,7 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
     ))
 
     def repair():
-        """Repair the unconditional union and the independent useful touches.
+        """Repair the unconditional union and the independent positive touches.
 
         Returns:
             Supported focus identities and feasibility from the two exact groups.
@@ -273,6 +293,7 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
         )
         target_local, target_promised = _target_promise_masks(
             pre, touch_groups, filters,
+            jnp.broadcast_to(requires_useful_copy, touches.shape)[:, None],
         )
         local, promised, _, minimums, capacities = _recipient_promise_frame(
             pre, grounding, target_local, target_promised
@@ -300,7 +321,7 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
     )
 
 
-def _accepted_meanings(pre, analysis, grounding, recipient, touches, filters):
+def _accepted_meanings(pre, analysis, grounding, recipient, touches, filters, strengths):
     """Validate each meaning with its own complete assignment support.
 
     Args:
@@ -308,8 +329,9 @@ def _accepted_meanings(pre, analysis, grounding, recipient, touches, filters):
         analysis: Incoming immediate, Save, and connected meanings.
         grounding: Shared original constraints and matching geometry.
         recipient: Prepared literal recipient witness.
-        touches: Group promises followed by independent touch masks [N, G+1, H].
+        touches: Group positive masks followed by independent touches [N, G+1, H].
         filters: Proposed focus meaning groups [N, G].
+        strengths: Useful-copy guarantees matching the touch masks [N, G+1, H].
 
     Returns:
         Unconditional masks, connection masks, touch feasibility, and overflow.
@@ -321,10 +343,11 @@ def _accepted_meanings(pre, analysis, grounding, recipient, touches, filters):
         jnp.where(lanes, hsm_types.IDENTITY_BITS, 0), axis=-1
     )
     baseline = _ordinary_meaning_support(
-        pre, grounding, recipient, touches[:, -1], unconditional
+        pre, grounding, recipient, touches[:, -1], unconditional, strengths[:, -1]
     )
     return prospective_groups.accepted_meanings(
         pre, analysis, grounding, recipient, touches, filters, unconditional, baseline,
+        strengths,
     )
 
 
@@ -342,8 +365,8 @@ def project_clue_promises(
     """Check literal clue knowledge and the proposed meaning groups.
 
     Group focus identities, reuse literal support, and narrow the proposed hand
-    guards. Build the useful-touch promises and check them together with each
-    group's connections. Also check Good Touch alone using an extra group
+    guards. Build positive touch masks and their useful-copy guarantees, then
+    check them with each group's connections. Also check touches in an extra group
     without a focus meaning, then return the valid groups and their card
     support.
 
@@ -369,12 +392,12 @@ def project_clue_promises(
     Returns:
         CluePromiseProjection containing guarded meaning groups [N, G, H], their
         validity and focus filters [N, G], literal observer/recipient support
-        [N, H], and new useful-touch masks [N, G, H]. Per-row boolean fields
+        [N, H], and new positive touch masks [N, G, H]. Per-row boolean fields
         report literal feasibility, observer applicability, recipient
         feasibility, original giver trust, and independent Good Touch
-        feasibility. That last check imposes useful touches without requiring
-        any focus meaning. No Routes, promises, or observer variants are
-        installed in state.
+        feasibility. That last check applies positive touches and their strength
+        without requiring a focus meaning. No Routes, promises, or observer
+        variants are installed in state.
     """
     # Use the prepared witness unchanged while checking the proposed meanings.
     recipient, recipient_masks = literal_recipient, literal_recipient_masks
@@ -392,9 +415,14 @@ def project_clue_promises(
     touch_identity_masks = _touch_identity_masks(
         pre, analysis, recipient_masks, promise_filters, good_touch_trusted
     )
+    # Only the original clean clue guarantees useful copies; an accepted exception
+    # retains its positive information with the same weak strength in every path.
+    touch_strengths = jnp.broadcast_to(
+        good_touch_trusted[:, None, None], touch_identity_masks.shape
+    )
     unconditional, connections, touch_feasible, overflow = _accepted_meanings(
         pre, analysis, grounding, recipient, touch_identity_masks,
-        jnp.where(valid, filters, 0),
+        jnp.where(valid, filters, 0), touch_strengths,
     )
     supported = unconditional | mask_reductions.union(connections, axis=-1)
     filters &= supported[:, None]
@@ -406,6 +434,7 @@ def project_clue_promises(
         literal_guards, literal_feasible, observer_applies,
         recipient_masks, recipient.feasible,
         touch_identity_masks[:, :semantic_group_limit],
+        touch_strengths[:, :semantic_group_limit],
         good_touch_trusted,
         touch_feasible & recipient.feasible,
         literal_overflow | overflow,

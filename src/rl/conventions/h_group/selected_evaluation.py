@@ -66,7 +66,10 @@ def original_knowledge(evaluation, needed):
         clue_evidence.original_parent_knowledge, evidence.pre, context.good_touch, shape
     )
     return jax.lax.cond(
-        needed, calculate, lambda: clue_evidence.empty_parent_knowledge(shape),
+        needed, calculate,
+        lambda: clue_evidence.empty_parent_knowledge(
+            shape, evidence.views.hand_card_ids.shape[-2:]
+        ),
     )
 
 

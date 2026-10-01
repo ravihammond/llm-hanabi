@@ -17,14 +17,15 @@ from tests.src.rl.conventions.h_group import (
 )
 
 
-def _assert_two_save_survives(clue, cathy_y2: int) -> None:
-    """Check that the accepted Save keeps its original focus and no Good Touch.
+def _assert_two_save_survives(clue, cathy_y2: int, cathy_r2: int) -> None:
+    """Keep the Save focus and positive information on its bad side touch.
 
     Args:
         clue: Selected-action update after the necessary bad-side-touch Save.
         cathy_y2: Original Stable Card ID of Cathy's yellow-two chop.
+        cathy_r2: Original Stable Card ID of Cathy's duplicated red-two side.
     """
-    # Save acceptance preserves the focused card while declining Good Touch.
+    # Save acceptance preserves the focused card despite the bad side touch.
     active_save = (
         (clue.next_state.route_variant_bits[0] != 0)
         & (
@@ -37,7 +38,20 @@ def _assert_two_save_survives(clue, cathy_y2: int) -> None:
     assert clue.follows.tolist() == [True]
     assert clue.violations.tolist() == [False]
     assert bool(jnp.any(active_save))
-    assert not bool(jnp.any(clue.next_state.good_touch_variant_bits))
+
+    # Both touches keep positive rank-two information without promising two
+    # distinct useful copies. The duplicate red two remains a supported meaning.
+    state = clue.next_state
+    rank_twos = jnp.uint32(sum(1 << identity for identity in (1, 6, 11, 16, 21)))
+    for card_id, identity in ((cathy_y2, 6), (cathy_r2, 1)):
+        active = (state.good_touch_variant_bits[0] != 0) & (
+            state.good_touch_card_id[0] == card_id
+        )
+        masks = state.good_touch_identity_mask[0]
+        assert bool(jnp.any(active))
+        assert not bool(jnp.any(active & state.good_touch_requires_useful_copy[0]))
+        assert bool(jnp.all(~active | ((masks != 0) & ((masks & ~rank_twos) == 0))))
+        assert bool(jnp.any(active & ((masks & jnp.uint32(1 << identity)) != 0)))
 
 
 @pytest.mark.jax
@@ -83,7 +97,9 @@ def test_double_chop_twos_allow_clean_and_side_bad_saves() -> None:
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    _assert_two_save_survives(clue, int(state.hand_card_ids[0, 2, 0]))
+    _assert_two_save_survives(
+        clue, int(state.hand_card_ids[0, 2, 0]), int(state.hand_card_ids[0, 2, 1])
+    )
 
 
 @pytest.mark.jax

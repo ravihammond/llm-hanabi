@@ -21,12 +21,16 @@ class SupplierMasks(NamedTuple):
         established: Existing Play dependencies, conditional in the recipient's
             own hand and independently established in other hands.
         prompt: Retained Play possibilities without independent permission.
-        attempts: Owner-compatible attempts after the complete literal clue.
+        attempts: Original owner-compatible attempts after the complete literal
+            clue, before hypothetical assignments narrow the supplier's hand.
+        eligibility: Original joint support for the same connecting identities,
+            excluding candidates already disproved by the giver's knowledge.
     """
 
     established: jax.Array
     prompt: jax.Array
     attempts: jax.Array
+    eligibility: jax.Array
 
 
 def only_established(plan) -> jax.Array:
@@ -47,7 +51,7 @@ def only_established(plan) -> jax.Array:
 
 
 def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
-    """Pair retained Play possibilities with recipient-relative card support.
+    """Pair original clued possibilities with recipient-relative card support.
 
     Args:
         view: Safe pre-clue boundary supplying existing ordinary Play evidence.
@@ -56,8 +60,8 @@ def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
         context: Shared clue knowledge retaining original owner permission.
 
     Returns:
-        Established and unresolved supplier possibilities plus original Prompt
-        attempts, all on the hand axes. These masks prove no identity guarantee.
+        Established and unresolved possibilities, original Prompt attempts,
+        and joint eligibility on hand axes, without proving identity guarantees.
     """
     # Preserve what the owner knew before this clue narrowed their hand.
     cards = view.hand_card_ids
@@ -68,6 +72,13 @@ def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
     eligible = (cards >= 0) & view.gotten[rows, safe_cards]
     possible = jnp.where(eligible, domains, jnp.uint32(0))
     retained = play_semantics.retained_play_masks(view)
+    # Real clue information may exclude an attempt; hypothetical choices may not.
+    attempts = jnp.where(
+        eligible,
+        context.receiver_positive_masks
+        & recipient_pre.clue_evidence.literal_hand_restrictions,
+        jnp.uint32(0),
+    )
     # The recipient can wait for their earlier Play interpretation to resolve.
     # Reusing that possibility does not create a new self-Prompt or prove that
     # the supplier can be played independently of its original alternatives.
@@ -76,11 +87,19 @@ def candidate_masks(view, recipient_pre, context) -> SupplierMasks:
         == recipient_pre.target_player[:, None, None]
     )
     existing |= jnp.where(recipient, retained, jnp.uint32(0))
+    eligibility = jnp.where(
+        eligible,
+        context.connector_eligibility_masks
+        & recipient_pre.clue_evidence.literal_hand_restrictions,
+        jnp.uint32(0),
+    )
     return SupplierMasks(
         existing & possible,
+        # Recipient-only fallback preserves an existing relationship. New
+        # Save/Good Touch Prompts still require the ordinary giver proof.
         retained & possible & ~existing,
-        jnp.where(eligible, context.receiver_useful_masks
-                  & recipient_pre.clue_evidence.literal_hand_restrictions, jnp.uint32(0)),
+        attempts,
+        eligibility,
     )
 
 

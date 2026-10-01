@@ -24,6 +24,7 @@ from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import identity_masks
+from rl.conventions.h_group import identity_coverage
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import semantic_queries
 from rl.conventions.h_group import trash_semantics
@@ -87,6 +88,11 @@ class GoodTouchContext:
         receiver_useful_masks: Useful support compatible with recipient
             visibility, shaped [T, P, H], unioned over compatible observer
             alternatives.
+        receiver_positive_masks: Owner-compatible positive support on the same
+            hand axes, retaining duplicate identities but excluding public Trash.
+        connector_eligibility_masks: Original owner-positive identities compatible
+            with giver knowledge on the same hand axes. The giver's own hand
+            requires an independently agreed identity guarantee.
         capacity_overflow: Incomplete necessary-identity proofs, shaped [T].
         unresolved_response_masks: Conditional identities unavailable as
             independent connectors, shaped [T, P, H].
@@ -104,6 +110,8 @@ class GoodTouchContext:
     existing_gotten_counts: jax.Array
     remaining_useful_mask: jax.Array
     receiver_useful_masks: jax.Array
+    receiver_positive_masks: jax.Array
+    connector_eligibility_masks: jax.Array
     capacity_overflow: jax.Array
     unresolved_response_masks: jax.Array
     variant_count: int = struct.field(pytree_node=False, default=1)
@@ -381,12 +389,12 @@ def _identity_exclusion_queries(grounding, actor_gotten):
         (grounding.identity_domains.shape[0], hand_size)
         + grounding.identity_domains.shape[1:],
     )
-    actor_domains = query_domains[..., :hand_size]
-    remove = query_valid[..., None] & actor_gotten[:, None, :]
-    actor_domains &= jnp.where(
-        remove, ~query_bits[..., None], jnp.bitwise_not(jnp.uint32(0))
+    sources = jnp.zeros_like(grounding.identity_domains).at[..., :hand_size].set(
+        jnp.where(actor_gotten, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
     )
-    query_domains = query_domains.at[..., :hand_size].set(actor_domains)
+    query_domains = identity_coverage.exclusion_domains(
+        query_domains, sources[:, None], jnp.where(query_valid, query_bits, 0)
+    )
 
     return query_domains, query_bits, query_valid
 
@@ -630,6 +638,67 @@ def _remaining_useful_mask(view, required, visible, unresolved):
     return available & ~unavailable & ~accounted
 
 
+def _receiver_support(view, variant_count):
+    """Share owner-relative reduction for useful and positive card support.
+
+    Args:
+        view: Original safe semantic support on flattened hand coordinates.
+        variant_count: Number of contiguous interpretations for each query.
+
+    Returns:
+        Useful and positive masks, each shaped [rows, players, hand_slots].
+    """
+    # Duplicate Trash affects usefulness without erasing connecting evidence.
+    semantic = view.semantic_identity_masks
+    useful = semantic & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)]
+    unreachable = trash_semantics.unreachable_identity_mask(
+        view.public_fireworks, view.public_discards
+    )
+    positive = semantic & ~unreachable[:, None, None]
+    channels = jnp.stack((useful, positive), axis=-1)
+    supported = _reduce_observer_variants(
+        view, channels, variant_count, mask_reductions.union, 0,
+        recipients=jnp.arange(view.hand_card_ids.shape[1])[None, :, None, None],
+    )
+    return supported[..., 0], supported[..., 1]
+
+
+def _connector_eligibility(view, pre, context):
+    """Qualify original owner possibilities using the giver's safe knowledge.
+
+    Args:
+        view: Original safe boundary before any hypothetical clue assignments.
+        pre: Matching action facts identifying the giver and active rows.
+        context: Owner-positive support and complete actor identity guarantees.
+
+    Returns:
+        Eligible identity masks shaped [rows, players, hand_slots].
+    """
+    # An owner's uncertainty cannot hide an identity the giver already excludes.
+    cards = view.hand_card_ids
+    rows = jnp.arange(cards.shape[0])[:, None, None]
+    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
+    possible = view.subject_identity_masks[rows, safe_cards]
+    actor = jnp.arange(cards.shape[1])[None, :, None] == pre.actor[:, None, None]
+    possible = jnp.where(actor, context.actor_identity_domains[:, None], possible)
+    required = agreed_actor_proof_masks(
+        view, pre, context, context.actor_required_identity_mask[:, None]
+    )[:, 0]
+    # A self-Prompt needs an independent identity guarantee, not a lucky branch.
+    eligible = possible & context.receiver_positive_masks
+    eligible &= jnp.where(actor, required[:, None, None], hsm_types.FULL_IDENTITY_MASK)
+    # Protection and identity must coexist in one original explanation. A
+    # protected B2 cannot borrow W2 from an unprotected sibling interpretation.
+    protected = (cards >= 0) & view.gotten[rows, safe_cards]
+    eligible = jnp.where(protected, eligible, jnp.uint32(0))
+    # The owner cannot select its hidden B2 alternative to forget a compatible
+    # W2 connector. Visible giver exclusions still hold in every compatible row.
+    return _reduce_observer_variants(
+        view, eligible, context.variant_count, mask_reductions.union, 0,
+        recipients=jnp.arange(cards.shape[1])[None, :, None],
+    )
+
+
 def good_touch_context(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -640,8 +709,8 @@ def good_touch_context(
 
     Put the actor's hand first, find which of its cards count as clued, and
     check which identities those cards must supply. Count existing clues and
-    combine non-Trash recipient possibilities across the relevant observer
-    alternatives, then return these shared results.
+    combine useful and positive recipient possibilities across the relevant
+    observer alternatives, then return these shared results.
 
     Args:
         view: SafeProjection for T flattened game/action/variant rows.
@@ -672,7 +741,8 @@ def good_touch_context(
     unresolved = conditional_finesse.unresolved_response_masks(
         view.conditional_finesses, view.hand_card_ids
     )
-    return GoodTouchContext(
+    useful, positive = _receiver_support(view, variant_count)
+    context = GoodTouchContext(
         actor_identity_domains=grounding.identity_domains[..., :hand_size],
         base_feasible=grounding.feasible,
         actor_required_identity_mask=required,
@@ -680,16 +750,13 @@ def good_touch_context(
         unresolved_response_masks=unresolved,
         existing_gotten_counts=counts,
         remaining_useful_mask=_remaining_useful_mask(view, required, visible, unresolved),
-        receiver_useful_masks=_reduce_observer_variants(
-            view,
-            view.semantic_identity_masks
-            & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)],
-            variant_count,
-            mask_reductions.union,
-            0,
-            recipients=jnp.arange(view.hand_card_ids.shape[1])[None, :, None],
-        ),
+        receiver_useful_masks=useful,
+        receiver_positive_masks=positive,
+        connector_eligibility_masks=jnp.zeros_like(positive),
         variant_count=variant_count,
+    )
+    return context.replace(
+        connector_eligibility_masks=_connector_eligibility(view, pre, context)
     )
 
 

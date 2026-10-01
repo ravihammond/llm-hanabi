@@ -26,6 +26,10 @@ _GROUP_TILE_SIZE = 4
 class PreparedPromises(NamedTuple):
     """Keep unchanged touch facts and candidate geometry across Route choices.
 
+    Reuse requires unchanged hands and Good Touch card IDs, identity masks,
+    memberships, and strengths. Selecting Route alternatives preserves these
+    inputs; inserting or changing any touch requires fresh preparation.
+
     Attributes:
         good_touch: Original independent Good Touch projection.
         candidate_bits: Packed hand positions on original [stage, game, Route] axes.
@@ -110,6 +114,7 @@ def prepare_good_touch(state, variants):
         state.good_touch_identity_mask,
         lanes,
         jnp.zeros_like(state.good_touch_card_id, dtype=jnp.bool_),
+        requires_useful_copy=state.good_touch_requires_useful_copy,
     )
 
 
@@ -405,7 +410,8 @@ def build_ledger(state, variants, *, defer_conditional=True, initial_promises=No
     cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)[:, :stages]
     indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)[:, :stages]
     counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)[:, :stages]
-    valid = route_state.retained_candidates(cards, indices, counts)
+    # Omission bookkeeping keeps the original window, including absent references.
+    valid = route_state.candidate_window(cards, indices, counts)
     return PromiseLedger(
         raw,
         state.hand_card_ids,

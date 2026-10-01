@@ -19,6 +19,36 @@ from tests.src.rl.hsm_profiler import profiler_test_support
 
 
 @pytest.mark.jax
+def test_seed_two_yellow_clue_does_not_invent_a_higher_prompt():
+    """Keep Emily's supported Y3 connection without adding an unsupported Y4."""
+    # Replay the earliest approved boundary where the established yellow
+    # connection must not be extended using an unrelated positive possibility.
+    config = dataclasses.replace(
+        profiler_test_support.boundary_config(num_players=5), seed=2
+    )
+    runtime = BoundaryRuntime(config, measure=False)
+    for action_id in (9, 4, 13, 14):
+        runtime.advance(action_id)
+    report = runtime.inspect()
+    assert report.snapshot["observer_seat"] == 4
+
+    # Use the display label only to locate the clue; its meaning and route
+    # assertions come directly from the canonical semantic snapshot.
+    action_id = next(
+        row["action_id"] for row in report.actions
+        if row["description"] == "Clue Yellow to Bob"
+    )
+    clue = next(
+        row for row in report.snapshot["actions"] if row["action_id"] == action_id
+    )
+    assert action_id == 14
+    assert clue["legal"] is True
+    assert clue["meaning_identities"]["delayed_play"] == ["Y3"]
+    assert clue["prompt_route"] is False
+    assert not report.existing_capacity_overflow
+
+
+@pytest.mark.jax
 def test_seed_two_prompt_identifies_bobs_yellow_cards():
     """Identify Bob's current Y3 prompt and the remaining protected Y5."""
     # Replay the real clue and the two intervening actions before Bob responds.
@@ -63,6 +93,233 @@ def test_giver_cannot_skip_an_unsafe_yellow_prompt_candidate():
     assert result.follows.tolist() == [[False]]
     assert result.violations.tolist() == [[True]]
     assert result.capacity_overflow.tolist() == [[False]]
+
+
+def _split_positive_prompt_boundary(source):
+    """Arrange a clued W2/B2 whose positive evidence supplies a new Prompt.
+
+    Args:
+        source: Whether the earlier evidence is a Save or a weak Good Touch.
+
+    Returns:
+        The HSM, authority, and retained state before Alice's white clue.
+    """
+    # Only white has reached one, so Cathy's two is not yet known playable.
+    authority = semantic_test_fixtures.authority_boundary(
+        3, {0: (0, 5, 10, 15, 20), 1: (17, 3, 8, 13, 23),
+            2: (4, 16, 9, 14, 24)},
+        fireworks=(0, 0, 0, 1, 0),
+    )
+    authority = semantic_test_fixtures.after_clue(
+        authority, target=2, rank=1, next_player=0,
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    supplier = state.hand_card_ids[0, 2, 1]
+    pair = (1 << 16) | (1 << 21)
+
+    # Store exactly one positive source; the Save case has no Good Touch record
+    # and the weak-touch case has no Route or distinct useful-copy commitment.
+    if source == "save":
+        state = state.replace(
+            route_variant_bits=state.route_variant_bits.at[0, 0].set(7),
+            route_group_id=state.route_group_id.at[0, 0].set(0),
+            route_focus_card_id=state.route_focus_card_id.at[0, 0].set(supplier),
+            route_identity_mask=state.route_identity_mask.at[0, 0].set(pair),
+            route_final_kind=state.route_final_kind.at[0, 0].set(
+                int(hsm_types.RouteKind.SAVE) | hsm_types.SAVE_TWO_FLAG
+            ),
+        )
+    else:
+        state = state.replace(
+            good_touch_card_id=state.good_touch_card_id.at[0, 0].set(supplier),
+            good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(pair),
+            good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
+            good_touch_requires_useful_copy=(
+                state.good_touch_requires_useful_copy.at[0, 0].set(False)
+            ),
+        )
+    return machine, authority, state
+
+
+def _persist_supplier_identity_split(state):
+    """Store Cathy's W2 and B2 alternatives as separate observer rows.
+
+    Args:
+        state: Three-player fixture with one original interpretation per seat.
+
+    Returns:
+        The same evidence shared by two guarded Cathy interpretations.
+    """
+    # Copy the owner's full original hand restriction before narrowing only
+    # the supplier. Other observers and inactive evidence remain unchanged.
+    guards = state.variant_guard_masks.at[0, 3].set(state.variant_guard_masks[0, 2])
+    guards = guards.at[0, 2, 1].set(1 << 16).at[0, 3, 1].set(1 << 21)
+    touch_membership = state.good_touch_variant_bits
+    route_membership = state.route_variant_bits
+    return state.replace(
+        variant_outer=state.variant_outer.at[0, 3].set(2),
+        variant_guard_masks=guards,
+        good_touch_variant_bits=touch_membership | jnp.where(
+            (touch_membership & 4) != 0, jnp.uint32(8), jnp.uint32(0)
+        ),
+        route_variant_bits=route_membership | jnp.where(
+            (route_membership & 4) != 0, jnp.uint32(8), jnp.uint32(0)
+        ),
+    )
+
+
+def _assert_stored_supplier_alternatives(machine, state, owner_view):
+    """Check that both stored supplier interpretations survive projection.
+
+    Args:
+        machine: Three-player HSM sharing the fixture's hand layout.
+        state: Retained W2 and B2 supplier interpretations.
+        owner_view: Authority boundary with the supplier's owner acting.
+    """
+    # Project the original stored rows before the new clue can narrow them.
+    views, _ = semantic_test_fixtures.project_views(
+        state, owner_view, jnp.asarray([[6]]), machine.topology,
+        all_outer=True, variant_limit=4,
+    )
+    assert views.variant_active[0, 2:4].tolist() == [True, True]
+    assert views.semantic_identity_masks[0, 2:4, 2, 1].tolist() == [1 << 16, 1 << 21]
+    assert not bool(jnp.any(views.capacity_overflow))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("source", ("save", "weak_good_touch"))
+@pytest.mark.parametrize("persisted", (False, True), ids=("joint", "stored-split"))
+def test_split_positive_clued_connector_receives_prompt_before_finesse(source, persisted):
+    """Use the clued W2 possibility before inventing a blind W2 response.
+
+    Args:
+        source: The supplier's sole retained positive evidence kind.
+        persisted: Whether W2 and B2 already occupy separate stored variants.
+    """
+    machine, authority, state = _split_positive_prompt_boundary(source)
+    if persisted:
+        state = _persist_supplier_identity_split(state)
+    profile = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )
+    # From Cathy's own view, B2 remains possible and prevents established Play.
+    owner_view = authority.replace(cur_player_idx=jax.nn.one_hot(2, 3)[None])
+    if persisted:
+        _assert_stored_supplier_alternatives(machine, state, owner_view)
+    before = profile(
+        state, owner_view, jnp.asarray([[6]]), jnp.asarray([[True]]), machine.topology,
+    )
+    original = before.evidence.card_note_masks[0, 2, 1]
+    save, touch = hsm_types.CardNoteKind.TWO_SAVE, hsm_types.CardNoteKind.GOOD_TOUCH
+    expected = (1 << 16) | (1 << 21)
+    assert int(original[save if source == "save" else touch]) == expected
+    assert int(original[touch if source == "save" else save]) == 0
+    assert int(original[hsm_types.CardNoteKind.PLAY]) == 0
+    assert before.result.follows.tolist() == [[False]]
+    assert before.result.capacity_overflow.tolist() == [[False]]
+
+    # Alice sees the real W2 and can prove the connection. The owner's B2
+    # alternative cannot replace that clued supplier with an unclued finesse.
+    classification = profile(
+        state, authority, jnp.asarray([[13]]), jnp.asarray([[True]]), machine.topology,
+    )
+    assert classification.result.follows.tolist() == [[True]]
+    assert classification.evidence.prompt_route.tolist() == [[True]]
+    assert classification.evidence.finesse_route.tolist() == [[False]]
+    after, update = semantic_test_fixtures.selected_turn(
+        state, authority, 13, num_players=3,
+    )
+    assert update.follows.tolist() == [True]
+    assert update.capacity_overflow.tolist() == [False]
+    owner_view = after.replace(cur_player_idx=jax.nn.one_hot(2, 3)[None])
+    retained = profile(
+        update.next_state, owner_view, jnp.asarray([[6]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    notes = retained.evidence.card_note_masks[0]
+    assert int(notes[1, 0, hsm_types.CardNoteKind.PLAY]) & (1 << 17)
+    assert int(notes[2, 1, hsm_types.CardNoteKind.PROMPT]) & (1 << 16)
+    assert not bool(jnp.any(notes[2, :, hsm_types.CardNoteKind.FINESSE] & (1 << 16)))
+    assert not bool(jnp.any(retained.evidence.ready_masks[0, 2, :, 2] & (1 << 16)))
+    assert retained.result.capacity_overflow.tolist() == [[False]]
+
+
+def _duplicate_positive_prompt_boundary():
+    """Add a second weakly supported W2 before evaluating the connection.
+
+    Returns:
+        The HSM, authority, and two weak positive records on clued cards.
+    """
+    # Alice's exact positive W2 makes Cathy's W2 possibility duplicate Trash,
+    # while Cathy's B2 alternative remains independently useful.
+    authority = semantic_test_fixtures.authority_boundary(
+        3, {0: (0, 5, 10, 16, 20), 1: (17, 3, 8, 13, 23),
+            2: (4, 16, 9, 14, 24)},
+        fireworks=(0, 0, 0, 1, 0),
+    )
+    authority = semantic_test_fixtures.after_clue(
+        authority, target=2, rank=1, next_player=0,
+    )
+    authority = semantic_test_fixtures.after_clue(
+        authority, target=0, rank=1, next_player=0,
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    cards = jnp.stack((state.hand_card_ids[0, 2, 1], state.hand_card_ids[0, 0, 3]))
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, :2].set(cards),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
+            jnp.asarray([(1 << 16) | (1 << 21), 1 << 16], jnp.uint32)
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(7),
+        good_touch_requires_useful_copy=(
+            state.good_touch_requires_useful_copy.at[0, :2].set(False)
+        ),
+    )
+    return machine, authority, state
+
+
+@pytest.mark.jax
+def test_duplicate_trash_keeps_positive_connector_before_blind_fallback():
+    """Retain clued W2 evidence alongside Trash without inventing a finesse."""
+    machine, authority, state = _duplicate_positive_prompt_boundary()
+    profile = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+    )
+    owner_view = authority.replace(cur_player_idx=jax.nn.one_hot(2, 3)[None])
+    before = profile(
+        state, owner_view, jnp.asarray([[6]]), jnp.asarray([[True]]), machine.topology,
+    )
+    original = before.evidence.card_note_masks[0, 2, 1]
+    assert int(original[hsm_types.CardNoteKind.GOOD_TOUCH]) == (1 << 16) | (1 << 21)
+    assert int(original[hsm_types.CardNoteKind.TRASH]) & (1 << 16)
+    assert not int(original[hsm_types.CardNoteKind.TRASH]) & (1 << 21)
+    assert before.result.capacity_overflow.tolist() == [[False]]
+
+    # More than one eligible clued owner can prevent a unique giver proof.
+    # That ambiguity still cannot authorize an otherwise unsupported blind W2.
+    classification = profile(
+        state, authority, jnp.asarray([[13]]), jnp.asarray([[True]]), machine.topology,
+    )
+    assert classification.evidence.finesse_route.tolist() == [[False]]
+    after, update = semantic_test_fixtures.selected_turn(
+        state, authority, 13, num_players=3,
+    )
+    assert update.follows.tolist() == classification.result.follows[:, 0].tolist()
+    assert update.violations.tolist() == classification.result.violations[:, 0].tolist()
+    assert update.capacity_overflow.tolist() == [False]
+    owner_view = after.replace(cur_player_idx=jax.nn.one_hot(2, 3)[None])
+    retained = profile(
+        update.next_state, owner_view, jnp.asarray([[6]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    notes = retained.evidence.card_note_masks[0]
+    assert int(notes[2, 1, hsm_types.CardNoteKind.GOOD_TOUCH]) & (1 << 16)
+    assert int(notes[2, 1, hsm_types.CardNoteKind.TRASH]) & (1 << 16)
+    assert not bool(jnp.any(notes[:, :, hsm_types.CardNoteKind.FINESSE] & (1 << 16)))
+    assert not bool(jnp.any(retained.evidence.ready_masks[0, :, :, 2] & (1 << 16)))
+    assert retained.result.capacity_overflow.tolist() == [[False]]
 
 
 @pytest.mark.jax
