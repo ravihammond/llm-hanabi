@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
@@ -268,19 +269,20 @@ def test_projection_exposes_grounded_good_touch_and_play_notes() -> None:
     assert int(notes[int(hsm_types.CardNoteKind.GOOD_TOUCH)]) == rank_ones
     assert int(notes[int(hsm_types.CardNoteKind.PLAY)]) == rank_ones
     assert int(notes[int(hsm_types.CardNoteKind.TRASH)]) == 0
+    assert int(notes[int(hsm_types.CardNoteKind.DUPLICATED)]) == 0
     assert int(views.card_notes.ready_masks[0, 1, 1, 0, 0]) == rank_ones
 
 
 @pytest.mark.jax
 def test_trash_is_relative_to_each_modeled_owner() -> None:
-    """Check that a promised copy gives different owners different Trash.
+    """Check that a promised copy gives different owners different duplication.
 
     Promise one of Cathy's rank-one cards and project the hands from Alice's
     view. Keep red one possible in the checked Bob and Cathy cards, but mark it
-    Trash only for Bob.
+    Duplicated only for Bob.
     """
 
-    # Project the promised copy from different owners and compare their Trash
+    # Project the promised copy from different owners and compare their duplicate
     # conclusions.
     authority = semantic_cases.authority_boundary(
         3,
@@ -324,8 +326,8 @@ def test_trash_is_relative_to_each_modeled_owner() -> None:
 
     assert int(bob[int(hsm_types.CardNoteKind.GROUNDED)]) & red_one
     assert int(cathy[int(hsm_types.CardNoteKind.GROUNDED)]) & red_one
-    assert int(bob[int(hsm_types.CardNoteKind.TRASH)]) & red_one
-    assert not int(cathy[int(hsm_types.CardNoteKind.TRASH)]) & red_one
+    assert int(bob[int(hsm_types.CardNoteKind.DUPLICATED)]) & red_one
+    assert not int(cathy[int(hsm_types.CardNoteKind.DUPLICATED)]) & red_one
 
 
 @pytest.mark.jax
@@ -911,7 +913,7 @@ def _install_waiting_play(state: hsm_types.HSMState) -> hsm_types.HSMState:
 
     # Store the final Play focus with its dependency on another player’s red one.
     prerequisite_masks = state.route_prerequisite_identity_masks
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 1),

@@ -11,6 +11,7 @@ from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 
@@ -33,6 +34,7 @@ def eligible_routes(state, views, pre, transition):
     selected, matches, successful = route_state.response_event(
         routes.identity_mask[..., None], cards, pre.action_kind, pre.card_id, transition
     )
+    selected &= route_state.stage_values(route_constraints.eligible(state), state.route_cursor)
     eligible = transition.accepted[:, None] & jnp.any(
         selected & matches & successful, axis=-1
     )
@@ -155,6 +157,17 @@ def _insert_supplier(state, source, row, stage, position, memberships):
     supplier = window[:, position]
     record["route_candidate_card_ids"] = cards.at[batch, stage].set(
         jnp.where(window == supplier[:, None], window, jnp.int8(-1))
+    )
+    # Certify only this proved stage within its original group and membership.
+    # A non-Prompt stage needs no historical availability bound; preserve any
+    # existing bound while marking a previously unfrozen relation explicitly.
+    record["route_constraint_unavailable"] |= route_constraints.FROZEN
+    shift = stage.astype(jnp.uint16) * 3
+    start = record["route_candidate_indices"][batch, stage].astype(jnp.uint16)
+    record["route_constraint_starts"] = (
+        (record["route_constraint_starts"] & ~(jnp.uint16(7) << shift))
+        | (start << shift)
+        | (jnp.uint16(1) << (stage.astype(jnp.uint16) + 12))
     )
     record["route_variant_bits"] = memberships
     return route_store.insert_route(state, valid=memberships != 0, record=record)

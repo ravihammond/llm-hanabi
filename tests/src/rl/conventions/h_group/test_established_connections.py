@@ -381,7 +381,7 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
 
     Make both red cards literally known R1 and apply the connected clue. Check
     their Play notes in two observer views and require no useful promise, Good
-    Touch, Prompt, or Trash note on either supplier.
+    Touch, Prompt, or Duplicated note on either supplier.
     """
 
     # Inspect the literally known duplicates and retain ordinary copy counts without
@@ -427,4 +427,4 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
             0,
         ]
         assert notes[1, :2, hsm_types.CardNoteKind.PROMPT].tolist() == [0, 0]
-        assert notes[1, :2, hsm_types.CardNoteKind.TRASH].tolist() == [0, 0]
+        assert notes[1, :2, hsm_types.CardNoteKind.DUPLICATED].tolist() == [0, 0]

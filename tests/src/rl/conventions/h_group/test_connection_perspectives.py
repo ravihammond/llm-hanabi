@@ -6,6 +6,7 @@
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -84,10 +85,10 @@ def _connection_meanings(state, color_shift, supplier, recipient):
     for name, values in meanings.items():
         stored = getattr(state, name)
         fields[name] = stored.at[0, :2].set(jnp.asarray(values, stored.dtype))
-    state = state.replace(**fields)
+    state = candidate_storage.update(state, **fields)
 
     # Only the delayed interpretation depends on the original finesse card.
-    return state.replace(
+    return candidate_storage.update(state,
         route_candidate_card_ids=state.route_candidate_card_ids.at[0, 0, 0, 0].set(
             state.hand_card_ids[0, supplier, 3]
         ),

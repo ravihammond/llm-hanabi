@@ -59,6 +59,7 @@ def _target_support(
     literal_support_complete: jax.Array | bool = False,
     weak_masks: jax.Array | None = None,
     visible_weak: jax.Array | int = 0,
+    publicly_useful_bits: jax.Array | None = None,
 ) -> jax.Array:
     """Find the target identities that remain possible and useful.
 
@@ -86,6 +87,8 @@ def _target_support(
             already have complete ordinary support.
         weak_masks: Optional independent weak-positive identities on card axes.
         visible_weak: Exact visible weak-positive identities on frame axes.
+        publicly_useful_bits: Packed public live identities on frame axes; None
+            treats every identity as live.
 
     Returns:
         Uint32 masks shaped [..., 2], ordered ordinary then additional-useful
@@ -111,6 +114,7 @@ def _target_support(
         promise_capacities=promise_capacities,
         promise_minimums=minimums,
         project_duplicate_trash=True,
+        publicly_useful_bits=publicly_useful_bits,
     )
     # Without hidden useful promises, promotion only needs a remaining useful
     # slot. Visible promised copies still close their identities through the caps.
@@ -127,6 +131,7 @@ def _target_support(
         absence = identity_coverage.refine_absence(
             domains, valid, capacities, promised, promise_capacities, minimums,
             feasible, matching, target, compared[..., 1], weak_masks, visible_weak,
+            publicly_useful_bits,
         )
         compared = compared.at[..., 1].set(absence)
     return compared
@@ -201,13 +206,7 @@ def _prepare_omitted_owner(
     literal = jax.tree.map(lambda values: values[:, :, owner, None], literal)
     domains, promised, capacities, minimums, visible, _, _ = (
         promise_frames.conditioned_frames(
-            state,
-            grid,
-            literal,
-            raw,
-            unreachable[:, None, None],
-            physical_domains,
-            unreachable,
+            state, grid, literal, raw, physical_domains, unreachable,
             omitted_card_ids=card_ids,
             modeled_owners=owner,
         )
@@ -236,6 +235,9 @@ def _prepare_omitted_owner(
         literal_support_complete[:, :, 0],
         weak_masks[:, :, 0],
         visible_weak[:, :, 0],
+        jnp.broadcast_to(
+            (~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None], feasible.shape
+        ),
     )
 
 

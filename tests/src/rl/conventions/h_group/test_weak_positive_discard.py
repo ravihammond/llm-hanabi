@@ -1,7 +1,7 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Require every supported identity to be Trash before discarding a clued card."""
+"""Require every supported identity to be expendable before a clued discard."""
 
 import jax
 import jax.numpy as jnp
@@ -81,12 +81,14 @@ def test_conditional_duplicate_trash_does_not_authorize_discard(ambiguous: bool)
         jnp.asarray([[True]]), machine.topology,
     )
 
-    # Positive information survives its R3 duplicate status. When B3 remains,
+    # Retained identity information survives duplication, but Good Touch omits R3.
+    # When B3 remains,
     # the actor cannot discard safely merely because the real hidden card is R3.
     notes = result.evidence.card_note_masks[0, 0, 1]
     assert int(notes[hsm_types.CardNoteKind.GROUNDED]) == positive
-    assert int(notes[hsm_types.CardNoteKind.GOOD_TOUCH]) == positive
-    assert int(notes[hsm_types.CardNoteKind.TRASH]) == 1 << 2
+    assert int(notes[hsm_types.CardNoteKind.GOOD_TOUCH]) == positive & ~(1 << 2)
+    assert int(notes[hsm_types.CardNoteKind.DUPLICATED]) == 1 << 2
+    assert int(notes[hsm_types.CardNoteKind.TRASH]) == 0
     assert result.evidence.chop.tolist() == [[False]]
     assert result.evidence.known_trash.tolist() == [[not ambiguous]]
     assert result.result.follows.tolist() == [[not ambiguous]]

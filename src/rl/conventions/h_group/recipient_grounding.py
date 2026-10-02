@@ -15,6 +15,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
 
 
@@ -89,6 +90,9 @@ def _repair_literal_witness(pre, grounding, domains, applies):
         promised=grounding.recipient_promised,
         promise_capacities=grounding.recipient_promise_capacities,
         promise_minimums=grounding.recipient_promise_minimums,
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            grounding.program, grounding.query_coordinates
+        ),
     )
 
     # Disabled or infeasible rows retain the repair's zero and unmatched sentinels.

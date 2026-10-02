@@ -25,6 +25,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import identity_coverage
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import semantic_queries
 from rl.conventions.h_group import trash_semantics
@@ -466,6 +467,9 @@ def _required_actor_identities(
         promised=expand(grounding.promised),
         promise_capacities=expand(grounding.promise_capacities),
         promise_minimums=expand(grounding.promise_minimums),
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            view.grounding.program, view.grounding.query_coordinates
+        )[:, None],
     )
     feasible, overflow = semantic_queries.actor_exclusions(
         view.grounding, pre.actor, view.outer_observer,
@@ -650,7 +654,7 @@ def _receiver_support(view, variant_count):
     """
     # Duplicate Trash affects usefulness without erasing connecting evidence.
     semantic = view.semantic_identity_masks
-    useful = semantic & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)]
+    useful = semantic & ~trash_semantics.expendable_by_slot(view)
     unreachable = trash_semantics.unreachable_identity_mask(
         view.public_fireworks, view.public_discards
     )
@@ -853,7 +857,7 @@ def _redundant_clue_sides(
     # Only other cards lose capacity to this independently identified promise.
     reserved = jnp.where(focus, jnp.uint32(0), focus_useful[..., None])
     domains = geometry.recipient_identity_masks
-    prospective_trash = trash_semantics.trash_masks(
+    prospective_trash = trash_semantics.expendable_masks(
         domains, receiver_trash, domains, domains & ~reserved
     )
     side = geometry.touched & ~focus
@@ -1018,7 +1022,7 @@ def project_good_touch(
         geometry.card_ids,
     )
     focus = jnp.arange(source_domains.shape[-1]) == geometry.focus_slot[..., None]
-    trash = trash_semantics.trash_identity_mask(view, geometry.card_ids)
+    trash = trash_semantics.expendable_identity_mask(view, geometry.card_ids)
     known_trash |= _redundant_clue_sides(view, geometry, context, focus, trash)
     bad_masks, trusted_recipient, outside_useful = _good_touch_domains(
         geometry, context, trash, known_trash

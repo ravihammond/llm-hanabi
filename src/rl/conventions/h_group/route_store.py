@@ -14,13 +14,14 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import hsm_types
 
 
 def empty_routes(
     batch_size: int, route_capacity: int, hand_size: int
 ) -> dict[str, jax.Array]:
-    """Create empty arrays for every stored Route field.
+    """Create empty logical arrays for every Route field.
 
     Size the arrays for the requested games, Route slots, required steps, and
     candidate cards. Fill missing card and owner IDs with -1 and initialize
@@ -32,9 +33,10 @@ def empty_routes(
         hand_size: Number H of candidate slots per prerequisite.
 
     Returns:
-        Field-name mapping with leading shape [B, R]. Prerequisite fields add
-        axis K, and candidate card IDs add [K, H]. Memberships, counts, masks,
-        kinds, and cursors are zero; card IDs and owners are -1.
+        Logical field mapping with leading shape [B, R]. Prerequisite fields
+        add axis K, and candidate card IDs add [K, H]. Memberships, counts,
+        masks, kinds, and cursors are zero; card IDs and owners are -1. Pack
+        candidate bounds through candidate_storage before writing HSM state.
     """
     shape = (batch_size, route_capacity)
     prerequisites = shape + (hsm_types.MAX_PREREQUISITES,)
@@ -51,6 +53,9 @@ def empty_routes(
         ),
         "route_candidate_counts": jnp.zeros(prerequisites, dtype=jnp.int8),
         "route_candidate_indices": jnp.zeros(prerequisites, dtype=jnp.int8),
+        "route_candidate_eligibility": jnp.full(shape, (1 << 20) - 1, jnp.uint32),
+        "route_constraint_unavailable": jnp.zeros(shape, dtype=jnp.uint32),
+        "route_constraint_starts": jnp.zeros(shape, dtype=jnp.uint16),
         "route_prerequisite_identity_masks": jnp.zeros(
             prerequisites, dtype=jnp.uint32
         ),
@@ -122,7 +127,7 @@ def _equal_field(stored: jax.Array, incoming: jax.Array) -> jax.Array:
 
 
 def _route_fields(state: hsm_types.HSMState) -> dict[str, jax.Array]:
-    """Collect the stored Route arrays by field name.
+    """Collect logical Route arrays by field name for complete record operations.
 
     Read the Route membership, focus, identity, candidate, and required-step
     arrays from the state. Return them in one dictionary so insertion and
@@ -132,8 +137,9 @@ def _route_fields(state: hsm_types.HSMState) -> dict[str, jax.Array]:
         state: Batched HSMState containing the canonical Route fields.
 
     Returns:
-        A new dictionary referencing the state's Route arrays, without copying
-        their data or including other state fields.
+        A new dictionary containing stored Route arrays and transient decoded
+        candidate bounds. State writes repack those bounds through the shared
+        candidate_storage boundary; no extra persistent arrays are retained.
     """
 
     # Read the Route membership, focus, identity, candidate, and required-step arrays from
@@ -147,6 +153,9 @@ def _route_fields(state: hsm_types.HSMState) -> dict[str, jax.Array]:
         "route_candidate_card_ids": state.route_candidate_card_ids,
         "route_candidate_counts": state.route_candidate_counts,
         "route_candidate_indices": state.route_candidate_indices,
+        "route_candidate_eligibility": state.route_candidate_eligibility,
+        "route_constraint_unavailable": state.route_constraint_unavailable,
+        "route_constraint_starts": state.route_constraint_starts,
         "route_prerequisite_identity_masks": (
             state.route_prerequisite_identity_masks
         ),
@@ -220,7 +229,7 @@ def insert_route(
         name: _write_slot(value, slot, requested & has_free, record[name])
         for name, value in stored.items()
     }
-    return state.replace(
+    return candidate_storage.update(state,
         **written,
         capacity_overflow=state.capacity_overflow | (requested & ~has_free),
     )
@@ -277,7 +286,7 @@ def clear_route_rows(
     for name, value in _route_fields(state).items():
         mask = clear.reshape(clear.shape + (1,) * (value.ndim - clear.ndim))
         cleared[name] = jnp.where(mask, empty[name], value)
-    return state.replace(**cleared)
+    return candidate_storage.update(state, **cleared)
 
 
 def clear_route_membership(
@@ -316,7 +325,7 @@ def extend_routes(state, extra):
     """
     # Observers release shared rows incrementally, so reserve one incoming group.
     empty = empty_routes(state.hand_card_ids.shape[0], extra, state.hand_card_ids.shape[2])
-    return state.replace(**{
+    return candidate_storage.update(state, **{
         name: jnp.concatenate((values, empty[name]), axis=1)
         for name, values in _route_fields(state).items()
     })
@@ -342,7 +351,7 @@ def fit_routes(state, capacity):
         fields[name] = jnp.take_along_axis(values, indices, axis=1, mode="clip")
 
     # The selected update restores the original state if any complete result overflows.
-    return state.replace(
+    return candidate_storage.update(state,
         **fields,
         capacity_overflow=state.capacity_overflow | (jnp.sum(live, axis=1) > capacity),
     )

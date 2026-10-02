@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import route_state
+from rl.conventions.h_group import route_constraints
 
 
 def apply_active_records(memberships, apply_row, initial):
@@ -278,8 +279,11 @@ def route_focus_promises(
     # union to the focus in its listed variants, retaining each Route's separate note
     # identities.
     kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
+    positive = (state.route_final_kind & hsm_types.ROUTE_IDENTITY_ONLY_FLAG) == 0
     waiting = state.route_cursor < state.route_prerequisite_count
-    lanes = route_reason_lanes(kind, state.route_final_kind)
+    # Retired roles still constrain their focus as part of the original complete
+    # group, but no longer supply positive meanings or an instruction to play.
+    lanes = route_reason_lanes(kind, state.route_final_kind) & positive[..., None]
     if local_identity_masks is None:
         local_identity_masks = route_state.grouped_focus_masks(state, membership)
     return apply_records(
@@ -289,9 +293,10 @@ def route_focus_promises(
         state.route_focus_card_id,
         state.route_identity_mask,
         lanes,
-        ~waiting & (kind == int(hsm_types.RouteKind.PLAY)),
+        positive & ~waiting & (kind == int(hsm_types.RouteKind.PLAY)),
         omitted_card_ids,
         local_identity_masks,
+        requires_useful_copy=positive,
     )
 
 
@@ -342,4 +347,5 @@ def supplier_frame(
 
     # Preserve absent references for the ledger's exact hand-position equality.
     retained = route_state.candidate_window(cards, indices, counts)
+    retained &= route_state.stage_values(route_constraints.eligible(state), position)
     return cards, retained, frame_cards, omitted_targets

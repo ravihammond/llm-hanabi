@@ -144,7 +144,7 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
         report: Completed boundary report containing JSON-ready values.
 
     Returns:
-        A dictionary with schema hsm-profiler-boundary-v11, workload
+        A dictionary with schema hsm-profiler-boundary-v12, workload
         boundary_inspection, and a deep-copied result mapping suitable for
         JSON encoding.
     """
@@ -160,7 +160,7 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
     ):
         del document[field]
     return {
-        "schema": "hsm-profiler-boundary-v11",
+        "schema": "hsm-profiler-boundary-v12",
         "workload": "boundary_inspection",
         "result": document,
     }

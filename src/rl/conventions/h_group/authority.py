@@ -20,6 +20,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority_actions
 from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import copy_grounding
@@ -162,9 +163,9 @@ def initialize_state(
         early_game_active=jnp.ones((batch_size,), dtype=jnp.bool_),
         **observer_state.initialize_variants(owner_masks),
         **observer_state.empty_good_touch_facts(batch_size),
-        **route_store.empty_routes(
+        **candidate_storage.pack_fields(route_store.empty_routes(
             batch_size, route_capacity, topology.hand_size
-        ),
+        )),
         capacity_overflow=jnp.zeros((batch_size,), dtype=jnp.bool_),
     )
 

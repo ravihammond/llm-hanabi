@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -33,7 +34,7 @@ def _protected_blue_or_unprotected_white_boundary():
     guards = state.variant_guard_masks.at[0, 1, 0].set(1 << 21)
     guards = guards.at[0, 4].set(hsm_types.FULL_IDENTITY_MASK)
     guards = guards.at[0, 4, 0].set(1 << 16)
-    state = state.replace(
+    state = candidate_storage.update(state,
         variant_outer=state.variant_outer.at[0, 4].set(1),
         variant_guard_masks=guards,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(15),

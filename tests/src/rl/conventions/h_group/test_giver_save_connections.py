@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -102,7 +103,7 @@ def _multistage_giver_boundary(known):
     play = int(hsm_types.RouteKind.PLAY)
 
     # Retain each waiting-two alternative with its own already-known one.
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, :2].set(7),
         route_group_id=state.route_group_id.at[0, :2].set(0),
         route_focus_card_id=state.route_focus_card_id.at[0, :2].set(

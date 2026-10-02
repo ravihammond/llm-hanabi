@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from rl.hsm_profiler import snapshot_display
-
 
 def format_card_note(card: dict[str, Any]) -> str:
     """Format reported candidates without interpreting convention meanings.
@@ -12,30 +10,19 @@ def format_card_note(card: dict[str, Any]) -> str:
         card: One card from the canonical semantic snapshot.
 
     Returns:
-        Explicit displayed candidates with the existing finesse marker.
+        Explicit upstream candidates with discardability or finesse markers.
     """
-    # A definite trash verdict already supplies the complete ordinary note.
-    if card["known_trash"]:
-        return "trash"
-
-    # Ordinary live notes can express established identities, not dependencies.
-    notes = [
-        note
-        for note in snapshot_display.card_notes(card)
-        if note["label"] not in {"Grounded", "Trash"}
-        and "condition" not in note
-    ]
-    identities = {
-        identity
-        for note in notes
-        for identity in note["possibilities"].split(",")
-    }
-
-    # One candidate group preserves alternatives in the existing live parser.
-    candidates = format_identities(identities)
+    # The HSM already chose these candidates; diagnostic meanings cannot add any.
+    candidates = format_identities(set(card["note_identities"]))
     if not candidates:
-        return ""
-    finesse = any(note["label"] == "Finesse" for note in notes)
+        return "trash" if card["known_trash"] else ""
+
+    # Existing canonical markers decorate the same selected identity group.
+    if card["known_trash"]:
+        return f"[trash][{candidates}]"
+    finesse = bool(
+        card["meanings"].get("finesse") or card.get("observed_finesse")
+    )
     return f"[f][{candidates}]" if finesse else candidates
 
 
@@ -48,6 +35,7 @@ def format_identities(identities: set[str]) -> str:
     Returns:
         Comma-separated color-and-rank pairs, with HSM white displayed as purple.
     """
+    # Preserve exact alternatives while ordering each rank in familiar live colours.
     return ",".join(
         f"{display}{rank}"
         for rank in range(1, 6)

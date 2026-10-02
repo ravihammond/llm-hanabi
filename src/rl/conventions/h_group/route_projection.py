@@ -19,6 +19,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import promise_records
 from rl.conventions.h_group import route_state
+from rl.conventions.h_group import route_constraints
 
 
 class RouteProjection(NamedTuple):
@@ -104,6 +105,7 @@ def _stage_candidates(
     required = route_state.stage_values(state.route_prerequisite_identity_masks, position)
     candidates = jnp.arange(cards.shape[-1], dtype=jnp.int8)
     retained = route_state.retained_candidates(cards, stored, count)
+    retained &= route_state.stage_values(route_constraints.eligible(state), position)
     supported = (
         _candidate_support(state, support, cards, positions) & required[:, None, :, None]
     ) != 0

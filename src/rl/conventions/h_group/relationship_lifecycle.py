@@ -13,13 +13,61 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import play_semantics
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
+from rl.conventions.h_group import trash_semantics
+
+
+def retire_public_roles(state, public_fireworks, public_discards):
+    """Retire unusable roles while retaining their original identity relation.
+
+    Args:
+        state: Compact Route records and original candidate memberships.
+        public_fireworks: Current completed ranks by game and colour.
+        public_discards: Current public discarded-copy counts by identity.
+
+    Returns:
+        State retaining certified identities while clearing expired planning links.
+    """
+    # Public uselessness changes what a clue asks players to do, not which
+    # original cards could have explained that clue.
+    unavailable = trash_semantics.unreachable_identity_mask(
+        public_fireworks, public_discards
+    )
+    focus = state.route_identity_mask
+    dead_focus = (focus != 0) & ((focus & ~unavailable[:, None]) == 0)
+    final_kind = state.route_final_kind | jnp.where(
+        dead_focus, hsm_types.ROUTE_IDENTITY_ONLY_FLAG, 0
+    ).astype(jnp.int8)
+    required = state.route_prerequisite_identity_masks
+    dead_stage = (required != 0) & ((required & ~unavailable[:, None, None]) == 0)
+    established = route_constraints.established_identity_stages(state)
+    expired = route_state.evidence_prerequisites(state)
+    expired &= dead_stage | dead_focus[..., None]
+    retire = expired & established
+    stage_kind = state.route_prerequisite_kinds | jnp.where(
+        retire, hsm_types.ROUTE_IDENTITY_ONLY_FLAG, 0
+    ).astype(jnp.int8)
+    # A blocked planning link or an unsupported conditional response cannot
+    # outlive its focus. Certified original responses retain their identities.
+    kind = stage_kind & hsm_types.ROUTE_KIND_MASK
+    planning = (kind == int(hsm_types.RouteKind.PLAY)) | (
+        kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+    )
+    stage_kind = jnp.where(
+        expired & planning & ~established, int(hsm_types.RouteKind.NONE), stage_kind
+    ).astype(jnp.int8)
+    return state.replace(
+        route_final_kind=final_kind, route_prerequisite_kinds=stage_kind
+    )
 
 
 def _fulfilled_prerequisites(
@@ -65,6 +113,8 @@ def _public_cursor(
     # Stop at the first prerequisite that public fireworks have not met.
     positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     required = positions < state.route_prerequisite_count[..., None]
+    required &= ~route_state.retained_identity_stages(state)
+    required &= state.route_prerequisite_kinds != int(hsm_types.RouteKind.NONE)
     pending = required & ~_fulfilled_prerequisites(state, fireworks)
     first = jnp.min(
         jnp.where(pending, positions, hsm_types.MAX_PREREQUISITES), axis=2
@@ -248,7 +298,11 @@ def _finish_variant_routes(
         A new state with live Route cursors recomputed from fireworks and
         zero-membership Routes restored to canonical empty storage.
     """
-    # Advance live routes from public fireworks before reclaiming empty rows.
+    # Retain original supplier identity conditions before the public cursor
+    # passes them. Reveals condition the original relation through exact facts.
+    changed = retire_public_roles(
+        changed, transition.public_fireworks, transition.public_discards
+    )
     public_cursor = _public_cursor(changed, transition.public_fireworks)
     changed = changed.replace(
         route_cursor=jnp.where(
@@ -327,7 +381,7 @@ def advance_route_lifecycle(
         axis=1,
     )
     route_bits = state.route_variant_bits & ~removed_bits
-    changed = state.replace(
+    changed = candidate_storage.update(state,
         route_variant_bits=route_bits,
         route_candidate_indices=_advance_candidate_indices(
             state, advance, effective_indices
@@ -364,20 +418,25 @@ def _remaining_candidate_exists(
     ]
     card_owner = owner[batch, safe_cards]
     expected = state.route_prerequisite_owners[..., None]
-    conditional = state.route_prerequisite_kinds[..., None] == int(
-        hsm_types.RouteKind.CONDITIONAL_FINESSE
-    )
+    # Retired certified windows still describe identity-compatible suppliers;
+    # their role flag must not turn an unspecified owner into a contradiction.
+    conditional = (
+        state.route_prerequisite_kinds[..., None] & hsm_types.ROUTE_KIND_MASK
+    ) == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
     owner_matches = jnp.where(
         conditional, card_owner >= 0, card_owner == expected
     )
     retained = route_state.retained_candidates(
-        cards, state.route_candidate_indices, state.route_candidate_counts
-    )
+        cards, route_constraints.starts(state), state.route_candidate_counts
+    ) & route_constraints.eligible(state)
     # A pending response keeps its original live cards without naming an owner.
-    valid = owner_matches & retained
+    constants = observer_state.retained_public_constants(state)[batch, safe_cards]
+    historical = route_constraints.stages(state)[..., None]
+    valid = (owner_matches | (historical & (constants != 0))) & retained
     if owner_masks is not None:
         # A later clue can rule out the supplier without moving its card.
         literal = route_state.gather_card_values(state.hand_card_ids, owner_masks, cards)
+        literal |= constants
         valid &= (literal & state.route_prerequisite_identity_masks[..., None]) != 0
     return jnp.any(valid, axis=3)
 
@@ -419,7 +478,7 @@ def retract_impossible_routes(
         )
         state = state.replace(route_identity_mask=state.route_identity_mask & literal)
         focus_live &= state.route_identity_mask != 0
-    remaining = route_state.remaining_prerequisites(state)
+    remaining = route_state.evidence_prerequisites(state)
     missing = jnp.any(remaining & ~_remaining_candidate_exists(state, owner_masks), axis=2)
     impossible = (state.route_variant_bits != 0) & (~focus_live | missing)
     changed = route_store.clear_route_rows(state, impossible)

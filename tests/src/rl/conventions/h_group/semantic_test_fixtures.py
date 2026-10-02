@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import jaxmarl
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
@@ -346,7 +347,7 @@ def _install_two_candidate_prompt(
         A new state containing the two-candidate Prompt.
     """
     # Keep both original red-one possibilities in one ordered Prompt.
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(5),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 1),
@@ -448,7 +449,7 @@ def _install_waiting_prompt_chain(
     # Record the ordered red prerequisites before the final focus.
     bob_r1, bob_r2 = state.hand_card_ids[0, 1, :2]
     cathy_r3 = state.hand_card_ids[0, 2, 0]
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1 << 2),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(cathy_r3),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 2),

@@ -6,6 +6,7 @@
 import jax
 import jax.numpy as jnp
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import semantic_test_fixtures
@@ -131,7 +132,7 @@ def _two_stage_established_boundary():
     state = machine.initialize(authority)
     cards = state.hand_card_ids[0, 1, :2]
     play = int(hsm_types.RouteKind.PLAY)
-    state = state.replace(
+    state = candidate_storage.update(state,
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(cards),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(masks),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(7),

@@ -61,7 +61,9 @@ def _ledger_fixture(case):
         good_touch_card_id=hands[:, 1, :1],
         good_touch_variant_bits=jnp.full((2, 1), 7, jnp.uint32),
         good_touch_identity_mask=jnp.ones((2, 1), jnp.uint32),
-        good_touch_requires_useful_copy=jnp.ones((2, 1), jnp.bool_),
+        good_touch_evidence_kind=jnp.full(
+            (2, 1), int(hsm_types.EvidenceKind.STRONG_POSITIVE), jnp.int8
+        ),
     )
 
 

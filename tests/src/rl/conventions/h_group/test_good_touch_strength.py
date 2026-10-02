@@ -64,22 +64,30 @@ def test_unused_and_reclaimed_records_keep_strong_defaults():
     """Initialize, pad, and reclaim rows without weakening direct-array facts."""
     # Existing fixtures populate the original arrays, so unused flags stay strong.
     state = _state()
-    assert bool(jnp.all(state.good_touch_requires_useful_copy))
+    assert bool(jnp.all(
+        state.good_touch_evidence_kind == int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+    ))
     state = observer_state.insert_good_touch_facts(
         state, valid=jnp.asarray([True]), card_id=state.hand_card_ids[:, 0, 0],
         identity_mask=jnp.asarray([3], jnp.uint32),
         variant_bits=jnp.asarray([1], jnp.uint32), requires_useful_copy=False,
     )
     bank = grouped_grounding.prepare_query_bank(state, jnp.int32(0), jnp.int32(0))
-    assert not bool(bank.good_touch_requires_useful_copy[0, 0])
-    assert bool(jnp.all(bank.good_touch_requires_useful_copy[0, 1:]))
+    assert int(bank.good_touch_evidence_kind[0, 0]) == int(
+        hsm_types.EvidenceKind.WEAK_POSITIVE
+    )
+    assert bool(jnp.all(
+        bank.good_touch_evidence_kind[0, 1:] == int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+    ))
 
     # Removing a fact restores the same defaults as reset, then ordinary insertion
     # reuses the row as a strong fact without inheriting its former weak guarantee.
     cleared = observer_state.retain_good_touch_identities(
         state, jnp.zeros_like(state.good_touch_identity_mask)
     )
-    assert bool(jnp.all(cleared.good_touch_requires_useful_copy))
+    assert bool(jnp.all(
+        cleared.good_touch_evidence_kind == int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+    ))
     reused = observer_state.insert_good_touch_facts(
         cleared, valid=jnp.asarray([True]), card_id=state.hand_card_ids[:, 0, 1],
         identity_mask=jnp.asarray([4], jnp.uint32),

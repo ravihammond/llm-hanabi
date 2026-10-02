@@ -373,10 +373,10 @@ def _hidden_donor_boundaries() -> tuple[object, object, game_topology.Topology]:
 
 @pytest.mark.jax
 def test_hidden_secured_donor_cannot_leak_into_owner_relative_trash() -> None:
-    """Check that hidden donors do not reveal private duplicate Trash.
+    """Check that hidden donors do not reveal private duplication.
 
     Project both donor colors for all observers. Compare Bob's possibilities and
-    Trash notes across games, then check that Alice's visible-card deductions
+    Duplicated notes across games, then check that Alice's visible-card deductions
     can differ.
     """
     state, boundaries, topology = _hidden_donor_boundaries()
@@ -390,21 +390,21 @@ def test_hidden_secured_donor_cannot_leak_into_owner_relative_trash() -> None:
         all_outer=True,
         variant_limit=3,
     )
-    trash = views.card_notes.masks[..., hsm_types.CardNoteKind.TRASH]
+    duplicated = views.card_notes.masks[..., hsm_types.CardNoteKind.DUPLICATED]
 
     assert bool(jnp.all(views.variant_active[:, :3]))
     # Bob cannot distinguish the two donors, including when modeling Cathy.
-    assert jnp.array_equal(trash[0, 1], trash[1, 1])
-    assert trash[:, 1, 2, 0].tolist() == [0, 0]
+    assert jnp.array_equal(duplicated[0, 1], duplicated[1, 1])
+    assert duplicated[:, 1, 2, 0].tolist() == [0, 0]
     assert (views.semantic_identity_masks[:, 1, 2, 0] & pair).tolist() == [
         pair,
         pair,
     ]
     # Alice sees the donor, so Cathy's unknown card duplicates its visible
     # identity.
-    assert trash[:, 0, 2, 0].tolist() == [red_one, blue_one]
+    assert duplicated[:, 0, 2, 0].tolist() == [red_one, blue_one]
     # The useful donor never establishes its own redundancy.
-    assert trash[:, 1, 1, 0].tolist() == [0, 0]
+    assert duplicated[:, 1, 1, 0].tolist() == [0, 0]
 
 
 @pytest.mark.jax
@@ -727,11 +727,11 @@ def test_variants_union_support_and_intersect_convention_trash() -> None:
 
     Project the exact and ambiguous Play interpretations and combine their notes
     for display. Check their differing card possibilities and require a useful
-    alternative to prevent an identity from being labeled Trash.
+    alternative to prevent an identity from being labeled Duplicated.
     """
 
     # Compare alternative interpretations and inspect useful support versus certain
-    # Trash.
+    # duplication.
     state, authority, topology = _ambiguous_promise_variants()
     blue_four_five = (1 << 23) | (1 << 24)
     views, _ = authority_lib.project_safe_actions(
@@ -755,9 +755,9 @@ def test_variants_union_support_and_intersect_convention_trash() -> None:
         == blue_four_five
     )
     assert (
-        int(notes[0, 0, 1, int(hsm_types.CardNoteKind.TRASH)] & (1 << 23)) == 0
+        int(notes[0, 0, 1, int(hsm_types.CardNoteKind.DUPLICATED)] & (1 << 23)) == 0
     )
-    assert int(notes[0, 0, 2, int(hsm_types.CardNoteKind.TRASH)]) == 1 << 23
+    assert int(notes[0, 0, 2, int(hsm_types.CardNoteKind.DUPLICATED)]) == 1 << 23
 
 
 def _conditional_duplicate_case(
@@ -824,18 +824,18 @@ def _conditional_duplicate_case(
 
 
 @pytest.mark.parametrize(
-    ("first_supports_red", "second_supports_red", "expected_trash"),
+    ("first_supports_red", "second_supports_red", "expected_duplicated"),
     ((True, False, 1 << 1), (True, True, 0), (False, False, 0)),
     ids=("duplicate-or-impossible", "duplicate-or-useful", "always-impossible"),
 )
 @pytest.mark.jax
 def test_duplicate_trash_is_certain_where_the_identity_is_possible(
-    first_supports_red: bool, second_supports_red: bool, expected_trash: int
+    first_supports_red: bool, second_supports_red: bool, expected_duplicated: int
 ) -> None:
-    """Check Trash only across interpretations that allow the identity.
+    """Check duplication only across interpretations that allow the identity.
 
     Project both controlled interpretations and combine their card notes. Check
-    the target's R2 support in each view, its expected Trash mask, and its
+    the target's R2 support in each view, its expected Duplicated mask, and its
     unchanged literal R2/W1 possibilities.
 
     Args:
@@ -843,10 +843,10 @@ def test_duplicate_trash_is_certain_where_the_identity_is_possible(
             interpretation.
         second_supports_red: Whether the target may be R2 in the second actor
             interpretation.
-        expected_trash: Expected combined Trash identity mask for the target.
+        expected_duplicated: Expected combined Duplicated mask for the target.
     """
 
-    # Inspect duplicate Trash only in interpretations where the identity remains
+    # Inspect duplication only in interpretations where the identity remains
     # possible.
     state, authority, topology = _conditional_duplicate_case(
         first_supports_red, second_supports_red
@@ -860,7 +860,7 @@ def test_duplicate_trash_is_certain_where_the_identity_is_possible(
     assert (
         (views.semantic_identity_masks[0, [0, 2], 0, 1] & (1 << 1)) != 0
     ).tolist() == [first_supports_red, second_supports_red]
-    assert int(notes[0, 0, 1, hsm_types.CardNoteKind.TRASH]) == expected_trash
+    assert int(notes[0, 0, 1, hsm_types.CardNoteKind.DUPLICATED]) == expected_duplicated
     assert int(notes[0, 0, 1, hsm_types.CardNoteKind.GROUNDED]) == (1 << 1) | (
         1 << 15
     )
@@ -1007,10 +1007,10 @@ def _assert_duplicate_discard_ends_early_game(
 
 
 def _assert_retracted_donor_frees_copy(state, authority, topology) -> None:
-    """Check that removing a donor promise clears duplicate Trash.
+    """Check that removing a donor promise clears duplication.
 
     Clear all Good Touch memberships without changing the game state. Project
-    the discard target again and check that it no longer has a Trash identity
+    the discard target again and check that it no longer has a Duplicated identity
     note.
 
     Args:
@@ -1020,7 +1020,7 @@ def _assert_retracted_donor_frees_copy(state, authority, topology) -> None:
         topology: Player, hand, and action sizes for the controlled game.
     """
 
-    # Remove the donor promise and check that its duplicate no longer inherits Trash.
+    # Remove the donor promise and check that its duplicate regains usefulness.
     retracted = state.replace(
         good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits)
     )
@@ -1028,7 +1028,7 @@ def _assert_retracted_donor_frees_copy(state, authority, topology) -> None:
         retracted, authority, jnp.asarray([[1]]), topology
     )
     assert (
-        int(views.card_notes.masks[0, 0, 0, 1, hsm_types.CardNoteKind.TRASH])
+        int(views.card_notes.masks[0, 0, 0, 1, hsm_types.CardNoteKind.DUPLICATED])
         == 0
     )
 
@@ -1041,7 +1041,7 @@ def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
     """Check that removing a donor restores the duplicate's possibilities.
 
     Classify the duplicate's discard, then really discard the promised donor.
-    Check the shifted card's IDs, restored R1 support, and cleared Trash, and
+    Check the shifted card's IDs, restored R1 support, and cleared duplication, and
     verify the separate Early Game and promise-retraction cases.
 
     Args:
@@ -1084,7 +1084,7 @@ def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
     assert classification.violations.tolist() == [[mixed_support]]
     assert int(update.next_state.hand_card_ids[0, 0, 0]) == 1
     assert (
-        int(views.card_notes.masks[0, 0, 0, 0, hsm_types.CardNoteKind.TRASH])
+        int(views.card_notes.masks[0, 0, 0, 0, hsm_types.CardNoteKind.DUPLICATED])
         == 0
     )
     assert int(views.semantic_identity_masks[0, 0, 0, 0]) & 1

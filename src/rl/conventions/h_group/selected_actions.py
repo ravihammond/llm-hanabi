@@ -23,6 +23,7 @@ from rl.conventions.h_group import clue_evidence
 from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import clue_partitions
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import selected_evaluation
 from rl.conventions.h_group import selected_update
 from rl.conventions.h_group import semantic_model
@@ -43,20 +44,6 @@ class PlanningProjection(NamedTuple):
 
     guards: object
     valid: object
-
-
-class PhysicalPlan(NamedTuple):
-    """Keep packed guards with their original parent and child validity positions.
-
-    Attributes:
-        guards: Consumed guard rows shaped [B, MAX_OBSERVER_VARIANTS, H].
-        valid: Original parent and child positions shaped [B, V, 32].
-        failed: Original per-game failures, preserved without their unused guards.
-    """
-
-    guards: object
-    valid: object
-    failed: object
 
 
 class SelectedCarry(NamedTuple):
@@ -82,49 +69,6 @@ class SelectedCarry(NamedTuple):
     baseline_failed: object
     failed: object
     actor: object
-
-
-def _compact_physical(plan, selected):
-    """Store only guards that the completed physical plan will allocate.
-
-    Args:
-        plan: Completed physical children indexed by original parent and child.
-        selected: Parents consumed by the packed allocation, shaped [B, V].
-
-    Returns:
-        At most 32 guards per game, original validity positions, and failures.
-    """
-    # Search has already charged every child to capacity. Failed or unused
-    # plans never allocate children, so their guard payload need not survive.
-    valid = plan.valid & selected[..., None] & ~plan.failed[:, None, None]
-    batch = valid.shape[0]
-    flat = valid.reshape(batch, -1)
-    positions = jnp.cumsum(flat, axis=-1, dtype=jnp.int32) - 1
-    capacity = hsm_types.MAX_OBSERVER_VARIANTS
-    positions = jnp.where(flat, positions, capacity)
-    guards = jnp.zeros((batch, capacity, plan.guards.shape[-1]), plan.guards.dtype)
-    guards = guards.at[jnp.arange(batch)[:, None], positions].set(
-        plan.guards.reshape(batch, -1, plan.guards.shape[-1]), mode="drop"
-    )
-    return PhysicalPlan(guards, valid, plan.failed)
-
-
-def _expand_physical(plan):
-    """Restore physical guards at their unchanged parent and child positions.
-
-    Args:
-        plan: Packed physical guard payload and original validity positions.
-
-    Returns:
-        The existing child-plan interface consumed by shared allocation helpers.
-    """
-    # Stable prefix positions preserve duplicate guards and child ordering.
-    batch = plan.valid.shape[0]
-    positions = jnp.cumsum(plan.valid.reshape(batch, -1), axis=-1) - 1
-    guards = plan.guards[jnp.arange(batch)[:, None], jnp.maximum(positions, 0)]
-    guards = guards.reshape(plan.valid.shape + (plan.guards.shape[-1],))
-    guards = jnp.where(plan.valid[..., None], guards, jnp.uint32(0))
-    return clue_partitions._ChildPlan(guards, plan.valid, plan.failed)
 
 
 def _planning_views(views):
@@ -319,9 +263,9 @@ def _initialize_carry(
     changed = jnp.any(selected, axis=-1)
     independent = clue_partitions._single_parent_outers(inputs)
     current, request = _initialize_search(inputs, selected & independent[:, None])
-    physical = PhysicalPlan(
-        jnp.zeros_like(current.plan.guards[:, 0]),
-        jnp.zeros_like(current.plan.valid), current.plan.overflow,
+    physical = observer_state.ChildPlan(
+        jnp.full_like(current.plan.parents, -1),
+        jnp.zeros_like(current.plan.guards), current.plan.overflow,
     )
     lifecycle, selected_pre, response_parents = selected_update.selected_lifecycle(
         state, work, transition
@@ -341,7 +285,7 @@ def _initialize_carry(
         physical,
         jnp.zeros_like(changed),
         changed,
-        jnp.zeros_like(physical.valid, dtype=jnp.uint32),
+        jnp.zeros_like(physical.parents, dtype=jnp.uint32),
         current,
         request,
         work.result,
@@ -370,17 +314,13 @@ def _finish_packed(carry, meaning, rollback_state):
         Scheduler ready for final evidence, or completed baseline/rollback state.
     """
     # Reuse the existing allocation, literal-only restoration, and rollback rules.
-    refined, failed, memberships = clue_partitions._finish_packed_refinement(
+    refined, failed, memberships, parents = clue_partitions._finish_packed_refinement(
         meaning,
         inputs=carry.inputs,
-        physical=_expand_physical(carry.physical),
+        physical=carry.physical,
         packed=carry.packed,
         memberships=carry.memberships,
-        streamed=clue_partitions._ChildPlan(
-            carry.search.plan.guards,
-            carry.search.plan.valid,
-            carry.search.plan.overflow,
-        ),
+        streamed=carry.search.plan,
         rollback_state=rollback_state,
     )
     final = jnp.any(carry.changed & ~failed)
@@ -388,7 +328,7 @@ def _finish_packed(carry, meaning, rollback_state):
         phase=jnp.where(final, jnp.int32(FINAL), jnp.int32(DONE)),
         query_state=refined,
         query_knowledge=clue_evidence.inherit_parent_knowledge(
-            carry.original_knowledge, memberships
+            carry.original_knowledge, memberships, parents
         ),
         failed=jnp.where(final, failed, failed | carry.baseline_failed),
     )
@@ -405,16 +345,17 @@ def _finish_streamed(carry, rollback_state):
         A packed, final, or completed scheduler state.
     """
     # With no streamed games, preserve the original physical-plan fallback.
-    guards, valid, _, failed = clue_partition_search.result(carry.search)
-    streamed = clue_partitions._ChildPlan(guards, valid, failed)
-    physical = _expand_physical(carry.physical)
+    streamed, _ = clue_partition_search.result(carry.search)
+    physical = carry.physical
     remaining = carry.inputs.selected & ~carry.packed[:, None]
     streamed = jax.lax.cond(
         jnp.any(remaining), lambda: streamed, lambda: physical
     )
+    # Only packed games enter this scratch proof; streamed games keep their
+    # original state even when the abandoned physical search exceeded capacity.
     scratch, memberships = clue_partitions._allocate_children(
         carry.inputs.state,
-        physical,
+        physical._replace(overflow=physical.overflow & carry.packed),
         carry.inputs.selected & carry.packed[:, None],
     )
     carry = carry._replace(
@@ -422,12 +363,10 @@ def _finish_streamed(carry, rollback_state):
         query_state=scratch,
         memberships=memberships,
         query_knowledge=clue_evidence.inherit_parent_knowledge(
-            carry.original_knowledge, memberships
+            carry.original_knowledge, memberships, physical.parents
         ),
         # Search is exhausted; reuse its plan storage for the final result.
-        search=carry.search._replace(plan=carry.search.plan._replace(
-            guards=streamed.guards, valid=streamed.valid, overflow=streamed.failed
-        )),
+        search=carry.search._replace(plan=streamed),
     )
     empty = jnp.zeros_like(carry.inputs.selected)
     return jax.lax.cond(
@@ -449,15 +388,14 @@ def _finish_physical(carry):
         Scheduler prepared to seek its first streamed request.
     """
     # Match the old physical-plan eligibility before any semantic leaf is tested.
-    guards, valid, _, failed = clue_partition_search.result(carry.search)
-    physical = clue_partitions._ChildPlan(guards, valid, failed)
+    physical, _ = clue_partition_search.result(carry.search)
     independent = clue_partitions._single_parent_outers(carry.inputs)
-    packed = independent & ~failed & carry.changed
+    packed = independent & ~physical.overflow & carry.changed
     remaining = carry.inputs.selected & ~packed[:, None]
     current, request = _initialize_search(carry.inputs, remaining)
     return carry._replace(
         phase=jnp.int32(STREAMED),
-        physical=_compact_physical(physical, carry.inputs.selected & packed[:, None]),
+        physical=physical,
         packed=packed,
         search=current,
         request=request,

@@ -9,10 +9,10 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import clue_partitions
+from rl.conventions.h_group import candidate_storage
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import selected_actions
 from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler.runtime import BoundaryRuntime
@@ -240,7 +240,7 @@ def _with_correlated_connections(state, response_kind):
         fields[name] = stored.at[0, :4].set(
             jnp.asarray(entries, dtype=stored.dtype)
         )
-    state = _with_connection_suppliers(state.replace(**fields), response_kind)
+    state = _with_connection_suppliers(candidate_storage.update(state, **fields), response_kind)
 
     # Cathy's separate clued three can support either color of her older four.
     return state.replace(
@@ -287,7 +287,7 @@ def _with_connection_suppliers(state, response_kind):
     fields["route_candidate_card_ids"] = candidates.at[0, :4, 0, 0].set(
         jnp.asarray([3, -1, 3, 9], dtype=jnp.int8)
     ).at[0, 2, 1, 0].set(jnp.int8(9))
-    return state.replace(**fields)
+    return candidate_storage.update(state, **fields)
 
 
 @pytest.mark.jax
@@ -374,34 +374,26 @@ def test_an_older_response_can_explain_playing_the_same_candidate(response_kind)
 
 @pytest.mark.jax
 def test_compact_physical_plan_preserves_allocation_and_inactive_games():
-    """Keep exact child memberships while omitting guards no allocation consumes."""
-    # Compare actual allocation with duplicate children, an unused large plan,
-    # and a failed game whose partial children must never enter stored state.
+    """Keep exact compact memberships and leave inactive or failed games intact."""
+    # Duplicate children stay distinct; inactive and overflowing games cannot
+    # publish their otherwise valid scratch children into the original state.
     _, _, original = _independent_connection_boundary(hsm_types.RouteKind.PLAY)
     state = jax.tree.map(lambda value: jnp.repeat(value, 3, axis=0), original)
-    guards = jnp.broadcast_to(state.variant_guard_masks[:, :, None], (3, 32, 32, 4))
-    valid = jnp.zeros((3, 32, 32), dtype=jnp.bool_)
-    valid = valid.at[:, 0, 0].set(True).at[:, 0, 2].set(True)
-    valid = valid.at[1:, :5, :].set(True)
+    guards = state.variant_guard_masks.at[:, 1].set(state.variant_guard_masks[:, 0])
+    parents = jnp.full((3, 32), -1, dtype=jnp.int8).at[:, :2].set(0)
     failed = jnp.asarray([False, False, True])
-    plan = clue_partitions._ChildPlan(guards, valid, failed)
+    plan = observer_state.ChildPlan(parents, guards, failed)
     selected = jnp.zeros((3, 32), dtype=jnp.bool_).at[0, 0].set(True)
     selected = selected.at[2, 0].set(True)
-    compact = selected_actions._compact_physical(plan, selected)
+    actual, memberships = observer_state.split_child_plan(state, plan, selected)
 
-    # The allocator sees the same selected children, including their original
-    # sparse child positions, and leaves unused or failed games unchanged.
-    enabled = selected & ~failed[:, None]
-    expected = clue_partitions._allocate_children(state, plan, enabled)
-    actual = clue_partitions._allocate_children(
-        state, selected_actions._expand_physical(compact), enabled
-    )
-    for observed, wanted in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
-        assert jnp.array_equal(observed, wanted)
-    assert int(actual[1][0, 0, 0]) != 0
-    assert int(actual[1][0, 0, 2]) != 0
-    assert int(actual[1][0, 0, 0]) != int(actual[1][0, 0, 2])
-    assert jnp.array_equal(compact.failed, failed)
+    assert memberships[0, :2].tolist() == [1, 32]
+    assert not bool(jnp.any(memberships[1:]))
+    assert jnp.array_equal(actual.variant_guard_masks[0, 5], guards[0, 1])
+    assert jnp.array_equal(actual.capacity_overflow, failed)
+    retained = actual.replace(capacity_overflow=state.capacity_overflow)
+    for observed, wanted in zip(jax.tree.leaves(retained), jax.tree.leaves(state)):
+        assert jnp.array_equal(observed[1:], wanted[1:])
 
 
 @pytest.mark.jax
@@ -616,7 +608,7 @@ def test_an_independent_prompt_uses_its_first_supported_original_candidate():
     machine, authority, state = _independent_connection_boundary(
         hsm_types.RouteKind.PROMPT
     )
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_candidate_card_ids=state.route_candidate_card_ids.at[
             0, 2, 0, :2
         ].set(jnp.asarray([1, 3], dtype=jnp.int8)),

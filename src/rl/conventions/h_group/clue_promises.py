@@ -25,6 +25,7 @@ from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import prospective_groups
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import semantic_queries
 from rl.conventions.h_group import trash_semantics
@@ -252,6 +253,9 @@ def _repair_prospective_promises(
         promised=promised,
         promise_capacities=promise_capacities,
         promise_minimums=minimums,
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            grounding.program, grounding.query_coordinates
+        )[:, None],
     )
     return repaired
 

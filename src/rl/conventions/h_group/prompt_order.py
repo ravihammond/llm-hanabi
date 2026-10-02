@@ -8,6 +8,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import prompt_prefix
 
 _COLOR_SUBSET_MASKS = tuple(
     sum(31 << (5 * color) for color in range(5) if subset & (1 << color))
@@ -110,7 +111,7 @@ def _prefix_outcome(prefix, domains, playable, ordinal):
     )
 
 
-def stage_attempts(
+def _live_stage_attempts(
     attempted, selected, required, unavailable, domains, ordinal, later,
 ):
     """Keep a prefix's successful plays paired with all later prerequisites.
@@ -145,3 +146,60 @@ def stage_attempts(
     )
     restrictions = jnp.where(paired & prefix, outcome, restrictions)
     return restrictions, played, outcome | required, count
+
+
+def _historical_stage_attempts(
+    attempted, selected, required, unavailable, domains, ordinal,
+):
+    """Recover each distinct successful prefix from its original board facts.
+
+    Args:
+        attempted: Original eligible candidate positions.
+        selected: Original connector selected in this complete explanation.
+        required: Connector identity prescribed by the retained relation.
+        unavailable: Historical unavailable identities before this stage.
+        domains: Retained domains for the original candidate cards.
+        ordinal: Exact compatible prefix assignment requested by the traversal.
+
+    Returns:
+        Restrictions, played positions, completed identities, and alternative count.
+    """
+    # Historical success requires distinct identities even after usefulness ends.
+    playable = playable_mask(unavailable)
+    restrictions, played = attempt_masks(attempted, selected, required, playable)
+    prefix = played & ~selected
+    exact, completed, count = prompt_prefix.retained_prefix(
+        prefix, domains & restrictions, playable & ~required, ordinal,
+    )
+    restrictions = jnp.where(prefix, exact, restrictions)
+    return restrictions, played, completed | required, count
+
+
+def stage_attempts(
+    attempted, selected, required, unavailable, domains, ordinal, later,
+    *, historical=False,
+):
+    """Apply live response safety or preserve an exact historical relation.
+
+    Args:
+        attempted: Supplier-eligible, unconsumed original candidate positions.
+        selected: Chosen connector position.
+        required: Connector identity prescribed by the route.
+        unavailable: Identities unavailable before the applicable stage boundary.
+        domains: Retained domains for original candidate positions.
+        ordinal: Selected prefix alternative in deterministic traversal order.
+        later: Whether a live stage has another prerequisite after it.
+        historical: Whether the relation describes previously established facts.
+
+    Returns:
+        Restrictions, played positions, completed identities, and alternative count.
+    """
+    # Ordinary callers retain their existing inexpensive live calculation.
+    arguments = (attempted, selected, required, unavailable, domains, ordinal)
+    if historical is False:
+        return _live_stage_attempts(*arguments, later)
+    return jax.lax.cond(
+        historical,
+        lambda: _historical_stage_attempts(*arguments),
+        lambda: _live_stage_attempts(*arguments, later),
+    )

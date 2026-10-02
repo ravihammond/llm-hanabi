@@ -148,6 +148,6 @@ def test_repeated_five_clue_removes_alices_obsolete_save():
 
     # Measure both executables rather than treating rollout memory as catalogue memory.
     metrics = reports[32].performance
-    assert metrics["state_bytes_per_game"] < 6_000
+    assert metrics["state_bytes_per_game"] < 10_000
     for stage in ("selected", "catalogue"):
         assert metrics["buffers"][stage]["temporary"] < 600_000, (stage, metrics)

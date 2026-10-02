@@ -6,6 +6,7 @@
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import grounding_support
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import matching_paths
@@ -49,7 +50,10 @@ def _slot_domains(
     )
     eligible = (
         problem.card_valid[None, :]
-        & problem.promised[None, :]
+        & grounding_support.useful_copy_charge(
+            problem.promised[None, :], identities[:, None],
+            problem.publicly_useful_bits,
+        )
         & ((problem.domains[None, :] & identity_bits[:, None]) != 0)
     )
     slot_domains = mask_reductions.union(
@@ -81,6 +85,7 @@ def demand_problem(problem):
         jnp.zeros((card_count,), dtype=jnp.bool_),
         jnp.ones((hsm_types.NUM_IDENTITIES,), dtype=jnp.int8),
         jnp.zeros((hsm_types.NUM_IDENTITIES,), dtype=jnp.int8),
+        hsm_types.FULL_IDENTITY_MASK,
     )
     return demand, identities
 

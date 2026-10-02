@@ -19,6 +19,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import (
     conditional_finesse,
     copy_grounding,
+    grounding_support,
     hsm_types,
 )
 
@@ -100,26 +101,28 @@ def _promise_capacity(
     outside &= (
         players[None, None, None, :] != modeled_owners[None, None, :, None]
     )
-    visible_cards = promised & outside[..., None]
     physical = physical_domains[:, None, None]
+    visible_cards = promised & outside[..., None]
     # Contract card positions directly instead of expanding every frame by
     # identity. At most 25 cards contribute, so signed-byte counts stay exact.
+    live = grounding_support.useful_copy_charge(
+        jnp.asarray(True), jnp.arange(hsm_types.NUM_IDENTITIES),
+        ~unreachable[:, None],
+    )
     exact = (
-        physical_domains[..., None] == hsm_types.IDENTITY_BITS
+        (physical_domains[..., None] == hsm_types.IDENTITY_BITS)
+        & live[:, None, None]
     ).astype(jnp.int8)
     visible = jnp.einsum(
         "bvmph,bphi->bvmi", visible_cards.astype(jnp.int8), exact
     )
 
-    # Every visible positive fact must fit the observed card. Weak evidence
-    # neither reserves a useful copy nor requires that identity to remain useful.
+    # Every retained identity fact must fit the observed card. A strong dead
+    # identity still supplies evidence, but does not reserve a useful copy.
     # Empty hand positions have no physical identity to check against a fact.
     allowed = (local & physical) != 0
-    useful = (physical & unreachable[:, None, None, None, None]) == 0
     present = outside[..., None] & (physical != 0)
-    invalid = jnp.any(
-        (present & ~allowed) | (visible_cards & ~(allowed & useful)), axis=(3, 4)
-    )
+    invalid = jnp.any(present & ~allowed, axis=(3, 4))
     feasible = jnp.all(visible <= 1, axis=-1) & ~invalid
     return jnp.maximum(jnp.int8(1) - visible, jnp.int8(0)), feasible, visible
 
@@ -212,7 +215,6 @@ def conditioned_frames(
     grid: AssignmentFrames,
     literal: copy_grounding.GroundedDomains,
     raw: hsm_types.PromiseProjection,
-    trash: jax.Array,
     physical_domains: jax.Array,
     unreachable: jax.Array,
     omitted_card_ids: jax.Array | None = None,
@@ -222,7 +224,7 @@ def conditioned_frames(
 
     Read the outer observer's card restrictions and apply its hand guards,
     except for an omitted target. Join them with the modeled player's
-    restrictions and remove Trash identities from promised useful cards. Count
+    restrictions while preserving learned identities that became Trash. Count
     outside visible promises to update the useful-copy limits and required
     counts.
 
@@ -231,7 +233,6 @@ def conditioned_frames(
         grid: Literal joint frames with domains shaped [B, V, M, 2H].
         literal: Exact literal grounding for the same frames.
         raw: Compiled promises with hand fields shaped [B, V, P, H].
-        trash: Packed unusable identities broadcastable to [B, V, P].
         physical_domains: Exact physical identity masks shaped [B, P, H].
         unreachable: Publicly unusable identity masks shaped [B].
         omitted_card_ids: Optional Stable Card IDs shaped [B]; remove an omitted
@@ -250,7 +251,7 @@ def conditioned_frames(
     """
     modeled_owners = _owner_seats(raw, modeled_owners)
     domains, promised, safe_outer = _frame_restrictions(
-        state, grid, literal, raw, trash, omitted_card_ids, modeled_owners
+        state, grid, literal, raw, omitted_card_ids, modeled_owners
     )
     responses = conditional_finesse.project_pending(
         state, grid, domains, physical_domains, omitted_card_ids
@@ -270,15 +271,15 @@ def conditioned_frames(
 
     # Visible and hidden promises must charge the same established useful cards.
     promise_capacities, visible_feasible, visible = _promise_capacity(
-        local,
-        frame_promised,
-        physical_domains,
-        safe_outer,
-        unreachable,
-        modeled_owners,
+        local, frame_promised, physical_domains,
+        safe_outer, unreachable, modeled_owners,
     )
     promise_minimums = jnp.maximum(
         raw.promise_minimums[:, :, None] - visible, jnp.int8(0)
+    )
+    promise_minimums = jnp.where(
+        (unreachable[:, None, None, None] & hsm_types.IDENTITY_BITS) == 0,
+        promise_minimums, jnp.int8(0),
     )
     return (
         domains,
@@ -292,7 +293,7 @@ def conditioned_frames(
 
 
 def _frame_restrictions(
-    state, grid, literal, raw, trash, omitted_card_ids, modeled_owners
+    state, grid, literal, raw, omitted_card_ids, modeled_owners
 ):
     """Combine existing promises and observer guards in each joint hand frame.
 
@@ -301,7 +302,6 @@ def _frame_restrictions(
         grid: Joint observer-owner assignment geometry.
         literal: Exact literal support on those frame positions.
         raw: Existing unconditional hand promises.
-        trash: Identities unavailable as useful copies.
         omitted_card_ids: Optional targets exempt from their own guard.
         modeled_owners: Absolute seats represented by the frame-owner axis [M].
 
@@ -334,8 +334,6 @@ def _frame_restrictions(
     )
     owner_promised = jnp.take(raw.promised, modeled_owners, axis=2)
     promised = jnp.concatenate((outer_promised, owner_promised), axis=-1)
-    eligible = literal.identity_masks & local
-    domains = eligible & jnp.where(
-        promised, ~trash[..., None], jnp.bitwise_not(jnp.uint32(0))
-    )
+    # Usefulness can expire without widening the card's learned identity set.
+    domains = literal.identity_masks & local
     return domains, promised, safe_outer

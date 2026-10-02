@@ -3,9 +3,10 @@
 
 """Enumerate bounded, complete choices of retained conditional Clue Groups.
 
-Choices select Route prescriptions and original prerequisite candidates. They
-never assign hidden card identities or allocate persistent observer variants.
-The caller compiles each complete choice through the existing promise machinery.
+Choices select Route prescriptions, original prerequisite candidates, and the
+safe prefix assignments required by retained conditions. They allocate no
+concrete-hand table or persistent observer variants. The caller compiles each
+complete choice through the existing promise machinery.
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import promise_records
 from rl.conventions.h_group import prompt_order
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 
 MAX_COMBINATIONS = 256
@@ -99,7 +102,7 @@ def pending_membership_union(state, membership):
     """
     # A pending member proves that its group needs repair. Asking whether one
     # exists does not require propagating that status to its sibling Routes.
-    pending = jnp.any(route_state.remaining_prerequisites(state), axis=-1)
+    pending = jnp.any(route_state.evidence_prerequisites(state), axis=-1)
     shape = (pending.shape[0],) + (1,) * (membership.ndim - 2) + (pending.shape[-1],)
     return mask_reductions.union(
         jnp.where(pending.reshape(shape), membership, jnp.zeros_like(membership)), -1
@@ -118,7 +121,7 @@ def conditional_membership(state, membership):
     """
     # A ready Play remains an alternative to its sibling's pending Finesse.
     # Once every supplier finishes, ordinary focus unions suffice again.
-    supplier = jnp.any(route_state.remaining_prerequisites(state), axis=-1)
+    supplier = jnp.any(route_state.evidence_prerequisites(state), axis=-1)
     shape = (
         (state.route_group_id.shape[0],) + (1,) * (membership.ndim - 2) + (-1,)
     )
@@ -143,7 +146,7 @@ def _card_domains(state, frame_cards, domains, physical):
     # Hide the complete joint frame before any supplier is checked.
     hand_ids = state.hand_card_ids[0].reshape(-1)
     slots = jnp.where(hand_ids >= 0, hand_ids, hsm_types.MAX_CARDS)
-    stable = jnp.zeros((hsm_types.MAX_CARDS,), dtype=jnp.uint32)
+    stable = observer_state.retained_public_constants(state)[0]
     stable = stable.at[slots].set(physical.reshape(-1), mode="drop")
     slots = jnp.where(frame_cards >= 0, frame_cards, hsm_types.MAX_CARDS)
     stable = stable.at[slots].set(domains, mode="drop")
@@ -185,7 +188,7 @@ def _candidate_window(cards, indices, counts, kinds):
     # Draws never enter the original window; a finesse names one position.
     positions = jnp.arange(cards.shape[-1])
     retained = route_state.retained_candidates(cards, indices, counts)
-    designated = kinds == int(hsm_types.RouteKind.FINESSE)
+    designated = (kinds & hsm_types.ROUTE_KIND_MASK) == int(hsm_types.RouteKind.FINESSE)
     return retained & (~designated[..., None] | (positions == indices[..., None]))
 
 
@@ -211,7 +214,7 @@ def _route_candidate_choices(
     safe = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     kinds = state.route_prerequisite_kinds[0, row]
     retained = _candidate_window(
-        cards, state.route_candidate_indices[0, row], state.route_candidate_counts[0, row], kinds
+        cards, route_constraints.starts(state)[0, row], state.route_candidate_counts[0, row], kinds
     )
     matches = (
         stable[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
@@ -219,9 +222,14 @@ def _route_candidate_choices(
     supplier_eligible = retained & (
         owner_domains[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
     ).astype(jnp.bool_)
+    prompt = route_constraints.prompt_stages(state)[0, row]
+    historical = route_constraints.stages(state)[0, row]
+    # Original eligibility is encoded by the saved candidate window. A later
+    # literal clue must not erase the safety condition on a preceding attempt.
+    supplier_eligible = jnp.where(historical[..., None], retained, supplier_eligible)
     eligible = supplier_eligible & matches
-    prompt = kinds == int(hsm_types.RouteKind.PROMPT)
     attempted = supplier_eligible & (stable[safe] != 0) & prompt[..., None]
+    eligible &= route_constraints.eligible(state)[0, row]
     visible = eligible & ~hidden[safe]
     first_visible = visible & (jnp.cumsum(visible, axis=-1) == 1)
     candidates = jnp.where(
@@ -229,13 +237,15 @@ def _route_candidate_choices(
     )
     counts = jnp.sum(candidates, axis=-1)
     required = pending & (
-        kinds != int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+        ((kinds & hsm_types.ROUTE_KIND_MASK) != int(hsm_types.RouteKind.CONDITIONAL_FINESSE))
+        | historical
     )
     if omitted_card_id is not None:
-        # Omission removes the original group's existential requirement. It
-        # does not delete the target and force another card to replace it.
+        # Omit only a supported supplier's own claim. Original prefix geometry
+        # can retain positions that no longer supply this stage's identity.
         contains_target = jnp.any(
-            retained & (cards == omitted_card_id) & (cards >= 0), axis=-1
+            retained & route_constraints.eligible(state)[0, row]
+            & (cards == omitted_card_id) & (cards >= 0), axis=-1
         )
         required &= ~contains_target
     bits = jnp.uint8(1) << jnp.arange(cards.shape[-1], dtype=jnp.uint8)
@@ -263,7 +273,7 @@ def _candidate_choices(state, stable, hidden, omitted_card_id, owner_domains):
         contribute no candidates and keep neutral stage counts of one.
     """
     # Preserve every active row, even when its focus cannot satisfy this frame.
-    pending = route_state.remaining_prerequisites(state)[0]
+    pending = route_state.evidence_prerequisites(state)[0]
     zeros = jnp.zeros(pending.shape, jnp.uint8)
 
     def prepare(row, accumulated):
@@ -369,7 +379,7 @@ def prepare_choices(
     # Count only structurally possible prescriptions; matching will check their
     # joint physical and useful-copy compatibility after a whole choice exists.
     membership = state.route_variant_bits[0] != 0
-    pending = jnp.any(route_state.remaining_prerequisites(state)[0], axis=-1)
+    pending = jnp.any(route_state.evidence_prerequisites(state)[0], axis=-1)
     stable, hidden = _card_domains(state, frame_cards, domains, physical)
     if independent is None:
         independent = jnp.full(stable.shape, hsm_types.FULL_IDENTITY_MASK)
@@ -463,11 +473,17 @@ def _choose_stage(position, carry, state, plan, route, outcomes, group_row):
     later = jnp.any((plan.candidate_bits[route] != 0) & (
         jnp.arange(plan.stage_counts.shape[-1]) > position
     ))
+    historical = route_constraints.stages(state)[0, route, position]
+    unavailable = jnp.where(
+        historical,
+        state.route_constraint_unavailable[0, route] & hsm_types.FULL_IDENTITY_MASK,
+        plan.unavailable,
+    )
     restrictions, played, advanced, alternatives = prompt_order.stage_attempts(
         attempted, selected, required, prompt_order.stage_unavailable_mask(
-            state, route, position, plan.unavailable | completed
+            state, route, position, unavailable | completed
         ),
-        domains, outcomes[group_row, position], later,
+        domains, outcomes[group_row, position], later, historical=historical,
     )
     # Original candidates are unique within a stage; absent and visible entries
     # receive distinct dropped indices instead of overwriting hidden restrictions.
@@ -594,6 +610,10 @@ def has_prefix_alternatives(state, plan):
         (plan.candidate_bits != 0)[:, None] & (stages[None] > stages[:, None]),
         axis=-1,
     )
-    return jnp.any((plan.membership & plan.conditional)[:, None] & later & (plan.stage_counts > 1) & (
-        state.route_prerequisite_kinds[0] == int(hsm_types.RouteKind.PROMPT)
-    ))
+    needs_outcomes = (later & (plan.stage_counts > 1)) | (
+        route_constraints.stages(state)[0] & (plan.attempted_bits != 0)
+    )
+    return jnp.any(
+        (plan.membership & plan.conditional)[:, None]
+        & needs_outcomes & route_constraints.prompt_stages(state)[0]
+    )

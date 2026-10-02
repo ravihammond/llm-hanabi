@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import matching_minimums
 from rl.conventions.h_group import matching_paths
 
@@ -104,7 +105,8 @@ def _original_grounding(domains, valid, capacities, **options):
         options.get("promise_capacities"), minimums,
     )
     leading, count, *arrays = copy_grounding._flatten_inputs(
-        domains, valid, capacities, *promises
+        domains, valid, capacities, *promises,
+        jnp.full(domains.shape[:-1], hsm_types.FULL_IDENTITY_MASK),
     )
     solve = functools.partial(
         _original_frame, seed_minimums=minimums is not None,

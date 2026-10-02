@@ -51,7 +51,7 @@ def _stage_promises(view, pre, plan):
     masks = jnp.where(
         jnp.any(newly_useful, axis=-1), plan.prerequisite_masks, jnp.uint32(0)
     )
-    candidate_trash = trash_semantics.trash_identity_mask(view, cards)
+    candidate_trash = trash_semantics.expendable_identity_mask(view, cards)
     trash = mask_reductions.union(
         jnp.where(newly_useful, candidate_trash, jnp.uint32(0)), axis=-1
     )

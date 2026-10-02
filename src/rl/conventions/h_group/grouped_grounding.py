@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 from jax.custom_batching import custom_vmap
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import card_notes
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import deferred_finesse
@@ -32,6 +33,7 @@ from rl.conventions.h_group import promise_ledger
 from rl.conventions.h_group import promise_records
 from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
+from rl.conventions.h_group import route_constraints
 
 
 @custom_vmap
@@ -155,12 +157,13 @@ def prepare_query_bank(state, game, variant):
         padding = ((0, 0), (0, count)) + ((0, 0),) * (values.ndim - 2)
         # Temporary facts inherit the same strong default as persistent empty rows.
         fill = -1 if name in absent_fields else (
-            1 if name == "good_touch_requires_useful_copy" else 0
+            int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+            if name == "good_touch_evidence_kind" else 0
         )
         additions[name] = jnp.pad(
             values, padding, constant_values=fill
         )
-    return bank.replace(**additions)
+    return candidate_storage.update(bank, **additions)
 
 
 def repair_query_frame(
@@ -195,7 +198,7 @@ def repair_query_frame(
     Returns:
         GroupedSupport by default, or (feasible, overflow) Boolean scalars when
         feasibility_only is true. Response queries return (GroupedSupport,
-        first_witness_groups). Every mode checks the complete plan's capacity.
+        explaining_groups). Every mode checks the complete plan's capacity.
     """
     # Normalize metadata and discard unused witness fields before specializing.
     target = jnp.int32(-2) if omitted_card_id is None else jnp.asarray(
@@ -251,8 +254,9 @@ def _supported_candidate_bits(state, row, pending, stable):
     safe = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     positions = jnp.arange(cards.shape[-1])
     retained = route_state.retained_candidates(
-        cards, state.route_candidate_indices[0, row], state.route_candidate_counts[0, row]
+        cards, route_constraints.starts(state)[0, row], state.route_candidate_counts[0, row]
     )
+    retained &= route_constraints.eligible(state)[0, row]
     supported = (
         stable[safe] & state.route_prerequisite_identity_masks[0, row, :, None]
     ) != 0
@@ -278,7 +282,7 @@ def _route_support(state, frame_cards, support, physical, selected):
     stable, _ = group_choices._card_domains(state, frame_cards, support, physical)
     focus = jnp.clip(state.route_focus_card_id[0], 0, hsm_types.MAX_CARDS - 1)
     focus_masks = jnp.where(selected, stable[focus] & state.route_identity_mask[0], 0)
-    pending = route_state.remaining_prerequisites(state)[0]
+    pending = route_state.evidence_prerequisites(state)[0]
     active = selected & (focus_masks != 0) & jnp.any(pending, axis=-1)
     empty = jnp.zeros(pending.shape, jnp.uint8)
 
@@ -335,7 +339,6 @@ def _repair_choice(
             grid,
             literal,
             raw,
-            unreachable[:, None, None],
             physical,
             unreachable,
             omitted_card_ids=omitted,
@@ -346,6 +349,7 @@ def _repair_choice(
     repaired = _repair_choice_support(
         grid, literal, domains, promised, capacities, minimums, visible,
         project_duplicate_trash,
+        (~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
     )
     useful = None if not project_duplicate_trash else _useful_card_support(
         chosen, grid, raw, repaired, unreachable
@@ -354,13 +358,14 @@ def _repair_choice(
         useful = _positive_absence_support(
             chosen, grid, raw, physical, owner, domains, promised, capacities,
             minimums, repaired, useful,
+            (~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
         )
     return repaired, useful, raw.reason_masks[..., int(hsm_types.CardNoteKind.FINESSE)]
 
 
 def _positive_absence_support(
     state, grid, raw, physical, owner, domains, promised, capacities,
-    minimums, repaired, useful,
+    minimums, repaired, useful, publicly_useful_bits,
 ):
     """Refine absence inside one complete choice before alternative unions.
 
@@ -376,6 +381,7 @@ def _positive_absence_support(
         minimums: Required strong useful-copy counts.
         repaired: Complete ordinary support and its matching seed.
         useful: Strong-only absence masks [C].
+        publicly_useful_bits: Packed public live identities on frame axes.
 
     Returns:
         Absence support [C] accounting for weak and strong positive sources.
@@ -393,11 +399,13 @@ def _positive_absence_support(
         Returns:
             Masks with the current target's exact weak-positive comparison.
         """
+        # Hold this target apart while testing whether the other cards cover it.
         target = (positions == card) & grid.valid
         absent = identity_coverage.refine_absence(
             domains, grid.valid, grid.capacities, promised, capacities, minimums,
             repaired.feasible, repaired.matching, target,
             jnp.broadcast_to(useful[card], repaired.feasible.shape), weak, visible,
+            publicly_useful_bits,
         )
         return result.at[card].set(absent[0, 0, 0])
 
@@ -411,7 +419,7 @@ def _positive_absence_support(
 
 def _repair_choice_support(
     grid, literal, domains, promised, capacities, minimums, visible,
-    project_duplicate_trash,
+    project_duplicate_trash, publicly_useful_bits,
 ):
     """Reuse an unchanged scalar literal witness or repair its full constraints.
 
@@ -424,6 +432,7 @@ def _repair_choice_support(
         minimums: Required useful-copy lower bounds.
         visible: Whether visible promises agree with the physical hands.
         project_duplicate_trash: Whether additional useful support is requested.
+        publicly_useful_bits: Packed public live identities on frame axes.
 
     Returns:
         Exact support, feasibility, matching, and optional duplicate masks.
@@ -452,6 +461,7 @@ def _repair_choice_support(
             domains, grid.valid, grid.capacities, feasible, literal.matching,
             max_repairs=domains.shape[-1], promised=promised,
             promise_capacities=capacities, promise_minimums=minimums,
+            publicly_useful_bits=publicly_useful_bits,
             project_duplicate_trash=project_duplicate_trash,
         ),
     )
@@ -565,30 +575,29 @@ def _union_choice(
 
 
 def _union_response(
-    accumulated, repaired, focus, candidates, selected, supports, keys,
+    accumulated, repaired, focus, candidates, selected, supports,
     require_response=True, deferred_candidates=None,
 ):
-    """Remember which first responding group can explain a complete choice.
+    """Remember every prescription explaining a feasible complete choice.
 
     Args:
-        accumulated: Ordinary support and feasible first-witness group flags.
+        accumulated: Ordinary support and feasible response prescription flags.
         repaired: Complete matching result after applying the response filter.
         focus: Supported focus identities for this complete choice.
         candidates: Supported original candidate positions for this choice.
         selected: Route alternatives chosen together.
         supports: Original prescriptions of the successful response.
-        keys: Original clue-group keys for each route.
-        require_response: Whether first-witness groups belong to this request.
+        require_response: Whether response prescriptions belong to this request.
         deferred_candidates: Optional agreed supplier candidates for this choice.
 
     Returns:
-        Unioned support and feasible first-witness groups on original route rows.
+        Unioned support and feasible responding prescriptions on original rows.
     """
-    # Ordering the witnesses partitions the event without a Cartesian expansion.
+    # A choice can justify the play through several groups. Preserve every reason
+    # before later partitioning the retained disjunction in a deterministic order.
     normal, witnesses = accumulated
-    first = jnp.min(jnp.where(selected & supports, keys, jnp.iinfo(jnp.int32).max))
     feasible = repaired.feasible[0, 0, 0]
-    witnesses |= supports & (keys == first) & feasible & require_response
+    witnesses |= selected & supports & feasible & require_response
     return _union_choice(
         normal, repaired, focus, candidates, None,
         deferred_candidates=deferred_candidates,
@@ -652,7 +661,7 @@ def _repair_combination(
     if supporting_routes is not None:
         return _union_response(
             accumulated, repaired, focus, candidates, selected,
-            supporting_routes, plan.keys, require_response, deferred,
+            supporting_routes, require_response, deferred,
         )
     observations = None
     if accumulated.observation_masks is not None:
@@ -732,7 +741,7 @@ def _repair_frame(
 
     Returns:
         GroupedSupport, Boolean (feasible, overflow) for existence queries, or
-        (GroupedSupport, first_witness_groups) for response queries. Traversal
+        (GroupedSupport, explaining_groups) for response queries. Traversal
         overflow clears support and feasibility in every mode.
     """
     # Use original literal support to avoid inheriting a rejected alternative's
@@ -788,7 +797,7 @@ def _has_witness(support, feasibility_only, response_query):
     Args:
         support: Boolean, ordinary support, or response support.
         feasibility_only: Whether support is already a Boolean.
-        response_query: Whether support also carries first-witness groups.
+        response_query: Whether support also carries explaining groups.
 
     Returns:
         Whether a complete matching witness has been found.
@@ -808,7 +817,7 @@ def _complete_support(support, empty, overflow, feasibility_only, response_query
         empty: Matching empty result for this query kind.
         overflow: Whether the complete traversal exceeded capacity.
         feasibility_only: Whether this query returns Boolean feasibility.
-        response_query: Whether support includes first-witness groups.
+        response_query: Whether support includes explaining groups.
 
     Returns:
         The original query result shape with atomic overflow handling.

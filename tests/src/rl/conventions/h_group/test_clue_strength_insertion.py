@@ -101,8 +101,10 @@ def test_group_insertion_preserves_positive_masks_and_observer_strengths():
     assert state.good_touch_card_id[0, occupied].tolist() == [focus, side, side]
     assert state.good_touch_identity_mask[0, occupied].tolist() == [4, 3, 3]
     assert state.good_touch_variant_bits[0, occupied].tolist() == [3, 1, 2]
-    assert state.good_touch_requires_useful_copy[0, occupied].tolist() == [
-        False, False, True
+    assert state.good_touch_evidence_kind[0, occupied].tolist() == [
+        int(hsm_types.EvidenceKind.WEAK_POSITIVE),
+        int(hsm_types.EvidenceKind.WEAK_POSITIVE),
+        int(hsm_types.EvidenceKind.STRONG_POSITIVE),
     ]
     assert not bool(state.capacity_overflow[0])
 

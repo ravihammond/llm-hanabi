@@ -41,6 +41,7 @@ class MatchingProblem(NamedTuple):
         promised: Useful-copy flags shaped [N].
         promise_capacities: Useful-copy upper counts shaped [25].
         promise_minimums: Useful-copy lower counts shaped [25].
+        publicly_useful_bits: Scalar packed publicly live identities.
     """
 
     domains: jax.Array
@@ -49,6 +50,7 @@ class MatchingProblem(NamedTuple):
     promised: jax.Array
     promise_capacities: jax.Array
     promise_minimums: jax.Array
+    publicly_useful_bits: jax.Array
 
 
 def _search_tables(
@@ -85,6 +87,7 @@ def _search_tables(
         matching,
         promise_loads,
         card_bits,
+        problem.publicly_useful_bits,
     )
     # Search filters displaced cards; residual closure filters incoming cards.
     valid_cards = mask_reductions.union(
@@ -97,6 +100,7 @@ def _search_tables(
         loads,
         problem.promise_capacities,
         promise_loads,
+        problem.publicly_useful_bits,
     )
     free = problem.domains & free_by_type[problem.promised.astype(jnp.int32)]
     return neighbors & valid_cards, free
@@ -272,7 +276,9 @@ def _path_card(
     safe_identity = jnp.clip(identity, 0, hsm_types.NUM_IDENTITIES - 1)
     identity_bit = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
     terminal = (loads[safe_identity] < problem.capacities[safe_identity]) & (
-        promise_loads[safe_identity] + problem.promised.astype(jnp.int8)
+        promise_loads[safe_identity] + grounding_support.useful_copy_charge(
+            problem.promised, safe_identity, problem.publicly_useful_bits
+        ).astype(jnp.int8)
         <= problem.promise_capacities[safe_identity]
     )
     replacement = grounding_support.replacement_allowed(
@@ -282,6 +288,7 @@ def _path_card(
         problem.promise_capacities,
         problem.promise_minimums,
         promise_loads,
+        problem.publicly_useful_bits,
     )
     typed = jnp.where(step == 0, terminal, replacement)
     candidates = layers[depth] & mask_reductions.union(
@@ -356,7 +363,8 @@ def _flip_path(
 
 
 def _matching_load_deltas(
-    before: jax.Array, after: jax.Array, promised: jax.Array
+    before: jax.Array, after: jax.Array, promised: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Count how physical and useful-copy loads change between assignments.
 
@@ -367,7 +375,8 @@ def _matching_load_deltas(
     Args:
         before: Assignments before the path shaped [N], negative if unmatched.
         after: Assignments after the path with the same shape.
-        promised: Fixed useful-copy flags shaped [N].
+        promised: Fixed strong-evidence flags shaped [N].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         A tuple (physical_delta, useful_delta), each int8 [25]. Nonnegative
@@ -384,7 +393,10 @@ def _matching_load_deltas(
     new_membership = (after[:, None] >= 0) & (new[:, None] == identities)
     delta = new_membership.astype(jnp.int8) - old_membership.astype(jnp.int8)
     physical = jnp.sum(delta, axis=0, dtype=jnp.int8)
-    useful = jnp.sum(delta * promised[:, None], axis=0, dtype=jnp.int8)
+    charges = grounding_support.useful_copy_charge(
+        promised[:, None], identities, publicly_useful_bits
+    )
+    useful = jnp.sum(delta * charges, axis=0, dtype=jnp.int8)
     return physical, useful
 
 
@@ -439,7 +451,7 @@ def _apply_augmenting_path(
         (matching, endpoint, jnp.asarray(False)),
     )
     physical_delta, useful_delta = _matching_load_deltas(
-        matching, updated, problem.promised
+        matching, updated, problem.promised, problem.publicly_useful_bits
     )
     return updated, loads + physical_delta, promise_loads + useful_delta
 

@@ -27,6 +27,22 @@ from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 
 
+def useful_copy_charge(strong, identities, publicly_useful_bits):
+    """Decide whether assigned identities reserve a useful copy.
+
+    Args:
+        strong: Strong evidence flags on broadcast-compatible coordinates.
+        identities: Assigned identity indices on those coordinates.
+        publicly_useful_bits: Packed publicly live identities for this frame.
+
+    Returns:
+        Boolean charges for strong assignments whose identities remain useful.
+    """
+    # A dead identity still occupies its physical copy, but no useful copy.
+    identity_bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    return strong & ((publicly_useful_bits & identity_bits) != 0)
+
+
 def replacement_allowed(
     identities: jax.Array,
     incoming_promised: jax.Array,
@@ -34,6 +50,7 @@ def replacement_allowed(
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
     promise_loads: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Check whether replacing a card keeps useful-copy counts in range.
 
@@ -51,6 +68,7 @@ def replacement_allowed(
         promise_capacities: Useful-copy upper counts shaped [25].
         promise_minimums: Useful-copy lower counts shaped [25].
         promise_loads: Current assigned useful-copy counts shaped [25].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         Boolean permission on the broadcast query shape after subtracting the
@@ -65,8 +83,12 @@ def replacement_allowed(
     )
     load = (
         promise_loads[safe]
-        - displaced_promised.astype(jnp.int8)
-        + incoming_promised.astype(jnp.int8)
+        - useful_copy_charge(
+            displaced_promised, safe, publicly_useful_bits
+        ).astype(jnp.int8)
+        + useful_copy_charge(
+            incoming_promised, safe, publicly_useful_bits
+        ).astype(jnp.int8)
     )
     return (promise_minimums[safe] <= load) & (load <= promise_capacities[safe])
 
@@ -78,6 +100,7 @@ def terminal_identities(
     loads: jax.Array,
     promise_capacities: jax.Array,
     promise_loads: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Find allowed identities with room for another card.
 
@@ -93,6 +116,7 @@ def terminal_identities(
         loads: Current assigned physical-copy counts shaped [25].
         promise_capacities: Maximum useful copies shaped [25].
         promise_loads: Current assigned useful-copy counts shaped [25].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         Packed identities on the broadcast query shape, intersected with domain,
@@ -101,8 +125,11 @@ def terminal_identities(
 
     # Compare current physical loads with the available copies and check whether the
     # incoming card fits the useful-copy maximum.
+    charges = useful_copy_charge(
+        is_promised, jnp.arange(hsm_types.NUM_IDENTITIES), publicly_useful_bits
+    )
     available = (loads < capacities) & (
-        promise_loads + is_promised.astype(jnp.int8) <= promise_capacities
+        promise_loads + charges.astype(jnp.int8) <= promise_capacities
     )
     available_mask = identity_masks.pack_membership(available)
     return domain & available_mask
@@ -117,6 +144,7 @@ def _terminating_card_bits(
     loads: jax.Array,
     promise_loads: jax.Array,
     card_bits: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Find present cards that can take an unused copy.
 
@@ -133,6 +161,7 @@ def _terminating_card_bits(
         loads: Current assigned physical-copy counts shaped [25].
         promise_loads: Current assigned useful-copy counts shaped [25].
         card_bits: Uint32 single-card bits shaped [N].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         A scalar uint32 card-membership mask for valid cards with an allowed
@@ -148,6 +177,7 @@ def _terminating_card_bits(
         loads,
         promise_capacities,
         promise_loads,
+        publicly_useful_bits,
     )
     promised_free = terminal_identities(
         all_identities,
@@ -156,6 +186,7 @@ def _terminating_card_bits(
         loads,
         promise_capacities,
         promise_loads,
+        publicly_useful_bits,
     )
     can_terminate = jnp.where(promised, promised_free, unpromised_free)
     return mask_reductions.union(
@@ -175,6 +206,7 @@ def alternating_card_edges(
     matching: jax.Array,
     promise_loads: jax.Array,
     card_bits: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Find which assigned cards each incoming card can replace.
 
@@ -191,6 +223,7 @@ def alternating_card_edges(
             unmatched.
         promise_loads: Current assigned useful-copy counts shaped [25].
         card_bits: Uint32 single-card bits shaped [N].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         Uint32 neighbor masks shaped [N], where bit j in row i permits card i to
@@ -211,6 +244,7 @@ def alternating_card_edges(
         promise_capacities,
         promise_minimums,
         promise_loads,
+        publicly_useful_bits,
     )
     # Row i is the incoming card; column j is the current identity owner.
     edges = (
@@ -232,6 +266,7 @@ def _alternating_reach(
     matching: jax.Array,
     promise_loads: jax.Array,
     card_bits: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Find every card reachable through allowed replacements.
 
@@ -248,6 +283,7 @@ def _alternating_reach(
         matching: Current assignments shaped [N], -1 if unmatched.
         promise_loads: Current assigned useful-copy counts shaped [25].
         card_bits: Uint32 single-card bits shaped [N].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         Packed reachable-card masks shaped [N], including each valid source
@@ -264,6 +300,7 @@ def _alternating_reach(
         matching,
         promise_loads,
         card_bits,
+        publicly_useful_bits,
     )
     reach = jnp.where(card_valid, card_bits | edges, jnp.uint32(0))
 
@@ -350,6 +387,7 @@ def _card_support(
     reaches_free: jax.Array,
     releasable: jax.Array,
     card_bits: jax.Array,
+    publicly_useful_bits: jax.Array,
 ) -> jax.Array:
     """Find identities the selected card can take under each useful flag.
 
@@ -374,6 +412,7 @@ def _card_support(
         reaches_free: Scalar packed card mask for paths to unused capacity.
         releasable: Cards removable without violating lower bounds, [N].
         card_bits: Uint32 single-card bits shaped [N].
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         Packed supported identities shaped [queries], obtained through eligible
@@ -398,6 +437,7 @@ def _card_support(
         promise_capacities,
         promise_minimums,
         promise_loads,
+        publicly_useful_bits,
     )
     replaceable = mask_reductions.union(
         jnp.where(displaceable & allowed, matched_bits, jnp.uint32(0)), axis=-1
@@ -409,6 +449,7 @@ def _card_support(
         loads,
         promise_capacities,
         promise_loads,
+        publicly_useful_bits,
     )
     terminal = jnp.where(has_release_source, terminal, jnp.uint32(0))
     return domains[card] & (terminal | replaceable)
@@ -432,6 +473,7 @@ class _SupportWitness(NamedTuple):
         loads: Assigned physical-copy counts of matching shaped [25].
         promise_loads: Assigned useful-copy counts of matching shaped [25].
         feasible: Scalar flag stating that matching satisfies all constraints.
+        publicly_useful_bits: Scalar packed publicly live identities.
     """
 
     domains: jax.Array
@@ -444,6 +486,7 @@ class _SupportWitness(NamedTuple):
     loads: jax.Array
     promise_loads: jax.Array
     feasible: jax.Array
+    publicly_useful_bits: jax.Array
 
 
 class _SupportGraph(NamedTuple):
@@ -502,6 +545,7 @@ def _reaches_free_cards(
         witness.loads,
         witness.promise_loads,
         card_bits,
+        witness.publicly_useful_bits,
     )
     reaches_free = mask_reductions.union(
         jnp.where(
@@ -540,7 +584,9 @@ def _support_graph(witness: _SupportWitness) -> _SupportGraph:
     releasable = (
         witness.card_valid
         & (witness.matching >= 0)
-        & (~witness.promised | above_minimum)
+        & (~useful_copy_charge(
+            witness.promised, safe, witness.publicly_useful_bits
+        ) | above_minimum)
     )
     reach = _alternating_reach(
         witness.domains,
@@ -551,6 +597,7 @@ def _support_graph(witness: _SupportWitness) -> _SupportGraph:
         witness.matching,
         witness.promise_loads,
         card_bits,
+        witness.publicly_useful_bits,
     )
     reaches_free = _reaches_free_cards(witness, card_bits, reach)
     # A hypothetical new promise cannot fulfill an existing Prompt obligation.
@@ -614,6 +661,7 @@ def _project_card_support(
         graph.reaches_free,
         graph.releasable,
         graph.card_bits,
+        witness.publicly_useful_bits,
     )
     ordinary = candidates[0] | (
         witness.domains[card] & graph.matched_bits[card]
@@ -639,6 +687,7 @@ def supported_identity_masks(
     promised: jax.Array,
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
+    publicly_useful_bits: jax.Array,
     matching: jax.Array,
     loads: jax.Array,
     promise_loads: jax.Array,
@@ -662,6 +711,7 @@ def supported_identity_masks(
         loads: Assigned physical-copy counts of matching shaped [25].
         promise_loads: Assigned useful-copy counts of matching shaped [25].
         feasible: Scalar flag stating whether matching meets every constraint.
+        publicly_useful_bits: Scalar packed publicly live identities.
         project_duplicate_trash: Whether to derive duplicate masks; requires
             zero-or-one maximum useful copies.
 
@@ -688,6 +738,7 @@ def supported_identity_masks(
         loads,
         promise_loads,
         feasible,
+        publicly_useful_bits,
     )
     graph = _support_graph(witness)
     support = functools.partial(

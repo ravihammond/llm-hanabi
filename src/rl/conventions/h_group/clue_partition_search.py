@@ -21,30 +21,9 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
-
-
-class _GuardPlan(NamedTuple):
-    """Store accepted hand restrictions and child-capacity failures.
-
-    Keep each parent's planned children, including meanings saved without
-    further searching. Count all observers against the same per-game child
-    limit. Record overflow when accepted results exceed that limit so callers
-    can avoid saving an incomplete plan.
-
-    Attributes:
-        guards: Identity restrictions [B, V, MAX_OBSERVER_VARIANTS, H] grouped
-            by original parent and planned child.
-        valid: Boolean [B, V, MAX_OBSERVER_VARIANTS] retained child entries.
-        overflow: Sticky boolean [B] indicating that retained children exceed
-            the game's shared variant capacity; such plans must not be
-            committed.
-    """
-
-    guards: jax.Array
-    valid: jax.Array
-    overflow: jax.Array
 
 
 class _GuardStack(NamedTuple):
@@ -247,6 +226,9 @@ def _feasible_children(
         promised=expand(grounding.observer_promised),
         promise_capacities=expand(grounding.observer_promise_capacities),
         promise_minimums=expand(grounding.observer_promise_minimums),
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            views.grounding.program, query.coordinates
+        ),
     )
     # Every retained relationship must also fit the new observer-hand guard.
     feasible, overflow = semantic_queries.repair_queries(
@@ -280,11 +262,45 @@ def _ambiguous_predicates(
     return eligible & ((support & identity) != 0) & ((support & ~identity) != 0)
 
 
+def deduplicate_identity_predicates(identities, eligible):
+    """Combine repeated singleton questions without losing eligible hand slots.
+
+    Args:
+        identities: Singleton identity masks [..., Q], with zero for absent tests.
+        eligible: Slots relevant to each identity question [..., Q, H].
+
+    Returns:
+        At most 25 singleton predicates and their combined slot eligibility,
+        ordered by each identity's first eligible appearance.
+    """
+    # The same identity asks one question, even when several clue reasons need it.
+    slot_bits = jnp.bitwise_or.reduce(
+        jnp.where(eligible, identities[..., None], jnp.uint32(0)), axis=-2
+    )
+    questions = identities.shape[-1]
+    masks = identities.reshape(-1, questions)
+    active = (masks != 0) & jnp.any(eligible, axis=-1).reshape(masks.shape)
+    positions = jnp.broadcast_to(jnp.arange(questions), masks.shape)
+    # Leading zeros locate each singleton's identity without a question-by-identity
+    # comparison table. Missing questions drop outside the 25-identity bank.
+    identity = jnp.where(active, 31 - jax.lax.clz(masks).astype(jnp.int32), 25)
+    first = jnp.full((masks.shape[0], 25), questions, dtype=jnp.int32)
+    first = first.at[jnp.arange(masks.shape[0])[:, None], identity].min(
+        positions, mode="drop"
+    )
+    order = jnp.argsort(first, axis=-1, stable=True)
+    present = jnp.take_along_axis(first, order, axis=-1) < questions
+    unique = jnp.where(present, hsm_types.IDENTITY_BITS[order], jnp.uint32(0))
+    unique = unique.reshape(identities.shape[:-1] + (25,))
+    slots = (slot_bits[..., None, :] & unique[..., None]) != 0
+    return unique, slots
+
+
 def _initial_plan(
     state: hsm_types.HSMState,
     projection: hsm_types.CluePromiseProjection,
     selected: jax.Array,
-) -> _GuardPlan:
+) -> observer_state.ChildPlan:
     """Keep unchanged parents while making room to search selected ones.
 
     Read the existing projected meaning groups and intersect their restrictions
@@ -317,13 +333,12 @@ def _initial_plan(
     valid = valid.at[:, :, 0].set(valid[:, :, 0] | ~has_meaning)
     live = state.variant_outer[:, :variants] >= 0
     valid &= (live & ~selected)[..., None]
-    padding = hsm_types.MAX_OBSERVER_VARIANTS - groups
-    guards = jnp.pad(guards, ((0, 0), (0, 0), (0, padding), (0, 0)))
-    valid = jnp.pad(valid, ((0, 0), (0, 0), (0, padding)))
-    overflow = jnp.any(selected, axis=1) & (
-        jnp.sum(valid, axis=(1, 2)) > hsm_types.MAX_OBSERVER_VARIANTS
+    parents = jnp.broadcast_to(jnp.arange(variants)[None, :, None], valid.shape)
+    plan = observer_state.compact_child_plan(
+        parents.reshape(batch_size, -1), guards.reshape(batch_size, -1, hand_size),
+        valid.reshape(batch_size, -1), jnp.zeros(batch_size, dtype=jnp.bool_),
     )
-    return _GuardPlan(guards, valid, overflow)
+    return plan._replace(overflow=plan.overflow & jnp.any(selected, axis=1))
 
 
 def _next_parents(
@@ -422,12 +437,13 @@ def _next_predicate(
 
 
 def _append_leaves(
-    plan: _GuardPlan, parents: jax.Array, guards: jax.Array, accepted: jax.Array
-) -> _GuardPlan:
-    """Add accepted hand restrictions to their parents' child lists.
+    plan: observer_state.ChildPlan, parents: jax.Array, guards: jax.Array,
+    accepted: jax.Array,
+) -> observer_state.ChildPlan:
+    """Append accepted hand restrictions to the shared compact child bank.
 
-    Count the entries already used by each parent and the space left in the
-    game. Append accepted results in observer order while space remains. Record
+    Count the entries already used across the game. Append accepted results in
+    observer order while space remains, retaining each original parent. Record
     overflow if all accepted results cannot fit, so the caller can reject the
     game's incomplete plan.
 
@@ -443,20 +459,19 @@ def _append_leaves(
         Overflow becomes true when all requested leaves cannot fit; any partial
         scratch additions in such a plan must not be committed to state.
     """
+    # One bank holds every accepted leaf, retaining its original parent index.
     batch = jnp.arange(parents.shape[0])[:, None]
-    safe_parents = jnp.clip(parents, 0, plan.valid.shape[1] - 1)
-    count = jnp.sum(plan.valid[batch, safe_parents], axis=-1)
-    remaining = hsm_types.MAX_OBSERVER_VARIANTS - jnp.sum(plan.valid, axis=(1, 2))
+    count = jnp.sum(plan.parents >= 0, axis=1)
+    remaining = hsm_types.MAX_OBSERVER_VARIANTS - count
     rank = jnp.cumsum(accepted.astype(jnp.int32), axis=1)
     append = accepted & (rank <= remaining[:, None]) & ~plan.overflow[:, None]
-    # Active parents are distinct. Dropped indices prevent inactive seats from
-    # overwriting an active parent's leaf through a clipped sentinel index.
-    destinations = jnp.where(append, parents, plan.valid.shape[1])
-    slot = jnp.minimum(count, hsm_types.MAX_OBSERVER_VARIANTS - 1)
-    planned = plan.guards.at[batch, destinations, slot].set(guards, mode="drop")
-    valid = plan.valid.at[batch, destinations, slot].set(True, mode="drop")
+    destinations = jnp.where(append, count[:, None] + rank - 1, plan.parents.shape[1])
+    planned = plan.guards.at[batch, destinations].set(guards, mode="drop")
+    origins = plan.parents.at[batch, destinations].set(
+        parents.astype(jnp.int8), mode="drop"
+    )
     overflow = plan.overflow | (jnp.sum(accepted, axis=1) > remaining)
-    return _GuardPlan(planned, valid, overflow)
+    return observer_state.ChildPlan(origins, planned, overflow)
 
 
 def _push_children(
@@ -548,10 +563,10 @@ def _branch_guard(
 
 def _advance_parents(
     stack: _GuardStack,
-    plan: _GuardPlan,
+    plan: observer_state.ChildPlan,
     inputs: SearchInputs,
     selected: jax.Array,
-) -> tuple[_GuardStack, _GuardPlan]:
+) -> tuple[_GuardStack, observer_state.ChildPlan]:
     """Start the next parent after an observer finishes its current search.
 
     Keep the original hand guard as a literal-only result when a finished parent
@@ -573,7 +588,9 @@ def _advance_parents(
     # Close exhausted parents before opening the next original alternatives.
     finished = (stack.size == 0) & (stack.parents < selected.shape[1])
     finished &= ~plan.overflow[:, None]
-    literal_only = finished & ~jnp.any(_inherit(plan.valid, stack.parents), axis=-1)
+    literal_only = finished & ~jnp.any(
+        plan.parents[:, None, :] == stack.parents[..., None], axis=-1
+    )
     plan = _append_leaves(
         plan,
         stack.parents,
@@ -832,7 +849,7 @@ def result(search):
         search: Exhausted traversal with complete child plans and failures.
 
     Returns:
-        Guard masks, validity, requested-refinement games, and capacity failure.
+        The compact child plan and original requested-refinement flags.
     """
     # Preserve the original requested-change flag even if capacity stopped search.
-    return search.plan.guards, search.plan.valid, search.changed, search.plan.overflow
+    return search.plan, search.changed

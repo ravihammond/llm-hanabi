@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
@@ -189,7 +190,7 @@ def _prefix_outcome_queries():
     )
 
     # R4 needs R2 followed by R3, with two original candidates only for R2.
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 3),
         route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(2),
         route_prerequisite_identity_masks=(
@@ -370,7 +371,7 @@ def test_query_support_preserves_original_cards_after_stable_id_renaming(scenari
     ):
         cards = getattr(program.state, name)
         fields[name] = jnp.where(cards >= 0, 49 - cards, -1).astype(cards.dtype)
-    renamed = program.replace(state=program.state.replace(**fields))
+    renamed = program.replace(state=candidate_storage.update(program.state, **fields))
 
     # Reversing the registry sends the first supplier to ID 49 without changing
     # any card's hand position, literal knowledge, route role, or original order.

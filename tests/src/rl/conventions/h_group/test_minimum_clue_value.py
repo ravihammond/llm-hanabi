@@ -20,6 +20,7 @@ import pytest
 
 from rl.hsm_profiler import configuration
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -170,7 +171,7 @@ def _variant_boundary(*, different_ranks=False, memberships=(1, 4)):
         authority
     )
     prerequisite_masks = state.route_prerequisite_identity_masks
-    state = state.replace(
+    state = candidate_storage.update(state,
         variant_outer=state.variant_outer.at[0, 2].set(0),
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]

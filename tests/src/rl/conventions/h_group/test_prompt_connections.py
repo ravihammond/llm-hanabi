@@ -15,9 +15,11 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import semantic_model
 from tests.src.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
@@ -54,7 +56,7 @@ def _self_prompt_boundary():
     connectors = state.hand_card_ids[0, 2, :2]
 
     # Both existing roles belong to the same complete W4 connection.
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(7),
         route_group_id=state.route_group_id.at[0, 0].set(0),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(
@@ -153,7 +155,7 @@ def _finesse_refocus_boundary():
     connection["route_prerequisite_kinds"] = connection[
         "route_prerequisite_kinds"
     ].at[0, 0, 1].set(int(hsm_types.RouteKind.FINESSE))
-    return machine, authority, state.replace(**connection)
+    return machine, authority, candidate_storage.update(state, **connection)
 
 
 @pytest.mark.jax
@@ -312,9 +314,11 @@ def test_refocusing_one_prompt_candidate_preserves_the_other_candidate():
     assert int(notes[1, 0, play]) == 1 << 1
     assert profiled.result.follows.tolist() == [[True]]
 
-    # The older candidate keeps a stored Prompt while the focused role is gone.
+    # Current eligibility removes the focused role while original prefix
+    # positions remain available to the frozen identity condition.
     retained = update.next_state
-    candidates = retained.route_candidate_card_ids[0]
+    original = retained.route_candidate_card_ids[0]
+    candidates = jnp.where(route_constraints.eligible(retained)[0], original, -1)
     active = retained.route_variant_bits[0, :, None] != 0
     prompts = active & (
         retained.route_prerequisite_kinds[0] == int(hsm_types.RouteKind.PROMPT)
@@ -323,6 +327,10 @@ def test_refocusing_one_prompt_candidate_preserves_the_other_candidate():
     older = jnp.any(candidates == state.hand_card_ids[0, 0, 0], axis=-1)
     assert not bool(jnp.any(prompts & focused))
     assert bool(jnp.any(prompts & older))
+    assert bool(jnp.all(~prompts | route_constraints.stages(retained)[0]))
+    assert bool(jnp.all(jnp.where(
+        prompts[..., None], original == state.route_candidate_card_ids[0, 0], True
+    )))
 
 
 @pytest.mark.jax
@@ -336,7 +344,7 @@ def test_refocus_capacity_includes_the_split_existing_connection():
         for name in original.__dataclass_fields__ if name.startswith("route_")
     }
     routes["route_variant_bits"] = routes["route_variant_bits"].at[0, 0].set(3)
-    state = machine.initialize(authority).replace(**routes)
+    state = candidate_storage.update(machine.initialize(authority), **routes)
     assert int(jnp.sum(state.route_variant_bits != 0)) == 1
 
     # The focused Play needs one row, and splitting the old Prompt needs another.
@@ -380,7 +388,7 @@ def test_refocus_shares_identical_partially_completed_connections():
         for name in original.__dataclass_fields__ if name.startswith("route_")
     }
     routes["route_cursor"] = routes["route_cursor"].at[0, 0].set(1)
-    state = machine.initialize(authority).replace(**routes)
+    state = candidate_storage.update(machine.initialize(authority), **routes)
     candidate = _profile_actions(
         state, authority, jnp.asarray([[27]]), jnp.asarray([[True]]),
         machine.topology,

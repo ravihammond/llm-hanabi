@@ -18,6 +18,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import promise_records
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 
 _GROUP_TILE_SIZE = 4
@@ -106,6 +107,10 @@ def prepare_good_touch(state, variants):
     lanes = jnp.broadcast_to(
         lanes, state.good_touch_card_id.shape + (hsm_types.NUM_CARD_NOTES,)
     )
+    # Identity-only records narrow the same local domains without creating a
+    # positive meaning, a useful-copy promise, or an instruction to play.
+    kinds = state.good_touch_evidence_kind
+    lanes &= (kinds != int(hsm_types.EvidenceKind.IDENTITY_ONLY))[..., None]
     return promise_records.apply_records(
         projection,
         state.hand_card_ids,
@@ -114,7 +119,7 @@ def prepare_good_touch(state, variants):
         state.good_touch_identity_mask,
         lanes,
         jnp.zeros_like(state.good_touch_card_id, dtype=jnp.bool_),
-        requires_useful_copy=state.good_touch_requires_useful_copy,
+        requires_useful_copy=kinds == int(hsm_types.EvidenceKind.STRONG_POSITIVE),
     )
 
 
@@ -412,6 +417,7 @@ def build_ledger(state, variants, *, defer_conditional=True, initial_promises=No
     counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)[:, :stages]
     # Omission bookkeeping keeps the original window, including absent references.
     valid = route_state.candidate_window(cards, indices, counts)
+    valid &= jnp.swapaxes(route_constraints.eligible(state), 1, 2)[:, :stages]
     return PromiseLedger(
         raw,
         state.hand_card_ids,

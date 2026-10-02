@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import (
     group_choices,
     hsm_types,
     mask_reductions,
     observer_state,
+    route_constraints,
     route_state,
 )
 
@@ -189,6 +191,7 @@ def _response_window(
 
     # Passed positions stay passed, even if a new card enters that hand slot.
     retained = route_state.retained_candidates(cards, index, count)
+    retained &= route_state.stage_values(route_constraints.eligible(state), stage)
     pending = (kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)) & (
         stage < state.route_prerequisite_count
     )
@@ -737,7 +740,7 @@ def advance_waiting(
     advance = jnp.any(advance, axis=1) & accepted[:, None]
     stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     update = advance[..., None] & (stages == state.route_cursor[..., None])
-    return state.replace(
+    return candidate_storage.update(state,
         route_candidate_indices=jnp.where(
             update,
             first[..., None] + 1,

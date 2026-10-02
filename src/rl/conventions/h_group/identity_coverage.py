@@ -65,6 +65,7 @@ def weak_sources(state, grid, raw, physical, owner):
 def refine_absence(
     domains, valid, capacities, promised, promise_capacities, minimums,
     feasible, matching, target, baseline, weak_masks, visible_weak,
+    publicly_useful_bits,
 ):
     """Refine strong-copy absence support with exact weak-positive exclusions.
 
@@ -81,6 +82,7 @@ def refine_absence(
         baseline: Absence support proven by the strong-copy residual graph [...].
         weak_masks: Other independent weak-positive source identities [..., C].
         visible_weak: Exact visible weak-positive identities [...].
+        publicly_useful_bits: Packed publicly live identities on frame axes.
 
     Returns:
         Identity support with a complete explanation lacking another positive copy.
@@ -100,17 +102,26 @@ def refine_absence(
         Returns:
             Support with this identity removed only when no assignment survives.
         """
+        # Ask only about identities for which a weak source could change absence.
         bit = hsm_types.IDENTITY_BITS[identity]
         enabled = feasible & ((relevant & bit) != 0)
         bits = jnp.broadcast_to(bit, feasible.shape)
         restricted = exclusion_domains(domains, sources, bits, target)
+
         def repair():
-            """Check the restricted frame with all original copy constraints."""
+            """Check the restricted frame with all original copy constraints.
+
+            Returns:
+                Whether each restricted frame has a complete assignment.
+            """
+            # Reuse the original witness, then repair every affected card.
             return copy_grounding.repair_grounding(
                 restricted, valid, capacities, enabled, matching,
                 max_repairs=domains.shape[-1], promised=promised,
                 promise_capacities=promise_capacities, promise_minimums=minimums,
+                publicly_useful_bits=publicly_useful_bits,
             ).feasible
+
         possible = jax.lax.cond(jnp.any(enabled), repair, lambda: jnp.zeros_like(enabled))
         return result & jnp.where(enabled & ~possible, ~bit, hsm_types.FULL_IDENTITY_MASK)
 

@@ -75,7 +75,7 @@ def _promised_ones_boundary():
 
 
 @pytest.mark.jax
-def test_played_identity_reclaims_obsolete_promises_and_preserves_other_cards():
+def test_played_identity_retires_roles_and_preserves_identity():
     """Retire a publicly useless promise without losing literal Trash knowledge."""
     # Play the unpromised duplicate through a real transition, keeping both
     # promised cards in their original owners' hands.
@@ -94,8 +94,8 @@ def test_played_identity_reclaims_obsolete_promises_and_preserves_other_cards():
     assert result.result.follows.tolist() == [[True]]
     assert result.result.capacity_overflow.tolist() == [[False]]
 
-    # Bob retains the true identity and its Trash consequence, but neither
-    # the obsolete display meanings nor their stored records survive.
+    # Bob retains the true identity and its Trash consequence; only the
+    # obsolete positive roles expire.
     red = result.evidence.card_note_masks[0, 1, 0]
     yellow = result.evidence.card_note_masks[0, 2, 0]
     assert int(red[int(hsm_types.CardNoteKind.GROUNDED)]) == 1
@@ -104,8 +104,17 @@ def test_played_identity_reclaims_obsolete_promises_and_preserves_other_cards():
         assert int(red[int(kind)]) == 0
         assert int(yellow[int(kind)]) == 32
     next_state = update.next_state
-    assert not bool(jnp.any(next_state.route_focus_card_id == red_card))
-    assert not bool(jnp.any(next_state.good_touch_card_id == red_card))
+    retired_route = next_state.route_focus_card_id == red_card
+    assert next_state.route_identity_mask[retired_route].tolist() == [1]
+    assert bool(jnp.all(
+        (next_state.route_final_kind[retired_route]
+         & hsm_types.ROUTE_IDENTITY_ONLY_FLAG) != 0
+    ))
+    retired = next_state.good_touch_card_id == red_card
+    assert next_state.good_touch_identity_mask[retired].tolist() == [1]
+    assert next_state.good_touch_evidence_kind[retired].tolist() == [
+        int(hsm_types.EvidenceKind.IDENTITY_ONLY)
+    ]
 
     # Cathy's independent useful promise remains stored for every observer.
     route = next_state.route_focus_card_id == yellow_card
@@ -114,6 +123,40 @@ def test_played_identity_reclaims_obsolete_promises_and_preserves_other_cards():
     assert next_state.route_variant_bits[route].tolist() == [7]
     assert next_state.good_touch_identity_mask[promise].tolist() == [32]
     assert next_state.good_touch_variant_bits[promise].tolist() == [7]
+
+
+@pytest.mark.jax
+def test_learned_identity_remains_discardable_after_another_copy_is_played():
+    """Keep a learned R1 after public progress makes its useful role expire."""
+    # Bob's literal rank knowledge still permits R2; only the accepted Good
+    # Touch evidence identifies R1 before Alice plays another physical copy.
+    machine, authority, state = _promised_ones_boundary()
+    knowledge = jnp.zeros((25,), jnp.float32).at[:2].set(1)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 1, 0].set(knowledge),
+        ranks_revealed=authority.ranks_revealed.at[0, 1, 0].set(0),
+    )
+    state = state.replace(
+        route_variant_bits=state.route_variant_bits.at[0, 0].set(0),
+        variant_guard_masks=state.variant_guard_masks.at[0, 1, 0].set(3),
+    )
+    after, update = semantic_cases.selected_turn(state, authority, 5, num_players=3)
+    result = _profile_actions(
+        update.next_state, after, jnp.asarray([[0]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+
+    # Retained identity knowledge authorizes Bob's discard although Grounded
+    # still contains a live card. Expired usefulness supplies no positive role.
+    assert result.result.capacity_overflow.tolist() == [[False]]
+    assert bool(result.evidence.known_trash_by_card[0, 1, 0])
+    assert result.result.follows.tolist() == [[True]]
+    notes = result.evidence.card_note_masks[0, 1, 0]
+    assert int(notes[int(hsm_types.CardNoteKind.GROUNDED)]) == 3
+    assert int(notes[int(hsm_types.CardNoteKind.TRASH)]) == 1
+    assert int(notes[int(hsm_types.CardNoteKind.GOOD_TOUCH)]) == 0
+    assert int(notes[int(hsm_types.CardNoteKind.PLAY)]) == 0
+    assert not bool(jnp.any(result.evidence.ready_masks[0, 1, 0]))
 
 
 @pytest.mark.jax

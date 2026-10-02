@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import promise_frames
 
 
@@ -44,6 +45,23 @@ class PreparedQuery(NamedTuple):
 
     frame: promise_frames.AssignmentFrames
     witness: copy_grounding.GroundedDomains
+
+
+def publicly_useful_bits(program, coordinates):
+    """Read public usefulness at each query's original game boundary.
+
+    Args:
+        program: Shared public facts, or None for a standalone matching problem.
+        coordinates: Original game and variant pairs with shape [..., 2].
+
+    Returns:
+        Live identity masks on the query axes. Standalone problems leave all
+        identities useful unless their caller supplies public constraints.
+    """
+    # Query expansion can repeat games in any order; follow their saved origin.
+    if program is None:
+        return jnp.full(coordinates.shape[:-1], hsm_types.FULL_IDENTITY_MASK)
+    return ~program.unreachable[coordinates[..., 0]] & hsm_types.FULL_IDENTITY_MASK
 
 
 def prepare_query(bank, query):

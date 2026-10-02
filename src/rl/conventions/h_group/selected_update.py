@@ -20,11 +20,13 @@ from rl.conventions.h_group import authority
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import clue_update
+from rl.conventions.h_group import conditional_response
 from rl.conventions.h_group import deferred_finesse
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import response_queries
 from rl.conventions.h_group import response_resolution
 from rl.conventions.h_group import route_state
@@ -150,7 +152,7 @@ def _apply_following_views(
 
 
 def _advance_public_registry(state, transition, actor):
-    """Advance public facts and retire disproved positive meanings.
+    """Advance public facts without erasing identities whose roles expire.
 
     Args:
         state: Semantic state or its lifecycle-only rollback boundary.
@@ -158,7 +160,7 @@ def _advance_public_registry(state, transition, actor):
         actor: Acting seats shaped [B].
 
     Returns:
-        State with current stable cards and only publicly useful relationships.
+        State with current stable cards, retained identities, and live roles.
     """
     # Both successful updates and rollbacks retain the same real card movement.
     advanced = observer_state.advance_variant_hands(
@@ -171,20 +173,30 @@ def _advance_public_registry(state, transition, actor):
     advanced = observer_state.restrict_variant_guards(
         advanced, transition.owner_identity_masks
     )
+    advanced = observer_state.retain_revealed_constant(advanced, transition)
     # Keep literal Trash identities in guards, but remove obsolete useful claims.
     unreachable = trash_semantics.unreachable_identity_mask(
         transition.public_fireworks, transition.public_discards
     )
-    useful = transition.owner_identity_masks & ~unreachable[:, None, None]
     fact_masks = route_state.gather_card_values(
-        advanced.hand_card_ids, useful, advanced.good_touch_card_id
+        advanced.hand_card_ids, transition.owner_identity_masks,
+        advanced.good_touch_card_id,
     )
+    # Removed suppliers remain exact public constants only while a frozen
+    # relation still needs their original position and observer membership.
+    constants = observer_state.retained_public_constants(advanced)
+    cards = jnp.clip(advanced.good_touch_card_id, 0, hsm_types.MAX_CARDS - 1)
+    fact_masks |= jnp.take_along_axis(constants, cards, axis=1)
     advanced = observer_state.retain_good_touch_identities(
-        advanced, fact_masks
+        advanced, fact_masks, fact_masks & ~unreachable[:, None]
     )
-    return relationship_lifecycle.retract_impossible_routes(
-        advanced, useful
+    advanced = relationship_lifecycle.retire_public_roles(
+        advanced, transition.public_fireworks, transition.public_discards
     )
+    advanced = relationship_lifecycle.retract_impossible_routes(
+        advanced, transition.owner_identity_masks
+    )
+    return observer_state.reclaim_public_constants(advanced)
 
 
 def advance_selected_registry(
@@ -246,6 +258,9 @@ def advance_selected_registry(
     advanced = observer_state.merge_variants(
         advanced, hsm_types.MAX_OBSERVER_VARIANTS
     )
+    # Complete support may retire another relation after literal retraction.
+    # Release its public constants only after observer memberships are settled.
+    advanced = observer_state.reclaim_public_constants(advanced)
     advanced = batching.select_lanes(selected_legal, advanced, state)
     reset_state = authority.initialize_state(
         authority_after, machine.topology, machine.route_capacity
@@ -329,21 +344,34 @@ def _resolve_original_responses(state, working, work, selected_pre, transition):
         transition: Accepted real public event.
 
     Returns:
-        Response state, original parents, deferred candidates, and deferred overflow.
+        Response state, original parents, deferred candidates, deferred overflow,
+        and effective supplier indices for the explicit response alternatives.
     """
     # Requests retain their own bank even though they share one matching callsite.
     eligible = deferred_finesse.eligible_routes(state, work.views, selected_pre, transition)
-    plan = response_resolution.prepare_responses(
+    # Preserve the original epistemic premise before an explicit conditional
+    # branch can appear to be an already established response obligation.
+    original_plan = response_resolution.prepare_responses(
         working, work.views, work.response, selected_pre.action_kind,
         selected_pre.card_id, transition,
     )
+    working, views = conditional_response.expand_answered_alternatives(
+        working, work.views, selected_pre, transition, work.result.follows[:, 0]
+    )
+    plan = response_resolution.prepare_responses(
+        working, views, work.response, selected_pre.action_kind,
+        selected_pre.card_id, transition,
+    )
     proof, deferred = response_queries.prove_responses(
-        state, working, work.views, plan.supports, plan.needs_proof, eligible,
+        state, working, views, plan.supports, plan.needs_proof, eligible,
         (selected_pre.actor, selected_pre.card_id),
     )
-    resolved, parents = response_resolution.apply_responses(working, work.views, plan, proof)
+    resolved, parents = response_resolution.apply_responses(
+        working, views, plan, proof,
+        conditional_identity=plan.needs_proof & ~original_plan.needs_proof,
+    )
     # Supplier overflow remains separate until public route lifecycle has advanced.
-    return resolved, parents, *deferred
+    return resolved, parents, *deferred, views.effective_route_indices
 
 
 def selected_lifecycle(
@@ -390,17 +418,22 @@ def selected_lifecycle(
         jnp.arange(work.shape[2]), (batch_size, work.shape[2])
     )
     # Resolve once, before public progress or clue refinement changes the cohort.
+    response_indices = work.views.effective_route_indices
     if resolve_response:
-        working, parents, evidence, overflow = _resolve_original_responses(
+        working, parents, evidence, overflow, response_indices = _resolve_original_responses(
             state, working, work, selected_pre, transition
         )
+    working = route_constraints.freeze_before_transition(
+        working, selected_pre.view.public_fireworks,
+        selected_pre.view.public_discards, transition,
+    )
     lifecycle = relationship_lifecycle.advance_route_lifecycle(
         working,
         selected_pre.actor,
         selected_pre.action_kind,
         selected_pre.card_id,
         transition,
-        _response_parent_values(work.views.effective_route_indices, parents),
+        _response_parent_values(response_indices, parents),
         _response_parent_values(work.views.variant_active, parents)
         & (working.variant_outer[:, :work.shape[2]] >= 0),
         jax.tree.map(lambda value: _response_parent_values(value, parents), work.response),

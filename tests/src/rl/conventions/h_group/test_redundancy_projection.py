@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import convention_trash
@@ -284,7 +285,7 @@ def _install_group(
     # Store the supplier group before the unrelated visible Play focus.
     state = _install_focus(state, row, 5, 1 << 5, hsm_types.RouteKind.PLAY)
     prerequisite_masks = state.route_prerequisite_identity_masks
-    return state.replace(
+    return candidate_storage.update(state,
         route_candidate_card_ids=state.route_candidate_card_ids.at[
             0, row, 0, : len(candidates)
         ].set(jnp.asarray(candidates, dtype=jnp.int8)),
@@ -339,9 +340,11 @@ def _install_records(
                 good_touch_variant_bits=state.good_touch_variant_bits.at[
                     0, row
                 ].set(1),
-                good_touch_requires_useful_copy=(
-                    state.good_touch_requires_useful_copy.at[0, row].set(
-                        meaning == "good_touch"
+                good_touch_evidence_kind=(
+                    state.good_touch_evidence_kind.at[0, row].set(
+                        int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+                        if meaning == "good_touch"
+                        else int(hsm_types.EvidenceKind.WEAK_POSITIVE)
                     )
                 ),
             )

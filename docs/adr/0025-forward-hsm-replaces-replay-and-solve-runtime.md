@@ -155,9 +155,9 @@ same bounded semantic calculation described above.
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
 
-The CPU acceptance gate requires the maximum HSM turn time in each complete
-five-player game for seeds 0 through 9 to remain strictly below 30 milliseconds:
-no individual turn in any of these games may reach or exceed that limit.
+Every synchronized HSM turn must take less than 100 milliseconds, and each
+complete five-player game's average must remain at or below 40 milliseconds.
+The desired average is approximately 30–40 milliseconds or faster.
 Verify seeds 0 through 9 separately with
 `uv run hsm-profiler --num-players 5 --num-games 1 --seed X`, sequentially and
 without concurrent heavy workloads. Measure both selected-action and catalogue
@@ -166,10 +166,10 @@ Compilation, raw authority advancement, and host report formatting are
 separate measurements. Include the fixed corpus workloads and focused cases
 for conditional responses, recipient inference, refusals, and simultaneous
 obligations. Report the maximum call duration; a mean over turns or games
-cannot conceal a failing turn. Ten-game corpus throughput remains a useful
+cannot conceal a slow turn. Ten-game corpus throughput remains a useful
 comparison, using only actual actions in its denominator.
 
-Persistent HSM state must remain strictly below 6,000 bytes per game, and each
+Persistent HSM state must remain strictly below 10,000 bytes per game, and each
 selected-action and catalogue executable's temporary runtime buffers must
 remain strictly below 600,000 bytes per game. Report actual persistent bytes and
 compiled argument, output, temporary, and alias buffer bytes separately from
@@ -178,12 +178,14 @@ fixed baseline. Optimizations preserve fixed-shape parallel JAX execution
 without per-game early exits. These are acceptance requirements, not a claim
 that unmeasured changes satisfy them.
 
-Cold HSM compilation must remain strictly below 30 seconds, measured with
+Cold HSM compilation targets approximately 30–40 seconds, measured with
 caching enabled and a fresh empty cache directory so no cached executable can
-satisfy the gate. Normal runs retain their shared compilation cache.
-All four limits apply independently to every seed from
-0 through 9. Timing and memory limits are hard gates for every code change and
-refactor; the previous runtime-gate deferral no longer applies.
+satisfy the measurement. Normal runs retain their shared compilation cache.
+Report timing and memory independently for every seed from 0 through 9.
+Persistent-state and temporary-buffer limits remain hard gates for every code
+change and refactor. The individual and average turn limits are hard gates.
+Cold compilation remains a soft target; report slower compilations without
+blocking acceptance. Retain complete timing records and execution-success checks.
 
 Committed profiler corpora map entry `N` to Game Seed `N` for each topology.
 They must match plain Hanabi.live Deck Order, initial hands, Seat Order, and

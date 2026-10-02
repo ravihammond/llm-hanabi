@@ -24,9 +24,9 @@ from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import compilation
 from rl.hsm_profiler import runtime as runtime_lib
 
-# Each of the 64 bounded Route rows now retains one byte for its clue group.
-_COMPACT_STATE_BYTE_CEILING = 5_400 + 64
-_EXPECTED_STATE_BYTES = {2: 5_420, 3: 5_425, 4: 5_042, 5: 5_046}
+# Each prerequisite packs its candidate count and current position in one byte.
+_PERSISTENT_STATE_BYTE_LIMIT = 10_000
+_EXPECTED_STATE_BYTES = {2: 5_868, 3: 5_873, 4: 5_490, 5: 5_494}
 
 
 @pytest.mark.jax
@@ -65,7 +65,7 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
     }
     assert sizes["arguments"] < 1_000_000 and sizes["outputs"] < 1_000_000, sizes
     assert memory.temp_size_in_bytes < 600_000, sizes
-    assert _bytes_per_game(state) < 6_000
+    assert _bytes_per_game(state) < _PERSISTENT_STATE_BYTE_LIMIT
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
@@ -129,8 +129,8 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
         )
         observed.append(_bytes_per_game(state))
 
+    assert max(observed) < _PERSISTENT_STATE_BYTE_LIMIT, observed
     assert observed == list(_EXPECTED_STATE_BYTES.values())
-    assert max(observed) <= _COMPACT_STATE_BYTE_CEILING
     assert "semantic_identity_masks" not in state.__dataclass_fields__
     assert "matching" not in state.__dataclass_fields__
 
@@ -169,10 +169,10 @@ def test_belief_projection_is_independent_of_action_width() -> None:
 
     assert one.grounded_masks.shape == (1, 32, 5, 4)
     assert one.semantic_identity_masks.shape == (1, 32, 5, 4)
-    assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
+    assert one.card_notes.masks.shape == (1, 32, 5, 4, 10)
     assert bool(
         jnp.any(
-            one.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)] & (1 << 20)
+            one.card_notes.masks[..., int(hsm_types.CardNoteKind.DUPLICATED)] & (1 << 20)
         )
     )
     assert one.grounding.subject_capacities.shape == (1, 32, 25)

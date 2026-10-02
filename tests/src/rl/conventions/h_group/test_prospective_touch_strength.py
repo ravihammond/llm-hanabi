@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
@@ -27,7 +28,7 @@ def _incoming_bank():
     hands = jnp.full_like(state.hand_card_ids, -1).at[0, 0, :3].set(
         state.hand_card_ids[0, 0, :3]
     )
-    state = state.replace(hand_card_ids=hands, **{
+    state = candidate_storage.update(state,hand_card_ids=hands, **{
         name: getattr(state, name)[:, :0]
         for name in state.__dataclass_fields__ if name.startswith("route_")
     })

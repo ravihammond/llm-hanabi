@@ -82,7 +82,7 @@ def test_report_keeps_immediate_delayed_and_save_identity_sets(recipient_runtime
         "delayed_play": ["R2", "W2", "B2"],
         "two_save": ["R2", "B2"],
     }
-    assert document["schema"] == "hsm-profiler-boundary-v11"
+    assert document["schema"] == "hsm-profiler-boundary-v12"
     assert report.hsm_call_count == 1
     rendered = report_text.render_boundary(report)
     assert (

@@ -50,12 +50,12 @@ def _observed_report(observer_seat=3):
 
 def test_observation_serializes_inside_the_canonical_card():
     """Publish an isolated canonical observation without changing owner meanings."""
-    # JSON consumers receive the complete evidence in the existing v11 snapshot.
+    # JSON consumers receive the complete evidence in the canonical v12 snapshot.
     report = _observed_report()
     original = copy.deepcopy(report.snapshot)
     document = report_lib.structured_boundary(report)
     encoded = json.loads(json.dumps(document))
-    assert encoded["schema"] == "hsm-profiler-boundary-v11"
+    assert encoded["schema"] == "hsm-profiler-boundary-v12"
     assert encoded["result"]["snapshot"] == original
     assert "observed_finesses" not in encoded["result"]
     assert encoded["result"]["snapshot"]["hands"][0]["cards"][0][

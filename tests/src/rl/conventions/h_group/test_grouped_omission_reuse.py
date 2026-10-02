@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import convention_trash
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
@@ -42,7 +43,7 @@ def _alternative_inputs(scenario):
         name: getattr(state, name).at[0, second].set(getattr(state, name)[0, first])
         for name in state.__dataclass_fields__ if name.startswith("route_")
     }
-    state = state.replace(**fields)
+    state = candidate_storage.update(state, **fields)
     # Either group member may supply its own identity; useful support must be unioned.
     state = state.replace(
         route_group_id=state.route_group_id.at[0, first:second + 1].set(7),

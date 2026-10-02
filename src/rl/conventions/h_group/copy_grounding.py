@@ -198,14 +198,12 @@ def _empty_matching(card_count: int) -> tuple[jax.Array, ...]:
 
 
 def _retain_matching(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    base_feasible: jax.Array,
+    domains: jax.Array, card_valid: jax.Array,
+    capacities: jax.Array, promised: jax.Array,
+    promise_capacities: jax.Array, base_feasible: jax.Array,
     base_matching: jax.Array,
     initial: tuple[jax.Array, jax.Array, jax.Array],
+    publicly_useful_bits: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Keep old card assignments that still fit the new limits.
 
@@ -225,6 +223,7 @@ def _retain_matching(
         base_matching: Previous assigned identities shaped [N], -1 if unmatched.
         initial: Tuple (matching, physical_loads, useful_loads), shaped [N],
             [25], [25], supplying already-seeded assignments and their counts.
+        publicly_useful_bits: Scalar packed publicly live identities.
 
     Returns:
         The same-shaped tuple with compatible unseeded cards retained in card
@@ -236,14 +235,16 @@ def _retain_matching(
     identity = jnp.clip(
         base_matching.astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1
     )
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
     candidate = (
         base_feasible
         & card_valid
         & (base_matching >= 0)
         & (base_matching < hsm_types.NUM_IDENTITIES)
-        & ((domains & identity_bits) != 0)
+        & ((domains & hsm_types.IDENTITY_BITS[identity]) != 0)
         & (matching < 0)
+    )
+    promised = grounding_support.useful_copy_charge(
+        promised, identity, publicly_useful_bits
     )
     slots = jnp.arange(domains.shape[0])
     prefix = (identity[:, None] == identity[None, :]) & (
@@ -374,7 +375,7 @@ def _retain_seeded_matching(problem, base_feasible, base_matching, seed):
     retained = _retain_matching(
         problem.domains, problem.card_valid, problem.capacities,
         problem.promised, problem.promise_capacities,
-        base_feasible, base_matching, seed[:3],
+        base_feasible, base_matching, seed[:3], problem.publicly_useful_bits,
     )
     return (*retained, base_feasible & seed[-1])
 
@@ -541,16 +542,8 @@ def _flatten_inputs(
     promised: jax.Array,
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
-) -> tuple[
-    tuple[int, ...],
-    int,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-]:
+    publicly_useful_bits: jax.Array,
+) -> tuple:
     """Combine independent card-set axes into one row axis.
 
     Save the original leading shape and card count. Reshape the card arrays and
@@ -565,11 +558,12 @@ def _flatten_inputs(
         promise_capacities: Fully broadcast useful upper bounds shaped [...,
             25].
         promise_minimums: Fully broadcast useful lower bounds shaped [..., 25].
+        publicly_useful_bits: Packed live identities on the leading frame axes.
 
     Returns:
         A tuple (leading_shape, N, domains, valid, capacities, promised,
-        promise_capacities, promise_minimums). Returned arrays prepend one flat
-        frame axis F=product(leading_shape) to their card or identity axis.
+        promise_capacities, promise_minimums, publicly_useful_bits). Arrays prepend
+        one frame axis F=product(leading_shape) to their card or identity axis.
     """
     # Keep each independent card set together while flattening its batch axes.
     leading_shape = domains.shape[:-1]
@@ -584,6 +578,7 @@ def _flatten_inputs(
         promised.reshape((frame_count, card_count)),
         promise_capacities.reshape((frame_count, hsm_types.NUM_IDENTITIES)),
         promise_minimums.reshape((frame_count, hsm_types.NUM_IDENTITIES)),
+        publicly_useful_bits.reshape((frame_count,)),
     )
 
 
@@ -678,6 +673,7 @@ def ground_domains(
     promised: jax.Array | bool | None = None,
     promise_capacities: jax.Array | None = None,
     promise_minimums: jax.Array | None = None,
+    publicly_useful_bits: jax.Array | None = None,
     project_duplicate_trash: bool = False,
 ) -> GroundedDomains:
     """Find complete assignments and possible identities for card sets.
@@ -698,6 +694,8 @@ def ground_domains(
             None supplies one for each identity.
         promise_minimums: Minimum useful copies broadcastable to capacities;
             None supplies zero and skips lower-bound seeding.
+        publicly_useful_bits: Packed live identities broadcastable to frame axes;
+            None treats every identity as publicly useful.
         project_duplicate_trash: Whether to calculate duplicate identity masks
             as well; requires zero-or-one maximum useful copies.
 
@@ -719,6 +717,7 @@ def ground_domains(
         promised=promised,
         promise_capacities=promise_capacities,
         promise_minimums=promise_minimums,
+        publicly_useful_bits=publicly_useful_bits,
         project_duplicate_trash=project_duplicate_trash,
     )
 
@@ -737,6 +736,7 @@ def repair_grounding(
     promised: jax.Array | bool | None = None,
     promise_capacities: jax.Array | None = None,
     promise_minimums: jax.Array | None = None,
+    publicly_useful_bits: jax.Array | None = None,
     project_duplicate_trash: bool = False,
 ) -> GroundedDomains:
     """Recheck saved assignments after card masks or copy limits change.
@@ -760,6 +760,8 @@ def repair_grounding(
             None defaults to one.
         promise_minimums: Minimum useful copies broadcastable to capacities;
             None defaults to zero and skips lower-bound seeding.
+        publicly_useful_bits: Packed live identities broadcastable to frame axes;
+            None treats every identity as publicly useful.
         project_duplicate_trash: Whether to derive duplicate masks; requires
             zero-or-one maximum useful copies.
 
@@ -775,22 +777,21 @@ def repair_grounding(
     promised, promise_capacities, promise_minimums = _normalize_promises(
         domains, capacities, promised, promise_capacities, promise_minimums
     )
+    publicly_useful_bits = jnp.broadcast_to(
+        hsm_types.FULL_IDENTITY_MASK if publicly_useful_bits is None
+        else jnp.asarray(publicly_useful_bits, dtype=jnp.uint32),
+        domains.shape[:-1],
+    )
     flattened = _flatten_inputs(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
+        domains, card_valid, capacities, promised,
+        promise_capacities, promise_minimums, publicly_useful_bits,
     )
     leading, card_count, *arrays = flattened
     frame_count = math.prod(leading)
     flat_feasible = base_feasible.reshape((frame_count,))
     flat_matching = base_matching.reshape((frame_count, card_count))
     repair = functools.partial(
-        _repair_frames,
-        max_repairs=max_repairs,
-        seed_minimums=seed_minimums,
+        _repair_frames, max_repairs=max_repairs, seed_minimums=seed_minimums,
         project_duplicate_trash=project_duplicate_trash,
     )
     problems = matching_paths.MatchingProblem(*arrays)

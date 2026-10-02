@@ -241,7 +241,7 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
     assert "  Conditional Finesse: R1 if Cathy does not play card 2" in output
     assert "Finesse condition:" not in output
     document = report_lib.structured_boundary(report)
-    assert document["schema"] == "hsm-profiler-boundary-v11"
+    assert document["schema"] == "hsm-profiler-boundary-v12"
     card = document["result"]["snapshot"]["hands"][0]["cards"][0]
     serialized = card["conditions"][0]
     assert serialized == {

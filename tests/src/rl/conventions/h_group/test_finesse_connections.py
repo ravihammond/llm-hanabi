@@ -263,7 +263,7 @@ def test_resolved_recipient_play_survives_deferral_and_hand_movement():
 
 @pytest.mark.jax
 def test_established_conditional_finesse_protects_one_useful_copy():
-    """Count Donald's inferred R1 once while making the other copies Trash."""
+    """Count Donald's inferred R1 once while marking other copies Duplicated."""
     # The original clue waits for Bob and Cathy before Donald infers his R1.
     machine, authority, state = three_responder_boundary()
     authority, clue = semantic_test_fixtures.selected_turn(
@@ -287,9 +287,9 @@ def test_established_conditional_finesse_protects_one_useful_copy():
     assert int(notes[3, 2, hsm_types.CardNoteKind.FINESSE]) == 1
 
     # Donald's promise makes Bob's and Cathy's duplicate R1s redundant.
-    assert int(notes[1, 2, hsm_types.CardNoteKind.TRASH]) & 1
-    assert int(notes[2, 3, hsm_types.CardNoteKind.TRASH]) & 1
-    assert not (int(notes[3, 2, hsm_types.CardNoteKind.TRASH]) & 1)
+    assert int(notes[1, 2, hsm_types.CardNoteKind.DUPLICATED]) & 1
+    assert int(notes[2, 3, hsm_types.CardNoteKind.DUPLICATED]) & 1
+    assert not (int(notes[3, 2, hsm_types.CardNoteKind.DUPLICATED]) & 1)
 
     # Re-cluing the already gotten R1 must not invent another newly useful card.
     assert emily.evidence.minimum_value.tolist() == [[False]]

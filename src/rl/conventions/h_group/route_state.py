@@ -15,8 +15,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_store
 
 
@@ -206,6 +208,8 @@ def retire_completed_connections(state: hsm_types.HSMState) -> hsm_types.HSMStat
         (state.route_variant_bits != 0)
         & (state.route_prerequisite_count > 0)
         & (state.route_cursor >= state.route_prerequisite_count)
+        & ~jnp.any(retained_identity_stages(state), axis=-1)
+        & ~route_constraints.frozen(state)
     )
     empty = route_store.empty_routes(
         state.hand_card_ids.shape[0], state.route_variant_bits.shape[1],
@@ -226,7 +230,7 @@ def retire_completed_connections(state: hsm_types.HSMState) -> hsm_types.HSMStat
             completed.shape + (1,) * (values.ndim - completed.ndim)
         )
         changes[name] = jnp.where(mask, empty[name], values)
-    return state.replace(**changes)
+    return candidate_storage.update(state, **changes)
 
 
 def grouped_focus_masks(
@@ -348,7 +352,7 @@ def current_routes(
     active = (state.route_variant_bits & bit[:, None]) != 0
     cursor = state.route_cursor
     stage = state.route_cursor < state.route_prerequisite_count
-    kind = stage_values(state.route_prerequisite_kinds, cursor)
+    kind = stage_values(state.route_prerequisite_kinds, cursor) & hsm_types.ROUTE_KIND_MASK
     owner = stage_values(state.route_prerequisite_owners, cursor)
     candidate = stage_candidate(state, cursor)
     required = stage_values(state.route_prerequisite_identity_masks, cursor)
@@ -359,6 +363,7 @@ def current_routes(
     final_owner = card_owner[batch[:, None], safe_focus]
     final_kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
     current_kind = jnp.where(stage, kind, final_kind).astype(jnp.int8)
+    active &= (state.route_final_kind & hsm_types.ROUTE_IDENTITY_ONLY_FLAG) == 0
     save_reasons = jnp.where(
         stage,
         jnp.int8(0),
@@ -395,6 +400,43 @@ def remaining_prerequisites(state: hsm_types.HSMState) -> jax.Array:
     positions = jnp.arange(state.route_candidate_indices.shape[-1])
     return (positions >= state.route_cursor[..., None]) & (
         positions < state.route_prerequisite_count[..., None]
+    ) & ~retained_identity_stages(state) & (
+        state.route_prerequisite_kinds != int(hsm_types.RouteKind.NONE)
+    )
+
+
+def retained_identity_stages(state: hsm_types.HSMState) -> jax.Array:
+    """Identify original prerequisites retained solely as identity evidence.
+
+    Args:
+        state: Compact Route bank with role flags in its existing kind bytes.
+
+    Returns:
+        Boolean flags on the prerequisite coordinates, excluding unused stages.
+    """
+    # A retired response no longer prescribes a play, but its original supplier
+    # choices still restrict the same Stable Card IDs.
+    positions = jnp.arange(state.route_prerequisite_kinds.shape[-1])
+    stored = positions < state.route_prerequisite_count[..., None]
+    return stored & (
+        state.route_prerequisite_kinds & hsm_types.ROUTE_IDENTITY_ONLY_FLAG != 0
+    )
+
+
+def evidence_prerequisites(state: hsm_types.HSMState) -> jax.Array:
+    """Select every live or retained identity condition for exact grounding.
+
+    Args:
+        state: Current Route bank, including expired response roles.
+
+    Returns:
+        Boolean prerequisite flags for the shared complete-choice solver.
+    """
+    # Action consumers use remaining_prerequisites; identity queries additionally
+    # retain conditional suppliers after another copy completes their stack.
+    return (
+        remaining_prerequisites(state) | retained_identity_stages(state)
+        | route_constraints.stages(state)
     )
 
 

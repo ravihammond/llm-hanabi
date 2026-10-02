@@ -17,6 +17,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -418,7 +419,7 @@ def test_useful_identity_in_another_variant_vetoes_exception() -> None:
     """Check that another view can keep a side identity useful.
 
     Add a second view for observer zero and promise white two only in the first
-    view. Require the rank-two clue to violate and its reported Trash mask to
+    view. Require the rank-two clue to violate and its reported Duplicated mask to
     exclude the identity that remains useful in the other view.
     """
 
@@ -447,10 +448,10 @@ def test_useful_identity_in_another_variant_vetoes_exception() -> None:
     assert profiled.result.violations.tolist() == [[True]]
     assert profiled.result.capacity_overflow.tolist() == [[False]]
     assert profiled.evidence.good_touch.tolist() == [[False]]
-    trash = int(
-        profiled.evidence.card_note_masks[0, 1, 2, hsm_types.CardNoteKind.TRASH]
+    duplicated = int(
+        profiled.evidence.card_note_masks[0, 1, 2, hsm_types.CardNoteKind.DUPLICATED]
     )
-    assert not trash & (1 << 16)
+    assert not duplicated & (1 << 16)
 
 
 @pytest.mark.jax
@@ -507,7 +508,7 @@ def test_disagreeing_foci_do_not_reserve_a_useful_copy() -> None:
     original = machine.initialize(authority)
     state = _additional_observer_variant(original)
     prerequisite_masks = state.route_prerequisite_identity_masks
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 0].set(4),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(2),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 12),

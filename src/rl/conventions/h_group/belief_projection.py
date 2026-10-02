@@ -524,7 +524,7 @@ def _repair_semantic_support(
     # Repair the joint assignments using the shared established promises.
     domains, promised, capacities, minimums, visible, responses, stable = (
         promise_frames.conditioned_frames(
-            state, grid, literal, raw, unreachable[:, None, None],
+            state, grid, literal, raw,
             physical_domains, unreachable,
         )
     )
@@ -543,6 +543,7 @@ def _repair_semantic_support(
         promised=promised,
         promise_capacities=capacities,
         promise_minimums=minimums,
+        publicly_useful_bits=(~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
     )
     # Unchanged literal frames keep the exact witness that repair would retain.
     semantic_support = semantic_support._replace(

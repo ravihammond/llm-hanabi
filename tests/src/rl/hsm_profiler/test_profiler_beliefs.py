@@ -55,7 +55,7 @@ def test_boundary_retains_reader_coordinates_and_semantic_snapshot(
     )
     document = report_lib.structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v11"
+    assert document["schema"] == "hsm-profiler-boundary-v12"
     _assert_reset_coordinates(report)
     assert all(
         set(belief)

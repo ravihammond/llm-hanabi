@@ -145,9 +145,15 @@ def test_opening_cards_include_every_empty_meaning(opening_runtime) -> None:
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
+                "duplicated": [],
             }
+            assert card["note_identities"] == []
             assert card["ready"] == {"play": [], "prompt": [], "finesse": []}
             assert card["conditions"] == []
+
+    # The schema makes the added diagnostic and compact-note facts explicit.
+    document = report_lib.structured_boundary(opening_runtime.inspect())
+    assert document["schema"] == "hsm-profiler-boundary-v12"
 
 
 def test_public_board_and_literal_clues_render_from_canonical_data() -> None:

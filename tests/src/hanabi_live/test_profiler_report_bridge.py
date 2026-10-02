@@ -34,7 +34,9 @@ def test_observed_finesse_clears_without_resolving_owner_condition(unified) -> N
             "kind": "non_response", "card_id": 18, "seat": 3, "hand_slot": 3,
         },
     }]
-    observed = {**conditional, "observed_finesse": ["W1"]}
+    observed = {
+        **conditional, "observed_finesse": ["W1"], "note_identities": ["W1"],
+    }
     established = {**card(4, 3, "finesse", ["W1"]), "card_id": 19}
     stages = [
         (observed, "[f][p1]"),
@@ -74,7 +76,10 @@ def test_observed_finesse_follows_original_card_after_an_older_play(unified) -> 
         unified: Whether the game uses the unified live-session interface.
     """
     # Bob's original card moves left when he plays his oldest card, native order 4.
-    original = {**card(1, 3), "card_id": 7, "observed_finesse": ["W1"]}
+    original = {
+        **card(1, 3), "card_id": 7, "observed_finesse": ["W1"],
+        "note_identities": ["W1"],
+    }
     moved = {**original, "hand_slot": 2}
     replacement = {**card(1, 3), "card_id": 20, "physical_identity": "W1"}
     stages = [([original], [7]), ([original], [7]), ([moved, replacement], [7, 20])]
@@ -392,10 +397,12 @@ def test_known_trash_and_clearing_use_the_same_batch_delivery(unified) -> None:
             )(base_url=authority.url, admin_token="test-token")
             create_game(client, unified)
             worker.requests.get(timeout=2)
-            known = {**card(4, 1, "finesse", ["R1", "Y1"]), "known_trash": True}
+            known = {
+                **card(4, 1, "duplicated", ["R3"]), "known_trash": True,
+            }
             worker.responses.put(report(0, [known]))
             assert authority.updates.get(timeout=2)[2]["notes"] == [
-                {"order": 17, "note": "trash"}
+                {"order": 17, "note": "[trash][r3]"}
             ]
             authority.actions.append(
                 {"turn_index": 0, "type": 3, "target": 1, "value": 1}
