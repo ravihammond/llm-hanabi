@@ -39,6 +39,28 @@ def test_prefix_union_matches_ordered_oracle(width, leading_shape, empty_sets):
 
 
 @pytest.mark.jax
+def test_lookup_preserves_presence_with_shared_arbitrary_masks():
+    """Union shared masks only where each frame retains the original record."""
+    # Duplicate keys cross the eight-record slice boundary. Negative and filtered
+    # IDs remain ordinary query values, with presence deciding their contribution.
+    keys = jnp.asarray([[[-1, 5, 5, 50, 5, 99, 99, 0, 5]]], jnp.int32)
+    keys = jnp.broadcast_to(keys, (1, 2, 9))
+    masks = jnp.asarray([[[3, 5, 8, 16, 32, 64, 128, 256, 512]]], jnp.uint32)
+    present = jnp.asarray([[
+        [False, True, True, True, False, False, False, True, True],
+        [True, False, True, False, True, True, False, False, False],
+    ]])
+    queries = jnp.asarray([[[-1, 5, 50, 99]]], jnp.int32)
+
+    # Each expected value is the union of explicitly present matching records;
+    # the two frames share mask values but intentionally retain different rows.
+    observed = jax.jit(mask_reductions.lookup)(keys, masks, queries, present=present)
+    expected = np.asarray([[[0, 525, 16, 0], [3, 40, 0, 64]]], np.uint32)
+    np.testing.assert_array_equal(np.asarray(observed), expected)
+    assert observed.dtype == jnp.uint32
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize("width", (0, 1, 9, 70))
 @pytest.mark.parametrize("pattern", ("none", "early", "holes", "last"))
 @pytest.mark.parametrize("broadcast", (False, True))

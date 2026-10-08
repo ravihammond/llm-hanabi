@@ -32,7 +32,7 @@ def _repair_trace_count(caplog):
 
 @pytest.mark.jax
 def test_repair_reuses_tracing_for_values_and_specializes_configuration(caplog):
-    """Reuse preparation while preserving dynamic repairs and static budgets.
+    """Reuse preparation while preserving dynamic repairs and static output configuration.
 
     Args:
         caplog: Captured JAX diagnostics establishing actual trace reuse.
@@ -49,31 +49,25 @@ def test_repair_reuses_tracing_for_values_and_specializes_configuration(caplog):
     caplog.set_level("WARNING", logger="jax._src.dispatch")
 
     with jax.log_compiles(True):
-        first = copy_grounding.repair_grounding(original, *arguments, max_repairs=2)
-        second = copy_grounding.repair_grounding(changed, *arguments, max_repairs=2)
+        first = copy_grounding.repair_grounding(original, *arguments)
+        second = copy_grounding.repair_grounding(changed, *arguments)
         jax.block_until_ready((first, second))
         assert first.matching.tolist() == [0, 1]
         assert second.matching.tolist() == [1, 0]
         assert _repair_trace_count(caplog) == 1
 
-        # A smaller static budget rejects the same two-edge repair.
-        limited = copy_grounding.repair_grounding(changed, *arguments, max_repairs=1)
-        assert not bool(limited.feasible)
-        assert limited.identity_masks.tolist() == [0, 0]
-        assert _repair_trace_count(caplog) == 2
-
         duplicates = copy_grounding.repair_grounding(
-            changed, *arguments, max_repairs=2, project_duplicate_trash=True
+            changed, *arguments, project_duplicate_trash=True
         )
         assert duplicates.matching.tolist() == [1, 0]
         assert duplicates.duplicate_identity_masks.tolist() == [0, 0]
-        assert _repair_trace_count(caplog) == 3
+        assert _repair_trace_count(caplog) == 2
 
 
 @pytest.mark.jax
 def test_mapped_repair_preserves_independent_bounded_frame_batches():
     """Keep sparse and full lanes independent when mapping the shared repair."""
-    # The second lane needs two repair batches while the first needs only one.
+    # Keep one sparse lane beside another lane whose every frame is active.
     domains = jnp.broadcast_to(
         jnp.asarray([[1, 2], [2, 1]], dtype=jnp.uint32)[:, None], (2, 9, 2)
     )
@@ -86,7 +80,6 @@ def test_mapped_repair_preserves_independent_bounded_frame_batches():
     )
     repair = functools.partial(
         copy_grounding.repair_grounding,
-        max_repairs=2,
         project_duplicate_trash=True,
     )
 

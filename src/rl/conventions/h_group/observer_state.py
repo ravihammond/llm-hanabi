@@ -5,8 +5,8 @@
 
 Create, split, combine, and remove observer variants. Store restrictions on one
 player's hand in each variant and use bit masks to record which variants keep
-each Route and Good Touch row. Move restrictions with real hand changes and
-remove facts about cards that leave the hands.
+each Route and Good Touch row. Move restrictions with real hand changes. Keep
+removed cards only as exact public constants while a frozen relation needs them.
 
 Use B games, P players, H hand slots, V selected variants, G child groups, W =
 MAX_OBSERVER_VARIANTS storage slots, and F = MAX_GOOD_TOUCH_FACTS rows to read
@@ -17,12 +17,142 @@ capacity_overflow flag.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
+
+
+class ChildPlan(NamedTuple):
+    """Keep retained children in one bounded bank throughout allocation.
+
+    Attributes:
+        parents: Original parent rows [B, 32], with -1 for unused entries.
+        guards: Hidden-hand identity masks [B, 32, H].
+        overflow: Whether the complete plan exceeds capacity [B].
+    """
+
+    parents: jax.Array
+    guards: jax.Array
+    overflow: jax.Array
+
+
+def compact_child_plan(parents, guards, valid, overflow):
+    """Pack retained children in their existing order without losing ancestry.
+
+    Args:
+        parents: Original parent indices [B, C].
+        guards: Child restrictions [B, C, H].
+        valid: Children to retain [B, C].
+        overflow: Existing incomplete-plan flags [B].
+
+    Returns:
+        A fixed-capacity child bank with sticky overflow.
+    """
+    # Prefix positions preserve traversal order while unused writes are dropped.
+    capacity = hsm_types.MAX_OBSERVER_VARIANTS
+    batch = jnp.arange(parents.shape[0])[:, None]
+    positions = jnp.cumsum(valid, axis=1, dtype=jnp.int32) - 1
+    positions = jnp.where(valid, positions, capacity)
+    origins = jnp.full((parents.shape[0], capacity), -1, dtype=jnp.int8)
+    masks = jnp.zeros(origins.shape + (guards.shape[-1],), dtype=jnp.uint32)
+    origins = origins.at[batch, positions].set(parents.astype(jnp.int8), mode="drop")
+    masks = masks.at[batch, positions].set(guards, mode="drop")
+    failed = overflow | (jnp.sum(valid, axis=1) > capacity)
+    return ChildPlan(origins, masks, failed)
+
+
+def _compact_partition_slots(variant_outer, selected, parents):
+    """Allocate compact children with the original parent-major slot order.
+
+    Args:
+        variant_outer: Existing observer seats [B, W].
+        selected: Parents being replaced [B, V].
+        parents: Selected child parents [B, C], or -1 for unused rows.
+
+    Returns:
+        Child memberships, destination slots, dropped rows, and capacity flags.
+    """
+    # Each parent's first occurrence keeps its old seat, even when children arrive
+    # interleaved from different observer searches.
+    capacity = variant_outer.shape[1]
+    positions = jnp.arange(parents.shape[1])
+    same_parent = parents[:, :, None] == parents[:, None, :]
+    earlier = positions[None, :] < positions[:, None]
+    first = (parents >= 0) & ~jnp.any(same_parent & earlier, axis=-1)
+    extra = (parents >= 0) & ~first
+    rows = jnp.arange(selected.shape[1])
+    present = jnp.any(parents[..., None] == rows, axis=1)
+    dropped = jnp.pad(selected & ~present, ((0, 0), (0, capacity - selected.shape[1])))
+    free = (variant_outer < 0) | dropped
+    free_order = jnp.sort(jnp.where(free, jnp.arange(capacity), capacity), axis=1)
+
+    # Rank extra children by parent first, preserving their within-parent order.
+    precedes = parents[:, None, :] < parents[:, :, None]
+    precedes |= same_parent & earlier
+    rank = jnp.sum(precedes & extra[:, None, :], axis=-1)
+    extras = jnp.take_along_axis(free_order, jnp.minimum(rank, capacity - 1), axis=1)
+    slots = jnp.where(first, parents, extras)
+    capacity_ok = jnp.sum(extra, axis=1) <= jnp.sum(free, axis=1)
+    write = (parents >= 0) & capacity_ok[:, None]
+    memberships = jnp.where(write, jnp.uint32(1) << slots.astype(jnp.uint32), 0)
+    return memberships, jnp.where(write, slots, capacity), dropped, capacity_ok
+
+
+def split_child_plan(state, plan, selected_parents):
+    """Commit compact child guards and exact inherited memberships atomically.
+
+    Args:
+        state: Original observer variants and shared convention records.
+        plan: Compact child bank retaining original parent references.
+        selected_parents: Original parents to replace [B, V].
+
+    Returns:
+        Updated state and one allocated membership bit per compact child.
+    """
+    # Read each child's original restrictions before assigning any storage rows.
+    batch = jnp.arange(plan.parents.shape[0])[:, None]
+    safe = jnp.maximum(plan.parents, 0).astype(jnp.int32)
+    selected = selected_parents & (
+        state.variant_outer[:, :selected_parents.shape[1]] >= 0
+    )
+    retained = (plan.parents >= 0) & selected[batch, safe]
+    parents = jnp.where(retained, plan.parents, -1)
+    membership, slots, dropped, capacity_ok = _compact_partition_slots(
+        state.variant_outer, selected, parents
+    )
+    capacity_ok &= ~plan.overflow
+    membership = jnp.where(capacity_ok[:, None], membership, jnp.uint32(0))
+    slots = jnp.where(capacity_ok[:, None], slots, state.variant_outer.shape[1])
+    guards = plan.guards & state.variant_guard_masks[batch, safe]
+    outer = state.variant_outer[batch, safe]
+    next_outer = jnp.full_like(state.variant_outer, -1).at[batch, slots].set(
+        outer, mode="drop"
+    )
+    next_guards = jnp.zeros_like(state.variant_guard_masks).at[batch, slots].set(
+        guards, mode="drop"
+    )
+
+    # Reduce ancestry as membership bits, never as a parent-by-child guard grid.
+    rows = jnp.arange(selected.shape[1])
+    child_bits = mask_reductions.union(jnp.where(
+        parents[..., None] == rows, membership[..., None], jnp.uint32(0)
+    ), axis=1)
+    selected_bits = mask_reductions.union(jnp.where(
+        selected, jnp.uint32(1) << rows.astype(jnp.uint32), jnp.uint32(0)
+    ), axis=1)
+    updated = _commit_variant_split(
+        state, capacity_ok=capacity_ok,
+        replace=capacity_ok[:, None] & ((next_outer >= 0) | dropped),
+        next_outer=next_outer, next_guards=next_guards,
+        selected_bits=selected_bits, child_bits=child_bits,
+    )
+    return updated, membership
 
 
 def initialize_variants(owner_masks: jax.Array) -> dict[str, jax.Array]:
@@ -83,8 +213,27 @@ def empty_good_touch_facts(batch_size: int) -> dict[str, jax.Array]:
         "good_touch_card_id": jnp.full(shape, -1, dtype=jnp.int8),
         "good_touch_identity_mask": jnp.zeros(shape, dtype=jnp.uint32),
         "good_touch_variant_bits": jnp.zeros(shape, dtype=jnp.uint32),
-        "good_touch_requires_useful_copy": jnp.ones(shape, dtype=jnp.bool_),
+        "good_touch_evidence_kind": jnp.full(
+            shape, int(hsm_types.EvidenceKind.STRONG_POSITIVE), dtype=jnp.int8
+        ),
     }
+
+
+def _write_fact_row(values, batch, slot, payload, commit):
+    """Write a fact payload only where its complete insertion can commit.
+
+    Args:
+        values: Original fixed-capacity record field.
+        batch: Game indices for the requested rows.
+        slot: Selected existing or free row per game.
+        payload: Complete replacement field value per game.
+        commit: Whether each requested insertion fits and is enabled.
+
+    Returns:
+        Updated field retaining every rejected request's original payload.
+    """
+    # All record fields share one commit decision, preventing partial facts.
+    return values.at[batch, slot].set(jnp.where(commit, payload, values[batch, slot]))
 
 
 def insert_good_touch_facts(
@@ -95,6 +244,7 @@ def insert_good_touch_facts(
     identity_mask: jax.Array,
     variant_bits: jax.Array,
     requires_useful_copy: jax.Array | bool = True,
+    evidence_kind: jax.Array | None = None,
 ) -> hsm_types.HSMState:
     """Add one Good Touch fact per game or share an existing matching fact.
 
@@ -112,6 +262,8 @@ def insert_good_touch_facts(
         variant_bits: uint32 observer membership bitsets shaped [B]; zero is
             ignored.
         requires_useful_copy: Boolean guarantees [B], defaulting to strong facts.
+        evidence_kind: Optional explicit EvidenceKind [B], including retained
+            identity-only evidence. Overrides the positive guarantee argument.
 
     Returns:
         A new state. A row with the same card, mask, and strength gains the
@@ -123,13 +275,19 @@ def insert_good_touch_facts(
 
     # Look for an occupied row with the same card and identity mask, then for the first
     # free row.
-    strength = jnp.broadcast_to(requires_useful_copy, card_id.shape)
+    positive = jnp.where(
+        requires_useful_copy, int(hsm_types.EvidenceKind.STRONG_POSITIVE),
+        int(hsm_types.EvidenceKind.WEAK_POSITIVE),
+    )
+    strength = jnp.broadcast_to(
+        positive if evidence_kind is None else evidence_kind, card_id.shape
+    ).astype(jnp.int8)
     occupied = state.good_touch_variant_bits != 0
     matching = (
         occupied
         & (state.good_touch_card_id == card_id[:, None])
         & (state.good_touch_identity_mask == identity_mask[:, None])
-        & (state.good_touch_requires_useful_copy == strength[:, None])
+        & (state.good_touch_evidence_kind == strength[:, None])
     )
     has_match = jnp.any(matching, axis=1)
     match_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
@@ -142,27 +300,20 @@ def insert_good_touch_facts(
     available = has_match | has_free
     commit = write & available
     current_bits = state.good_touch_variant_bits[batch, slot]
-    bits = state.good_touch_variant_bits.at[batch, slot].set(
-        jnp.where(commit, current_bits | variant_bits, current_bits)
+    bits = _write_fact_row(
+        state.good_touch_variant_bits, batch, slot, current_bits | variant_bits, commit
     )
-    current_card = state.good_touch_card_id[batch, slot]
-    cards = state.good_touch_card_id.at[batch, slot].set(
-        jnp.where(commit, card_id, current_card)
-    )
-    current_mask = state.good_touch_identity_mask[batch, slot]
-    masks = state.good_touch_identity_mask.at[batch, slot].set(
-        jnp.where(commit, identity_mask, current_mask)
+    cards = _write_fact_row(state.good_touch_card_id, batch, slot, card_id, commit)
+    masks = _write_fact_row(
+        state.good_touch_identity_mask, batch, slot, identity_mask, commit
     )
     # Reused rows take the new guarantee; inactive requests preserve their payload.
-    current_strength = state.good_touch_requires_useful_copy[batch, slot]
-    strengths = state.good_touch_requires_useful_copy.at[batch, slot].set(
-        jnp.where(commit, strength, current_strength)
-    )
+    strengths = _write_fact_row(state.good_touch_evidence_kind, batch, slot, strength, commit)
     return state.replace(
         good_touch_card_id=cards,
         good_touch_identity_mask=masks,
         good_touch_variant_bits=bits,
-        good_touch_requires_useful_copy=strengths,
+        good_touch_evidence_kind=strengths,
         capacity_overflow=state.capacity_overflow | (write & ~available),
     )
 
@@ -257,68 +408,6 @@ def _commit_variant_split(
     )
 
 
-def _allocate_partition_slots(
-    variant_outer: jax.Array,
-    selected: jax.Array,
-    feasible: jax.Array,
-) -> tuple[jax.Array, ...]:
-    """Find storage slots for valid child variants.
-
-    Keep each parent's first child in the parent's slot. Put further children in
-    free slots, including slots from selected parents with no children. Return
-    write locations only for games with enough room for all their children.
-
-    Args:
-        variant_outer: Observer seats shaped [B, W], with -1 for free slots.
-        selected: Boolean parent flags shaped [B, V], where V <= W.
-        feasible: Boolean proven-child flags shaped [B, V, G]; unselected
-            parents must have no feasible children.
-
-    Returns:
-        A tuple (membership, child_slots, dropped_slots, capacity_ok).
-        membership is uint32 [B, V, G], with one allocated bit per child.
-        child_slots is int32 [B, V, G], with W marking children without a write.
-        dropped_slots is boolean [B, W] and marks selected childless parents.
-        capacity_ok is boolean [B]. Failed games have no memberships or writes.
-        A parent's first child reuses its slot; later children use free slots,
-        including slots of dropped parents.
-    """
-
-    # Keep each parent's first child in the parent's slot.
-    batch_size, parent_count, _ = feasible.shape
-    storage_count = variant_outer.shape[1]
-    parents = jnp.arange(parent_count, dtype=jnp.int32)
-    child_order = jnp.cumsum(feasible, axis=2)
-    first = feasible & (child_order == 1)
-    extra = feasible & (child_order > 1)
-    child_count = jnp.sum(feasible, axis=2)
-    dropped = selected & (child_count == 0)
-    dropped_slots = jnp.pad(
-        dropped, ((0, 0), (0, storage_count - parent_count))
-    )
-    storage_slots = jnp.arange(storage_count, dtype=jnp.int32)
-    free = (variant_outer < 0) | dropped_slots
-    free_order = jnp.sort(
-        jnp.where(free, storage_slots[None, :], storage_count), axis=1
-    )
-    extra_rank = jnp.cumsum(extra.reshape(batch_size, -1), axis=1) - 1
-    extra_slots = jnp.take_along_axis(
-        free_order,
-        jnp.clip(extra_rank, 0, storage_count - 1),
-        axis=1,
-    ).reshape(extra.shape)
-    child_slots = jnp.where(first, parents[None, :, None], extra_slots)
-    capacity_ok = jnp.sum(extra, axis=(1, 2)) <= jnp.sum(free, axis=1)
-    write = feasible & capacity_ok[:, None, None]
-    membership = jnp.where(
-        write,
-        jnp.left_shift(jnp.uint32(1), child_slots.astype(jnp.uint32)),
-        jnp.uint32(0),
-    )
-    child_slots = jnp.where(write, child_slots, storage_count)
-    return membership, child_slots, dropped_slots, capacity_ok
-
-
 def split_all_variants_with_membership(
     state: hsm_types.HSMState,
     *,
@@ -326,70 +415,36 @@ def split_all_variants_with_membership(
     partition_valid: jax.Array,
     selected_parents: jax.Array,
 ) -> tuple[hsm_types.HSMState, jax.Array]:
-    """Store the supplied child hand restrictions for selected parents.
-
-    Intersect child masks with their parent's restrictions and find slots for
-    all valid children. Build the replacement rows, pass parent Route and Good
-    Touch memberships to the children, and keep failed games unchanged except
-    for overflow.
+    """Allocate grouped clue or response children through the compact bank.
 
     Args:
-        state: Batched state containing W observer slots and convention tables.
-        partition_guard_masks: uint32 child restrictions shaped [B, V, G, H],
-            intersected with each parent's current hand restrictions.
-        partition_valid: Boolean proven-feasible children shaped [B, V, G]. This
-            function does not solve or validate their feasibility.
-        selected_parents: Boolean [B, V] selection mask. Unused parents are
-            ignored; selected parents without valid children are removed.
+        state: Original variants and shared convention records.
+        partition_guard_masks: Grouped child guards [B, V, G, H].
+        partition_valid: Proven child validity [B, V, G].
+        selected_parents: Original parents being replaced [B, V].
 
     Returns:
-        A tuple (next_state, memberships). memberships is uint32 [B, V, G], with
-        one allocated variant bit per committed child. Route and Good Touch
-        memberships propagate to each parent's children. Allocation is atomic
-        per game: insufficient space preserves that game's arrays, returns zero
-        memberships, and sets sticky capacity_overflow.
+        Updated state and exact memberships at the original group coordinates.
+        Overflow preserves state atomically and returns zero memberships.
     """
-    parent_count = partition_guard_masks.shape[1]
-    parents = jnp.arange(parent_count, dtype=jnp.int32)
-    outer = state.variant_outer[:, :parent_count]
-    guards = (
-        state.variant_guard_masks[:, :parent_count, None, :]
-        & partition_guard_masks
+    # Existing clue groups enter the shared allocator once; only membership
+    # metadata returns to their group coordinates, never expanded guard payloads.
+    batch, variants, groups, hand_size = partition_guard_masks.shape
+    selected = selected_parents & (state.variant_outer[:, :variants] >= 0)
+    valid = partition_valid & selected[..., None]
+    parents = jnp.broadcast_to(jnp.arange(variants)[None, :, None], valid.shape)
+    flattened = valid.reshape(batch, -1)
+    plan = compact_child_plan(
+        parents.reshape(batch, -1),
+        partition_guard_masks.reshape(batch, -1, hand_size),
+        flattened, jnp.zeros(batch, dtype=jnp.bool_),
     )
-    selected = selected_parents & (outer >= 0)
-    feasible = partition_valid & selected[..., None]
-    membership, child_slots, dropped_slots, capacity_ok = (
-        _allocate_partition_slots(state.variant_outer, selected, feasible)
-    )
-    # Allocation assigns at most one child per slot. Write it directly without
-    # expanding every child against every storage slot; inactive writes drop.
-    batch_size, _, _, hand_size = guards.shape
-    batch = jnp.arange(batch_size)[:, None]
-    slots = child_slots.reshape(batch_size, -1)
-    child_outer = jnp.broadcast_to(outer[..., None], child_slots.shape)
-    next_outer = jnp.full_like(state.variant_outer, -1).at[batch, slots].set(
-        child_outer.reshape(batch_size, -1), mode="drop"
-    )
-    next_guards = jnp.zeros_like(state.variant_guard_masks).at[batch, slots].set(
-        guards.reshape(batch_size, -1, hand_size), mode="drop"
-    )
-    has_write = next_outer >= 0
-    child_bits = mask_reductions.union(membership, axis=2)
-    parent_bits = jnp.left_shift(jnp.uint32(1), parents.astype(jnp.uint32))
-    selected_bits = mask_reductions.union(
-        jnp.where(selected, parent_bits[None, :], jnp.uint32(0)), axis=1
-    )
-    replace = capacity_ok[:, None] & (has_write | dropped_slots)
-    next_state = _commit_variant_split(
-        state,
-        capacity_ok=capacity_ok,
-        replace=replace,
-        next_outer=next_outer,
-        next_guards=next_guards,
-        selected_bits=selected_bits,
-        child_bits=child_bits,
-    )
-    return next_state, membership
+    updated, memberships = split_child_plan(state, plan, selected)
+    positions = jnp.cumsum(flattened, axis=1, dtype=jnp.int32) - 1
+    positions = jnp.clip(positions, 0, hsm_types.MAX_OBSERVER_VARIANTS - 1)
+    grouped = jnp.take_along_axis(memberships, positions, axis=1)
+    grouped = jnp.where(flattened, grouped, jnp.uint32(0))
+    return updated, grouped.reshape(batch, variants, groups)
 
 
 def variant_membership(
@@ -808,32 +863,171 @@ def restrict_variant_guards(
 
 
 def retain_good_touch_identities(
-    state: hsm_types.HSMState, identity_masks: jax.Array
+    state: hsm_types.HSMState, identity_masks: jax.Array,
+    publicly_useful_masks: jax.Array | None = None,
 ) -> hsm_types.HSMState:
-    """Keep useful Good Touch identities and reclaim disproved facts.
+    """Keep learned identities while retiring their expired positive roles.
 
     Args:
         state: Batched state containing the compact Good Touch table.
-        identity_masks: Currently possible useful identities shaped [B, F],
+        identity_masks: Currently literal-compatible identities shaped [B, F],
             with zero for cards no longer in a hand.
+        publicly_useful_masks: Optional useful identities [B, F]. Wholly dead
+            records retain identity information without a positive meaning.
 
     Returns:
         State with surviving identities narrowed and empty facts cleared.
         Observer memberships of surviving facts remain unchanged.
     """
 
-    # The same public evidence retires removed, contradicted, and useless cards.
+    # Literal contradiction and removal disprove evidence; lost usefulness does
+    # not. Mixed records keep their live guarantee without losing dead choices.
     masks = state.good_touch_identity_mask & identity_masks
     clear = (masks == 0) | (state.good_touch_variant_bits == 0)
+    kinds = state.good_touch_evidence_kind
+    if publicly_useful_masks is not None:
+        kinds = jnp.where(
+            (masks & publicly_useful_masks) == 0,
+            int(hsm_types.EvidenceKind.IDENTITY_ONLY), kinds,
+        )
     return state.replace(
         good_touch_card_id=jnp.where(clear, -1, state.good_touch_card_id),
         good_touch_identity_mask=jnp.where(
             clear, jnp.uint32(0), masks
         ),
-        good_touch_requires_useful_copy=jnp.where(
-            clear, True, state.good_touch_requires_useful_copy
+        good_touch_evidence_kind=jnp.where(
+            clear, int(hsm_types.EvidenceKind.STRONG_POSITIVE), kinds
         ),
         good_touch_variant_bits=jnp.where(
             clear, jnp.uint32(0), state.good_touch_variant_bits
         ),
     )
+
+
+def _constant_references(state, card_ids):
+    """Find observers whose frozen conditions reference the requested cards.
+
+    Args:
+        state: Current compact route bank.
+        card_ids: Stable Card IDs shaped [B, N].
+
+    Returns:
+        Observer membership bitsets shaped [B, N].
+    """
+    # Prefix cards remain part of the original relation even after losing their
+    # eligibility to supply its requested identity.
+    positions = jnp.arange(state.hand_card_ids.shape[-1])
+    window = route_constraints.stages(state)[..., None]
+    window &= positions >= route_constraints.starts(state)[..., None]
+    window &= positions < state.route_candidate_counts[..., None]
+    # Query a short tile at a time; repeated requested IDs retain repeated
+    # answers, while each tile still sees every original Route and prefix.
+    count = card_ids.shape[-1]
+    if count == 0:
+        return jnp.zeros(card_ids.shape, dtype=jnp.uint32)
+    padding = (-count) % 4
+    queries = jnp.pad(card_ids, ((0, 0), (0, padding)), constant_values=-1)
+    result = jnp.zeros(queries.shape, dtype=jnp.uint32)
+
+    def collect(index, memberships):
+        """Union all historical Route memberships for four requested cards.
+
+        Args:
+            index: Query tile index within the fixed loop.
+            memberships: Complete answers for earlier tiles.
+
+        Returns:
+            Answers including this tile without retaining its comparison array.
+        """
+        # Only the query axis is tiled; no supplier or observer is excluded.
+        selected = jax.lax.dynamic_slice_in_dim(queries, index * 4, 4, -1)
+        referenced = (
+            state.route_candidate_card_ids[..., None]
+            == selected[:, None, None, None]
+        )
+        referenced &= window[..., None] & (selected[:, None, None, None] >= 0)
+        referenced = jnp.any(referenced, axis=(2, 3))
+        bits = mask_reductions.union(jnp.where(
+            referenced, state.route_variant_bits[..., None], jnp.uint32(0)
+        ), axis=1)
+        return jax.lax.dynamic_update_slice_in_dim(memberships, bits, index * 4, -1)
+
+    return jax.lax.fori_loop(0, (count + padding) // 4, collect, result)[..., :count]
+
+
+def reclaim_public_constants(state):
+    """Release revealed-card facts when no retained relation needs them.
+
+    Args:
+        state: Current hands, routes, and compact identity facts.
+
+    Returns:
+        State with absent-card memberships limited to their frozen references.
+    """
+    # Live cards keep their learned facts. A removed card contributes only its
+    # public reveal, and only to observers still retaining the original relation.
+    cards = state.good_touch_card_id
+    present = jnp.any(cards[:, :, None, None] == state.hand_card_ids[:, None], (2, 3))
+    constants = state.good_touch_evidence_kind == int(hsm_types.EvidenceKind.IDENTITY_ONLY)
+    references = _constant_references(state, cards)
+    bits = state.good_touch_variant_bits & references
+    bits = jnp.where(present, state.good_touch_variant_bits, jnp.where(constants, bits, 0))
+    return state.replace(
+        good_touch_variant_bits=bits,
+        good_touch_card_id=jnp.where(bits != 0, cards, -1),
+        good_touch_identity_mask=jnp.where(bits != 0, state.good_touch_identity_mask, 0),
+        good_touch_evidence_kind=jnp.where(
+            bits != 0, state.good_touch_evidence_kind, int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+        ),
+    )
+
+
+def retain_revealed_constant(state, transition):
+    """Keep a public revealed identity only while an original relation uses it.
+
+    Args:
+        state: Post-movement hands and retained original route geometry.
+        transition: Accepted public action and its revealed Stable Card ID.
+
+    Returns:
+        State with an exact identity-only public constant, or no new fact when
+        the removed card has no remaining conditional reference.
+    """
+    state = reclaim_public_constants(state)
+    card = transition.removed_card_id
+    revealed = transition.accepted & (transition.revealed_identity >= 0) & (card >= 0)
+    # A reveal replaces any earlier inferred fact, including a wrong hypothesis.
+    remove = revealed[:, None] & (state.good_touch_card_id == card[:, None])
+    state = state.replace(good_touch_variant_bits=jnp.where(
+        remove, jnp.uint32(0), state.good_touch_variant_bits
+    ))
+    bits = _constant_references(state, card[:, None])[:, 0]
+    identity = jnp.uint32(1) << jnp.maximum(transition.revealed_identity, 0).astype(jnp.uint32)
+    return insert_good_touch_facts(
+        state, valid=revealed, card_id=card, identity_mask=identity,
+        variant_bits=bits, evidence_kind=jnp.asarray(int(hsm_types.EvidenceKind.IDENTITY_ONLY)),
+    )
+
+
+def retained_public_constants(state):
+    """Read exact revealed facts into a temporary Stable Card ID lookup.
+
+    Args:
+        state: Current bank whose removed-card facts were replaced by accepted
+            public reveals, restricted to the caller's selected memberships.
+
+    Returns:
+        uint32 identity masks shaped [B, 50], zero for cards without a retained
+        public constant. Present cards always use their ordinary hand evidence.
+    """
+    # Initialization has no absent facts. Accepted removal replaces inference
+    # with a public singleton; rejected updates restore the original bank.
+    # Therefore union across memberships cannot invent hidden-card knowledge.
+    cards = state.good_touch_card_id
+    present = jnp.any(cards[:, :, None, None] == state.hand_card_ids[:, None], (2, 3))
+    retained = ~present & (state.good_touch_variant_bits != 0)
+    retained &= state.good_touch_evidence_kind == int(hsm_types.EvidenceKind.IDENTITY_ONLY)
+    matches = cards[..., None] == jnp.arange(hsm_types.MAX_CARDS)
+    return mask_reductions.union(jnp.where(
+        retained[..., None] & matches, state.good_touch_identity_mask[..., None], jnp.uint32(0)
+    ), axis=1)

@@ -110,8 +110,31 @@ def _prefix_outcome(prefix, domains, playable, ordinal):
     )
 
 
-def stage_attempts(
+def _live_prefix_union(prefix, domains, playable):
+    """Fold unused live outcomes while preserving their original existence guard.
+
+    Args:
+        prefix: Actual unconsumed original cards preceding the connector.
+        domains: Current stage domains after ordinary attempt restrictions.
+        playable: Current playable identities excluding the connector.
+
+    Returns:
+        Union restriction and zero-or-one structural outcome count.
+    """
+    # An assignment uses at most one colour per prefix card. Its used colours
+    # extend to an old size-m outcome exactly when at least m colours are available.
+    # Do not impose distinctness: weak live prefixes may use duplicate identities.
+    playable &= mask_reductions.union(jnp.where(prefix, domains, 0), -1)
+    colors = jnp.arange(5, dtype=jnp.uint32)
+    available = (playable & (jnp.uint32(31) << (colors * 5))) != 0
+    possible = jnp.sum(available) >= jnp.sum(prefix)
+    possible &= jnp.all(~prefix | ((domains & playable) != 0))
+    return playable, possible.astype(jnp.int32)
+
+
+def _live_stage_attempts(
     attempted, selected, required, unavailable, domains, ordinal, later,
+    fold_live_prefix=False,
 ):
     """Keep a prefix's successful plays paired with all later prerequisites.
 
@@ -123,6 +146,7 @@ def stage_attempts(
         domains: Current identity domains for original candidate positions.
         ordinal: Selected prefix success-set alternative.
         later: Whether another prerequisite still follows this stage.
+        fold_live_prefix: Proven absence of later consumers of the outcome set.
 
     Returns:
         Restrictions, played positions, completed identities, and outcome count.
@@ -138,10 +162,103 @@ def stage_attempts(
     # outcome needs no colour-set enumeration inside each complete choice.
     outcome, count = jax.lax.cond(
         paired,
-        lambda: _prefix_outcome(
-            prefix, domains & restrictions, playable & ~required, ordinal,
+        lambda: jax.lax.cond(
+            fold_live_prefix,
+            lambda: _live_prefix_union(prefix, domains & restrictions, playable & ~required),
+            lambda: _prefix_outcome(
+                prefix, domains & restrictions, playable & ~required, ordinal,
+            ),
         ),
         lambda: (jnp.uint32(0), jnp.int32(1)),
     )
     restrictions = jnp.where(paired & prefix, outcome, restrictions)
-    return restrictions, played, outcome | required, count
+    # Folded colours have no downstream board consumer; only prescribed connector
+    # identities advance the remaining fixed stages. Terminal guards stay absent.
+    completed = jnp.where(fold_live_prefix, jnp.uint32(0), outcome) | required
+    return restrictions, played, completed, count
+
+
+def _historical_stage_attempts(
+    attempted, selected, required, unavailable, domains, ordinal,
+):
+    """Recover each completed-identity set from the prefix's original board facts.
+
+    Args:
+        attempted: Original eligible candidate positions.
+        selected: Original connector selected in this complete explanation.
+        required: Connector identity prescribed by the retained relation.
+        unavailable: Historical unavailable identities before this stage.
+        domains: Retained domains for the original candidate cards.
+        ordinal: Compatible completed-identity set requested by the caller.
+
+    Returns:
+        Restrictions, played positions, completed identities, and alternative count.
+    """
+    # The caller retains distinctness even after usefulness ends. Every bijection
+    # onto one success set has the same completed identities and consumed cards,
+    # so later stages can share that set without selecting a card permutation.
+    playable = playable_mask(unavailable)
+    restrictions, played = attempt_masks(attempted, selected, required, playable)
+    prefix = played & ~selected
+    completed, count = _prefix_outcome(
+        prefix, domains & restrictions, playable & ~required, ordinal,
+    )
+    restrictions = jnp.where(prefix, completed, restrictions)
+    return restrictions, played, completed | required, count
+
+
+def _terminal_historical_attempts(attempted, selected, required, unavailable):
+    """Leave terminal prefix identities paired in the caller's occurrence factor.
+
+    Args:
+        attempted: Original eligible candidate positions.
+        selected: Fixed original connector position.
+        required: Connector identity supplied by this stage.
+        unavailable: Historical completed or blocked identities before the stage.
+
+    Returns:
+        Prefix domains, played positions, the connector identity, and one outcome.
+    """
+    # No later stage consumes incidental colours. The joint query will enforce
+    # their distinctness without choosing a particular prefix assignment here.
+    restrictions, played = attempt_masks(
+        attempted, selected, required, playable_mask(unavailable)
+    )
+    return restrictions, played, required, jnp.int32(1)
+
+
+def stage_attempts(
+    attempted, selected, required, unavailable, domains, ordinal, later,
+    *, historical=False, fold_live_prefix=False,
+):
+    """Apply live response safety or preserve an exact historical relation.
+
+    Args:
+        attempted: Supplier-eligible, unconsumed original candidate positions.
+        selected: Chosen connector position.
+        required: Connector identity prescribed by the route.
+        unavailable: Identities unavailable before the applicable stage boundary.
+        domains: Retained domains for original candidate positions.
+        ordinal: Selected prefix alternative in deterministic traversal order.
+        later: Whether a live stage has another prerequisite after it.
+        historical: Whether the relation describes previously established facts.
+        fold_live_prefix: Proven live outcome union, disabled for certainty queries.
+
+    Returns:
+        Restrictions, played positions, completed identities, and alternative count.
+    """
+    # The joint caller must conjoin every historical prefix's all-different
+    # factor. Domain masks alone cannot retain those successful original plays.
+    # Ordinary callers retain their existing inexpensive live calculation.
+    arguments = (attempted, selected, required, unavailable, domains, ordinal)
+    if historical is False:
+        return _live_stage_attempts(*arguments, later, fold_live_prefix)
+    return jax.lax.cond(
+        historical,
+        lambda: jax.lax.cond(
+            ~later,
+            lambda: _terminal_historical_attempts(attempted, selected, required, unavailable),
+            lambda: _historical_stage_attempts(*arguments),
+        ),
+        lambda: _live_stage_attempts(*arguments, later, fold_live_prefix),
+    )

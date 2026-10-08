@@ -3,6 +3,9 @@
 
 """Keep optional observer evidence exact across owner-query cache reuse."""
 
+import dataclasses
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -10,8 +13,14 @@ import pytest
 
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grouped_query_cache
+from rl.conventions.h_group import play_semantics
+from rl.conventions.h_group import response_resolution
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler.runtime import BoundaryRuntime
+from tests.src.rl.conventions.h_group import test_finesse_resolution
 from tests.src.rl.conventions.h_group.finesse_connection_test_support import (
     three_responder_boundary,
 )
@@ -19,6 +28,101 @@ from tests.src.rl.conventions.h_group.test_grouped_query_cache import (
     _changed_inputs,
     _two_observer_inputs,
 )
+from tests.src.rl.hsm_profiler import profiler_test_support
+
+
+def _mixed_response_boundary():
+    """Pair a real passed response with another game's pending conditional notes.
+
+    Returns:
+        Matching batched convention state, engine authority, and shared topology.
+    """
+    # Alice's seed-one response changes the prospective Route bank. In seed two,
+    # Bob's W1 opportunity leaves concrete conditional notes on Cathy and Donald.
+    changing = test_finesse_resolution._response_boundary()
+    waiting = BoundaryRuntime(dataclasses.replace(
+        profiler_test_support.boundary_config(), seed=2,
+    ), measure=False)
+    for action in (9, 4, 13, 14, 7, 26):
+        waiting.advance(action)
+    state, authority = jax.tree.map(
+        lambda first, second: jnp.concatenate((first, second)),
+        (changing.state, boundary_inspection.batch(changing.authority)),
+        (waiting.state, boundary_inspection.batch(waiting.authority)),
+    )
+    return state, authority, changing.topology
+
+
+def _passed_response_state(state, views):
+    """Resolve a prospective clue from its original response priority.
+
+    Args:
+        state: Original batched convention memory.
+        views: Complete original observer projections.
+
+    Returns:
+        Convention state retaining the explanations that survive the passed turn.
+    """
+    # Establish existing duties before interpreting the actor's missed response.
+    priority = play_semantics.response_priority(views, views.subject_player[:, 0])
+    return response_resolution.passed_clue_state(state, views, priority)
+
+
+@pytest.mark.jax
+def test_response_boundary_preserves_changed_prospective_conditions():
+    """Preserve nonzero condition masks and IDs through the changed-state branch."""
+    # Both games use real clue histories. One changes the shared projection
+    # branch while the other must keep its independent pending W1 records intact.
+    state, authority, topology = _mixed_response_boundary()
+    mapped_prepared = jax.jit(functools.partial(
+        batching.map_games,
+        functools.partial(authority_lib.prepare_action_boundary, topology=topology),
+    ))(state, authority, jnp.asarray([[35], [8]], jnp.int32))
+    prepared = jax.jit(
+        authority_lib.prepare_action_boundary, static_argnames=("topology",),
+    )(state, authority, jnp.asarray([[35], [8]], jnp.int32), topology)
+    # Preparation must already agree before testing the convention projection.
+    for (path, actual), expected in zip(
+        jax.tree_util.tree_flatten_with_path(prepared)[0],
+        jax.tree.leaves(mapped_prepared), strict=True,
+    ):
+        np.testing.assert_array_equal(actual, expected, err_msg=jax.tree_util.keystr(path))
+    project = jax.jit(
+        authority_lib.project_prepared_actions_with_cache,
+        static_argnames=("all_outer",),
+    )
+    cache, (original, actions) = project(state, prepared, all_outer=True)
+    retained = jax.jit(_passed_response_state)(state, original)
+    changed = jnp.any(retained.route_variant_bits != state.route_variant_bits, axis=1)
+    changed |= jnp.any(retained.variant_outer != state.variant_outer, axis=1)
+    assert changed.tolist() == [True, False]
+
+    # Direct public projections never split or restore the conditional payload.
+    # They provide the complete reference for both exposed boundary views.
+    _, (planned, _) = project(retained, prepared, all_outer=True, query_cache=cache)
+    expected = original, planned, actions
+    for views in (original, planned):
+        conditions = views.conditional_finesses
+        for card in (11, 15):
+            assert bool(jnp.any(
+                (conditions.card_ids[1] == card)
+                & (conditions.blocker_card_ids[1] == 20)
+                & (conditions.identity_masks[1] == (1 << 15))
+            ))
+    _, actual = jax.jit(action_projection.project_response_boundary)(state, prepared)
+
+    # Check every public array, including absent sentinels, ordinary notes,
+    # readiness, cache-backed support, and both sets of conditional records.
+    assert jax.tree.structure(actual) == jax.tree.structure(expected)
+    for (path, observed), reference in zip(
+        jax.tree_util.tree_flatten_with_path(actual)[0], jax.tree.leaves(expected),
+        strict=True,
+    ):
+        assert observed.dtype == reference.dtype, jax.tree_util.keystr(path)
+        np.testing.assert_array_equal(
+            np.asarray(observed), np.asarray(reference),
+            err_msg=jax.tree_util.keystr(path),
+        )
 
 
 @pytest.mark.jax

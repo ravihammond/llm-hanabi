@@ -135,8 +135,8 @@ def _split_positive_prompt_boundary(source):
             good_touch_card_id=state.good_touch_card_id.at[0, 0].set(supplier),
             good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(pair),
             good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
-            good_touch_requires_useful_copy=(
-                state.good_touch_requires_useful_copy.at[0, 0].set(False)
+            good_touch_evidence_kind=(
+                state.good_touch_evidence_kind.at[0, 0].set(int(hsm_types.EvidenceKind.WEAK_POSITIVE))
             ),
         )
     return machine, authority, state
@@ -251,7 +251,7 @@ def _duplicate_positive_prompt_boundary():
     Returns:
         The HSM, authority, and two weak positive records on clued cards.
     """
-    # Alice's exact positive W2 makes Cathy's W2 possibility duplicate Trash,
+    # Alice's exact positive W2 makes Cathy's W2 possibility Duplicated,
     # while Cathy's B2 alternative remains independently useful.
     authority = semantic_test_fixtures.authority_boundary(
         3, {0: (0, 5, 10, 16, 20), 1: (17, 3, 8, 13, 23),
@@ -273,16 +273,16 @@ def _duplicate_positive_prompt_boundary():
             jnp.asarray([(1 << 16) | (1 << 21), 1 << 16], jnp.uint32)
         ),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(7),
-        good_touch_requires_useful_copy=(
-            state.good_touch_requires_useful_copy.at[0, :2].set(False)
+        good_touch_evidence_kind=(
+            state.good_touch_evidence_kind.at[0, :2].set(int(hsm_types.EvidenceKind.WEAK_POSITIVE))
         ),
     )
     return machine, authority, state
 
 
 @pytest.mark.jax
-def test_duplicate_trash_keeps_positive_connector_before_blind_fallback():
-    """Retain clued W2 evidence alongside Trash without inventing a finesse."""
+def test_duplicated_identity_keeps_positive_connector_before_blind_fallback():
+    """Retain clued W2 evidence despite duplication without inventing a finesse."""
     machine, authority, state = _duplicate_positive_prompt_boundary()
     profile = jax.jit(
         semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
@@ -292,9 +292,9 @@ def test_duplicate_trash_keeps_positive_connector_before_blind_fallback():
         state, owner_view, jnp.asarray([[6]]), jnp.asarray([[True]]), machine.topology,
     )
     original = before.evidence.card_note_masks[0, 2, 1]
-    assert int(original[hsm_types.CardNoteKind.GOOD_TOUCH]) == (1 << 16) | (1 << 21)
-    assert int(original[hsm_types.CardNoteKind.TRASH]) & (1 << 16)
-    assert not int(original[hsm_types.CardNoteKind.TRASH]) & (1 << 21)
+    assert int(original[hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 21
+    assert int(original[hsm_types.CardNoteKind.DUPLICATED]) == 1 << 16
+    assert int(original[hsm_types.CardNoteKind.TRASH]) == 0
     assert before.result.capacity_overflow.tolist() == [[False]]
 
     # More than one eligible clued owner can prevent a unique giver proof.
@@ -315,8 +315,9 @@ def test_duplicate_trash_keeps_positive_connector_before_blind_fallback():
         machine.topology,
     )
     notes = retained.evidence.card_note_masks[0]
-    assert int(notes[2, 1, hsm_types.CardNoteKind.GOOD_TOUCH]) & (1 << 16)
-    assert int(notes[2, 1, hsm_types.CardNoteKind.TRASH]) & (1 << 16)
+    assert int(notes[2, 1, hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 21
+    assert int(notes[2, 1, hsm_types.CardNoteKind.DUPLICATED]) == 1 << 16
+    assert int(notes[2, 1, hsm_types.CardNoteKind.TRASH]) == 0
     assert not bool(jnp.any(notes[:, :, hsm_types.CardNoteKind.FINESSE] & (1 << 16)))
     assert not bool(jnp.any(retained.evidence.ready_masks[0, :, :, 2] & (1 << 16)))
     assert retained.result.capacity_overflow.tolist() == [[False]]
@@ -459,6 +460,7 @@ def supplier_clue_operations():
     Returns:
         The initializer and profiled classifier for the three-player cases.
     """
+    # Share the same compiled shapes while the cases rotate colours and seats.
     topology = game_topology.Topology.standard(3)
     machine = h_group.HSM(topology)
     return jax.jit(machine.initialize), jax.jit(

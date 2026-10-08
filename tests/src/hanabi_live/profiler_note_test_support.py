@@ -225,7 +225,7 @@ def report(observer, cards, actions=(), turn=None):
     return {
         "text": "completed report",
         "document": {
-            "schema": "hsm-profiler-boundary-v11",
+            "schema": "hsm-profiler-boundary-v12",
             "result": {
                 "acting_seat": observer,
                 "turn": boundary,
@@ -268,6 +268,7 @@ def card(seat, slot, meaning="grounded", identities=()):
             "two_save",
             "critical_save",
             "trash",
+            "duplicated",
         )
     }
     if meaning != "grounded":
@@ -281,6 +282,9 @@ def card(seat, slot, meaning="grounded", identities=()):
         "physical_identity": "R1",
         "grounded": list(identities) if meaning == "grounded" else [],
         "known_trash": False,
+        "note_identities": (
+            list(identities) if meaning not in {"grounded", "trash"} else []
+        ),
         "meanings": meanings,
         "ready": {"play": [], "prompt": [], "finesse": []},
         "conditions": [],

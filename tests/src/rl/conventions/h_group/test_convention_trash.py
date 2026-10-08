@@ -1,10 +1,10 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Check Trash without using the target card's own Prompt restriction.
+"""Check expendability without using the target card's own Prompt restriction.
 
 Build a yellow Prompt and inspect the possible identities of its own card. Check
-that played identities and another card's promise establish Trash while the
+that public progress establishes Trash and another promise establishes Duplicated while the
 target's own restriction does not.
 """
 
@@ -17,6 +17,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import (
@@ -57,7 +58,7 @@ def _singleton_yellow_prompt_case() -> tuple[object, object, object]:
         for field in dataclasses.fields(template)
         if field.name.startswith("route_")
     }
-    state = state.replace(**route_fields).replace(
+    state = candidate_storage.update(state.replace(**route_fields),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 8),
         route_candidate_counts=state.route_candidate_counts.at[0, 0, 0].set(1),
         route_prerequisite_identity_masks=(
@@ -72,7 +73,7 @@ def test_own_prompt_exclusion_is_not_trash_but_other_promises_remain() -> None:
     """Check that a Prompt does not make its other identities Trash.
 
     Project the controlled yellow supplier and compare broad Grounded with exact
-    Y3 convention support. Check that played Y1 and promised Y4 are Trash while
+    Y3 convention support. Check played Y1 Trash and promised Y4 Duplicated while
     Y5 remains potentially useful.
     """
 
@@ -90,5 +91,6 @@ def test_own_prompt_exclusion_is_not_trash_but_other_promises_remain() -> None:
     assert int(views.semantic_identity_masks[0, 0, 0, 0]) == 1 << 7
     assert int(notes[hsm_types.CardNoteKind.PROMPT]) == 1 << 7
     assert int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 5)
-    assert int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 8)
+    assert int(notes[hsm_types.CardNoteKind.DUPLICATED]) & (1 << 8)
     assert not int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 9)
+    assert not int(notes[hsm_types.CardNoteKind.DUPLICATED]) & (1 << 9)

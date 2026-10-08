@@ -49,7 +49,10 @@ def _assert_two_save_survives(clue, cathy_y2: int, cathy_r2: int) -> None:
         )
         masks = state.good_touch_identity_mask[0]
         assert bool(jnp.any(active))
-        assert not bool(jnp.any(active & state.good_touch_requires_useful_copy[0]))
+        assert not bool(jnp.any(
+            active & (state.good_touch_evidence_kind[0]
+                      == int(hsm_types.EvidenceKind.STRONG_POSITIVE))
+        ))
         assert bool(jnp.all(~active | ((masks != 0) & ((masks & ~rank_twos) == 0))))
         assert bool(jnp.any(active & ((masks & jnp.uint32(1 << identity)) != 0)))
 

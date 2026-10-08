@@ -15,6 +15,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import card_knowledge
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import promise_ledger
 from rl.conventions.h_group import promise_records
@@ -73,6 +74,8 @@ def retain_supported_focus_notes(state, projection, focus_masks):
     ready = jnp.zeros_like(projection.play_ready_masks)
     kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
     note_lanes = promise_records.route_reason_lanes(kind, state.route_final_kind)
+    positive = state.route_final_kind & hsm_types.ROUTE_IDENTITY_ONLY_FLAG == 0
+    note_lanes &= positive[..., None]
 
     def collect(row, carry):
         """Add one independently supported focus meaning to its current slot.
@@ -92,7 +95,7 @@ def retain_supported_focus_notes(state, projection, focus_masks):
         masks = jnp.where(matches, focus_masks[:, :, row, None, None], jnp.uint32(0))
         notes |= jnp.where(note_lanes[:, row, None, None, None], masks[..., None], 0)
         complete = state.route_cursor[:, row] >= state.route_prerequisite_count[:, row]
-        is_play = kind[:, row] == int(hsm_types.RouteKind.PLAY)
+        is_play = (kind[:, row] == int(hsm_types.RouteKind.PLAY)) & positive[:, row]
         playable |= jnp.where((complete & is_play)[:, None, None, None], masks, 0)
         return notes, playable
 
@@ -122,7 +125,7 @@ def _redundancy_support(
     Returns:
         A tuple (ordinary, useful), with inactive frames zeroed. Missing
         comparison data supplies two all-zero masks and therefore adds no
-        convention Trash.
+        Duplicated identities.
     """
 
     # Use the supplied possible and useful identity masks, or make zero masks when no
@@ -137,6 +140,54 @@ def _redundancy_support(
     return possible, useful
 
 
+def _supported_meanings(raw, routes, support, live, enabled):
+    """Retain current meanings only where a compatible live identity supports them.
+
+    Args:
+        raw: Compiled direct convention meanings.
+        routes: Supported retained Route meanings.
+        support: Complete card identity possibilities.
+        live: Publicly useful identities on hand coordinates.
+        enabled: Feasible owner frames, broadcastable to card and note axes.
+
+    Returns:
+        Combined supported meanings before diagnostic categories are added.
+    """
+    # Direct records and Routes describe the same cards through different roles.
+    reasons = jnp.where(enabled, raw.reason_masks & support[..., None], jnp.uint32(0))
+    meanings = slice(int(hsm_types.CardNoteKind.PLAY), int(hsm_types.CardNoteKind.FINESSE) + 1)
+    reasons = reasons.at[..., meanings].set(
+        reasons[..., meanings]
+        | jnp.where(enabled, routes.meanings & support[..., None], jnp.uint32(0))
+    )
+    # Historical identity remains retained even when its positive meaning expires.
+    return reasons & live[..., None]
+
+
+def _ready_responses(raw, routes, reasons, support, good_touch, playable):
+    """Preserve response stages and add independently playable existing meanings.
+
+    Args:
+        raw: Supported focus meanings and their existing Play readiness.
+        routes: Current Route readiness for Play, Prompt, and Finesse.
+        reasons: Supported card meanings on hand and note coordinates.
+        support: Complete retained card identities.
+        good_touch: Legitimate useful identities in the same interpretation.
+        playable: Public immediately playable identities, broadcastable to cards.
+
+    Returns:
+        Ready response masks with ordinary Play alternatives added where proved.
+    """
+    # A ready alternate copy keeps its existing Play meaning without acquiring
+    # the Route's separate Prompt or Finesse obligation.
+    playable = jnp.asarray(playable, jnp.uint32)
+    independent = card_knowledge.known_playable(support, good_touch, playable)
+    play = reasons[..., int(hsm_types.CardNoteKind.PLAY)] & playable
+    return routes.ready_masks.at[..., 0].set(
+        raw.play_ready_masks | jnp.where(independent, play, jnp.uint32(0))
+    )
+
+
 def condition_card_notes(
     raw: hsm_types.PromiseProjection,
     *,
@@ -146,12 +197,15 @@ def condition_card_notes(
     active: jax.Array,
     routes: route_projection.RouteProjection,
     redundancy_masks: tuple[jax.Array, jax.Array] | None = None,
+    playable_identity_masks: jax.Array | int = 0,
+    established_live: jax.Array | None = None,
 ) -> hsm_types.CardNoteProjection:
     """Combine stored meanings with the card identities still possible.
 
     Keep each meaning only where its identity is supported, then add current
-    Route meanings and the Grounded and Trash notes. Clear convention meanings
-    and readiness for inactive views. Return note masks, ready
+    Route meanings and the Grounded, Trash, and Duplicated diagnostics. Filter
+    Good Touch by current usefulness without changing retained evidence. Clear
+    convention meanings and readiness for inactive views. Return note masks, ready
     Play/Prompt/Finesse masks, and the duplicate-check support.
 
     Args:
@@ -163,6 +217,10 @@ def condition_card_notes(
         routes: Retained connection meanings and readiness for the same hands.
         redundancy_masks: Optional (ordinary, useful) comparison support, each
             [B, V, P, H], from target-omitted constraints.
+        playable_identity_masks: Public immediately playable identities,
+            broadcastable to hand coordinates; zero adds no independent readiness.
+        established_live: Optional strong live-role certificates [B, V, P, H]
+            agreed across complete feasible choices, without changing identities.
 
     Returns:
         A CardNoteProjection with notes [B, V, P, H, N] and Play/Prompt/Finesse
@@ -172,43 +230,37 @@ def condition_card_notes(
     """
 
     # Keep each meaning only where its identity is supported, then add current Route
-    # meanings and the Grounded and Trash notes.
+    # meanings and the independent diagnostic categories.
     possible, useful = _redundancy_support(grounded_masks, active, redundancy_masks)
     convention_enabled = active[..., None, None]
-    reasons = jnp.where(
-        convention_enabled,
-        raw.reason_masks & semantic_identity_masks[..., None],
-        jnp.uint32(0),
+    live = ~trash_identity_masks[..., None]
+    reasons = _supported_meanings(
+        raw, routes, semantic_identity_masks, live, convention_enabled
     )
-    meanings = slice(
-        int(hsm_types.CardNoteKind.PLAY),
-        int(hsm_types.CardNoteKind.FINESSE) + 1,
-    )
-    reasons = reasons.at[..., meanings].set(
-        reasons[..., meanings]
-        | jnp.where(
-            convention_enabled,
-            routes.meanings & semantic_identity_masks[..., None],
-            jnp.uint32(0),
-        )
+    positive = reasons[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
+    trash, duplicated, good_touch = trash_semantics.identity_categories(
+        grounded_masks, trash_identity_masks[..., None], possible, useful, positive
     )
     reasons = reasons.at[..., int(hsm_types.CardNoteKind.GROUNDED)].set(grounded_masks)
-    reasons = reasons.at[..., int(hsm_types.CardNoteKind.TRASH)].set(
-        trash_semantics.trash_masks(
-            grounded_masks, trash_identity_masks[..., None], possible, useful
-        )
+    reasons = reasons.at[..., int(hsm_types.CardNoteKind.TRASH)].set(trash)
+    reasons = reasons.at[..., int(hsm_types.CardNoteKind.DUPLICATED)].set(duplicated)
+    reasons = reasons.at[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)].set(good_touch)
+    # Keep focused readiness and recognize independently playable alternatives
+    # without assigning a Play meaning to a card that never had one.
+    ready = _ready_responses(
+        raw, routes, reasons, semantic_identity_masks, good_touch, playable_identity_masks,
     )
-    # Only supported focus plays establish ordinary readiness; reuse is not proof.
-    ready = routes.ready_masks.at[..., 0].set(raw.play_ready_masks)
     return hsm_types.CardNoteProjection(
         lanes=tuple(reasons[..., kind] for kind in range(hsm_types.NUM_CARD_NOTES)),
         ready_masks=jnp.where(
-            convention_enabled,
-            ready & semantic_identity_masks[..., None],
+            convention_enabled, ready & (semantic_identity_masks & live)[..., None],
             jnp.uint32(0),
         ),
         redundancy_possible_masks=possible,
         redundancy_useful_masks=useful,
+        supported_positive_masks=positive,
+        established_live=(None if established_live is None else
+                          established_live & active[..., None]),
     )
 
 
@@ -221,6 +273,7 @@ def project_card_notes(
     hand_card_ids: jax.Array,
     active: jax.Array,
     variant_limit: int,
+    playable_identity_masks: jax.Array | int = 0,
 ) -> hsm_types.CardNoteProjection:
     """Calculate card notes from state and current identity support.
 
@@ -238,11 +291,13 @@ def project_card_notes(
         active: Feasible convention-frame flags shaped [B, V, P].
         variant_limit: Number V of leading observer variants represented by
             inputs.
+        playable_identity_masks: Public immediately playable identities,
+            broadcastable to hand coordinates; zero adds no independent readiness.
 
     Returns:
         The CardNoteProjection from compiled promises and current Route support.
         No target-omitted comparison is supplied, so this wrapper adds no
-        convention-dependent duplicate Trash.
+        convention-dependent Duplicated identities.
     """
     del hand_card_ids  # Unused; retained for the existing call signature.
     # Combine retained promises with the routes supported by today's identities.
@@ -255,4 +310,5 @@ def project_card_notes(
         trash_identity_masks=trash_identity_masks,
         active=active,
         routes=routes,
+        playable_identity_masks=playable_identity_masks,
     )

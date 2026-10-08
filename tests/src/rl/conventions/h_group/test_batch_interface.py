@@ -10,15 +10,20 @@ game updates, reset behavior, and storage-overflow handling.
 
 from __future__ import annotations
 
+import time
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
+import numpy as np
 import pytest
 
 from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
+from rl.hsm_profiler import compilation
+from tests.src.rl.conventions.h_group import test_discard_inference as discard_cases
 
 
 _PROFILE_ACTIONS = jax.jit(
@@ -107,6 +112,102 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
     assert not jnp.any(result.violations[~legal])
     assert not jnp.any(result.capacity_overflow[~legal])
     assert not hasattr(result, "next_state")
+
+
+@pytest.mark.jax
+def test_hypothetical_discard_preserves_retained_knowledge_across_catalogues() -> None:
+    """Consider a teaching-capable discard without learning from its inspection."""
+    # A real slot-two discard reserves one spare B1, ruling out three original
+    # B1s in Bob's hand. Merely inspecting it must leave that possibility open.
+    machine, authority, state = discard_cases._positive_earlier_witness_boundary(False)
+    snapshot = [leaf.tolist() for leaf in jax.tree.leaves((state, authority))]
+    assert discard_cases._bob_source_assignment_is_feasible(
+        machine, authority, state, (20, 20, 20), slots=(0, 1, 3)
+    )
+    actions = jnp.asarray([[2, 0, 2, 1]], jnp.int32)
+    legal = jnp.ones_like(actions, jnp.bool_)
+    evaluate = jax.jit(machine.evaluate_actions)
+    first = evaluate(state, authority, actions, legal)
+    repeated = evaluate(state, authority, actions, legal)
+    reversed_result = evaluate(state, authority, actions[:, ::-1], legal)
+
+    # Repeated and reordered candidates return only the same verdicts. Neither
+    # the retained records nor the underlying game can advance without an action.
+    assert first.follows[0, jnp.asarray([0, 2])].tolist() == [True, True]
+    assert first.violations[0, jnp.asarray([0, 2])].tolist() == [False, False]
+    assert not bool(jnp.any(first.capacity_overflow))
+    assert not hasattr(first, "next_state")
+    for original, again, backward in zip(
+        jax.tree.leaves(first), jax.tree.leaves(repeated), jax.tree.leaves(reversed_result)
+    ):
+        assert original.tolist() == again.tolist() == backward[:, ::-1].tolist()
+    assert snapshot == [leaf.tolist() for leaf in jax.tree.leaves((state, authority))]
+    assert discard_cases._bob_source_assignment_is_feasible(
+        machine, authority, state, (20, 20, 20), slots=(0, 1, 3)
+    )
+
+
+@pytest.mark.jax
+def test_heterogeneous_selected_learning_matches_individual_and_reordered_games():
+    """Keep different retained deductions independent of game batching and order."""
+    # One discard teaches a physical copy limit; the other identifies a saved
+    # supplier. Their existing individual tests establish both deductions.
+    machine, first_authority, first_state = (
+        discard_cases._positive_earlier_witness_boundary(False)
+    )
+    _, second_authority, second_state = discard_cases._saved_two_boundary()
+    state, before = jax.tree.map(
+        lambda left, right: jnp.concatenate((left, right)),
+        (first_state, first_authority), (second_state, second_authority),
+    )
+    selected = jnp.asarray([2, 1], jnp.int32)
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    assert jnp.argmax(before.cur_player_idx, axis=1).tolist() == [0, 0]
+    legal_moves = jax.vmap(environment.get_legal_moves)(before)["agent_0"]
+    legal = legal_moves[jnp.arange(2), selected].astype(jnp.bool_)
+    actions = {
+        "agent_0": selected,
+        "agent_1": jnp.full_like(selected, machine.topology.noop_action_id),
+    }
+    keys = jax.random.split(jax.random.PRNGKey(29), 2)
+    _, after, _, dones, _ = jax.vmap(environment.step_env)(keys, before, actions)
+    arguments = (state, before, after, selected, legal, dones["__all__"])
+
+    # Reuse the same real transitions in every comparison, so random keys and
+    # card draws cannot change when a game moves to a different batch position.
+    # Compile each batch shape through the production preparation policy.
+    started = time.perf_counter()
+    step = compilation.compile_selected_step(machine, state, before)
+    batched = jax.block_until_ready(step(*arguments))
+    print(f"Batched ready after {time.perf_counter() - started:.2f}s", flush=True)
+
+    # Finish each independent update before starting the next comparison run.
+    started = time.perf_counter()
+    single_step = compilation.compile_selected_step(machine, first_state, first_authority)
+    individual = []
+    for lane in range(2):
+        selected_arguments = jax.tree.map(lambda value: value[lane:lane + 1], arguments)
+        individual.append(jax.block_until_ready(single_step(*selected_arguments)))
+    print(f"Singletons ready after {time.perf_counter() - started:.2f}s", flush=True)
+    expected = jax.tree.map(lambda *values: np.concatenate(values), *individual)
+    started = time.perf_counter()
+    reversed_result = jax.block_until_ready(
+        step(*jax.tree.map(lambda value: value[::-1], arguments))
+    )
+    print(f"Reversed ready after {time.perf_counter() - started:.2f}s", flush=True)
+
+    # Compare the complete update, including every retained identity and stable
+    # card record, rather than checking only the two action verdicts.
+    assert legal.tolist() == [True, True]
+    assert batched.follows.tolist() == [True, True]
+    assert batched.violations.tolist() == [False, False]
+    assert batched.capacity_overflow.tolist() == [False, False]
+    for actual, wanted, backward in zip(
+        jax.tree.leaves(batched), jax.tree.leaves(expected),
+        jax.tree.leaves(reversed_result),
+    ):
+        np.testing.assert_array_equal(np.asarray(actual), np.asarray(wanted))
+        np.testing.assert_array_equal(np.asarray(actual), np.asarray(backward)[::-1])
 
 
 @pytest.mark.jax

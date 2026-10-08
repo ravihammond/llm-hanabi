@@ -58,7 +58,7 @@ def test_nonclue_recipient_witness_matches_the_complete_repair(active, minimum):
     expected = copy_grounding.repair_grounding(
         grounding.recipient_domains, grounding.recipient_valid,
         grounding.recipient_capacities, pre.active & grounding.recipient_feasible,
-        grounding.recipient_matching, max_repairs=hand_size,
+        grounding.recipient_matching,
         promised=grounding.recipient_promised,
         promise_capacities=grounding.recipient_promise_capacities,
         promise_minimums=grounding.recipient_promise_minimums,

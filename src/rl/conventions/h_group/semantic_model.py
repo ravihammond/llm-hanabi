@@ -44,11 +44,13 @@ class _BoundaryFacts(NamedTuple):
     Attributes:
         clue_context: Resolved responses and reusable clue Good Touch context.
         known_trash_by_card: Boolean [B, P, H] actor-established Known Trash.
+        known_public_trash_by_card: Actor-established permanently public Trash.
         response: Observer-established response priority shaped [B, V].
     """
 
     clue_context: action_projection.ClueContext
     known_trash_by_card: jax.Array
+    known_public_trash_by_card: jax.Array
     response: play_semantics.ResponsePriority
 
 
@@ -247,10 +249,10 @@ def _variant_rules(
     """
     # Collect ordinary convention evidence alongside the shared response
     # decision.
-    known_trash, chop = discard.known_trash, discard.chop
+    discard_rules = discard_semantics.discard_rule_facts(discard, False, False)
     is_discard = pre.active & (pre.action_kind == int(hsm_types.ActionKind.DISCARD))
-    discard_follow = is_discard & (known_trash | chop)
-    discard_violation = is_discard & ~discard.trash_before_chop
+    discard_follow = is_discard & discard_rules.follow_evidence
+    discard_violation = is_discard & discard_rules.priority_violation
     rule_follow, rule_violation = _response_rule_bits(view, pre, response)
     clue_follow, clue_violation = _clue_rule_bits(view, pre, analysis)
     rule_follow |= clue_follow
@@ -302,10 +304,10 @@ def _reduce_variants(
 ) -> hsm_types.HSMClassification:
     """Combine rule results from the actor's active variants.
 
-    Resolve side-touch protection within each actor variant. Keep Follow only
-    when every active actor variant agrees, and keep a Violation when any
-    active actor variant establishes an unexcused failure. Apply rule priorities,
-    then clear both masks if a relevant variant reports insufficient storage.
+    Resolve side-touch protection and combine legitimate reasons within each
+    actor variant. Keep Follow when every active actor variant has a reason,
+    even if those reasons differ. Keep a Violation when any active actor variant
+    establishes an unexcused failure, then suppress both masks on overflow.
 
     Args:
         variant_work: Rule evidence and safe facts with N flattened rows.
@@ -324,16 +326,15 @@ def _reduce_variants(
         variant_work.pre.view.outer_observer == variant_work.pre.view.subject_player
     )
     active = flat_active.reshape(shape)
-    rules_shape = shape + (len(rule_hierarchy.RuleKind),)
-    rule_violations = _decision_rule_violations(variant_work).reshape(rules_shape)
-    universal = rule_hierarchy.all_actor_variants(
-        variant_work.rule_follows, variant_work.pre, shape
+    # An action needs a reason in every interpretation, not one rule shared by
+    # them all. Apply each interpretation's exceptions before this reduction.
+    resolved = rule_hierarchy.reduce_hierarchy(
+        variant_work.rule_follows, _decision_rule_violations(variant_work)
     )
-    established = jnp.any(active[..., None] & rule_violations, axis=2)
-    reduced = rule_hierarchy.reduce_hierarchy(
-        universal.reshape(-1, len(rule_hierarchy.RuleKind)),
-        established.reshape(-1, len(rule_hierarchy.RuleKind)),
+    follows = rule_hierarchy.all_actor_variants(
+        resolved.follows, variant_work.pre, shape
     )
+    violates = jnp.any(active & resolved.violates.reshape(shape), axis=2)
     focused = (
         flat_active
         & (variant_work.pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
@@ -347,8 +348,8 @@ def _reduce_variants(
     overflow = jnp.any(overflow.reshape(shape), axis=2)
     matrix = (batch_size, action_width)
     return hsm_types.HSMClassification(
-        reduced.follows.reshape(matrix) & ~overflow,
-        reduced.violates.reshape(matrix) & ~overflow,
+        follows.reshape(matrix) & ~overflow,
+        violates.reshape(matrix) & ~overflow,
         overflow,
     )
 
@@ -367,6 +368,7 @@ def _boundary_facts(views, clue_context):
     return _BoundaryFacts(
         clue_context,
         trash_semantics.known_trash_for_subject(views),
+        trash_semantics.known_trash_for_subject(views, public_only=True),
         play_semantics.response_priority(views, views.subject_player[:, 0]),
     )
 
@@ -451,7 +453,8 @@ def _complete_action_classification(
     variant_limit = views.variant_active.shape[1]
     shape = action_ids.shape + (variant_limit,)
     discard = discard_semantics.discard_facts(
-        views, action_ids, legal_mask, context.known_trash_by_card
+        views, action_ids, legal_mask, context.known_trash_by_card,
+        context.known_public_trash_by_card,
     )
     rule_follow, rule_violation, play_reasons = _variant_rules(
         pre.view,
@@ -642,8 +645,10 @@ def _needs_discard_alternatives(views, discard):
         Per-game need for a complete play-and-clue availability check.
     """
     # A selected clue or a known-Trash discard never triggers this opening gate.
-    nontrash_chop = discard.chop & ~discard.known_trash
-    return views.early_game[:, 0] & jnp.any(nontrash_chop, axis=-1)
+    rules = discard_semantics.discard_rule_facts(
+        discard, views.early_game[:, :1], False
+    )
+    return jnp.any(rules.needs_alternative, axis=-1)
 
 
 def _actions_available(
@@ -721,14 +726,13 @@ def _apply_early_game_check(
         the input work unchanged.
     """
     # Apply the opening discard rule after ordinary alternatives are known.
-    blocked = (
-        work.discard.chop
-        & ~work.discard.known_trash
-        & work.views.early_game[:, :1]
-        & actions_available[:, None]
+    rules = discard_semantics.discard_rule_facts(
+        work.discard, work.views.early_game[:, :1], actions_available[:, None]
     )
     active = work.variants.pre.active
-    expanded = jnp.broadcast_to(blocked[..., None], work.shape).reshape(-1)
+    expanded = jnp.broadcast_to(
+        rules.early_game_violation[..., None], work.shape
+    ).reshape(-1)
     violations = work.variants.rule_violations.at[
         :, int(rule_hierarchy.RuleKind.EARLY_GAME)
     ].set(active & expanded)
@@ -904,7 +908,9 @@ def evaluate_actions_profiled(
         project_observer_finesses=True,
     )
     return profiler_evidence.ProfiledClassification(
-        work.result, profiler_evidence.profile_evidence(work)
+        work.result, profiler_evidence.profile_evidence(
+            work, authority_lib.literal_clued_slots(authority_state)
+        )
     )
 
 

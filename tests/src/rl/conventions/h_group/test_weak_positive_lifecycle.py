@@ -1,7 +1,7 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Recalculate duplicate Trash through real movement, draws, and departures."""
+"""Recalculate Duplicated identities through movement, draws, and departures."""
 
 import jax
 import jax.numpy as jnp
@@ -65,7 +65,7 @@ def _duplicate_boundary(survivor):
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(state.hand_card_ids[0, :, 1]),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(4),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(3),
-        good_touch_requires_useful_copy=state.good_touch_requires_useful_copy.at[0, :2].set(False),
+        good_touch_evidence_kind=state.good_touch_evidence_kind.at[0, :2].set(int(hsm_types.EvidenceKind.WEAK_POSITIVE)),
     )
     return machine, authority, state
 
@@ -100,21 +100,21 @@ def test_duplicate_departure_recalculates_survivor_after_hand_movement(survivor,
         survivor: Owner whose original R3 survives in a shifted hand position.
         played: Whether the other R3 leaves by successful play rather than discard.
     """
-    # Both original copies carry positive R3 and duplicate Trash without a winner.
+    # Both original copies retain R3 identity but lose Good Touch while duplicated.
     machine, authority, state = _duplicate_boundary(survivor)
     departing = 1 - survivor
     survivor_id, departed_id = map(int, state.hand_card_ids[0, [survivor, departing], 1])
     original = _notes(machine, authority, state)
-    assert original[:, :, 1, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [[4, 4], [4, 4]]
-    assert original[:, :, 1, hsm_types.CardNoteKind.TRASH].tolist() == [[4, 4], [4, 4]]
+    assert original[:, :, 1, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [[0, 0], [0, 0]]
+    assert original[:, :, 1, hsm_types.CardNoteKind.DUPLICATED].tolist() == [[4, 4], [4, 4]]
 
     # Discarding the preceding filler shifts the survivor while drawing a fresh ID.
     moved_authority, moved = semantic_cases.selected_turn(state, authority, 0, num_players=2)
     assert moved.capacity_overflow.tolist() == [False]
     assert int(moved.next_state.hand_card_ids[0, survivor, 0]) == survivor_id
     moved_notes = _notes(machine, moved_authority, moved.next_state)
-    assert moved_notes[:, survivor, 0, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [4, 4]
-    assert moved_notes[:, survivor, 0, hsm_types.CardNoteKind.TRASH].tolist() == [4, 4]
+    assert moved_notes[:, survivor, 0, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [0, 0]
+    assert moved_notes[:, survivor, 0, hsm_types.CardNoteKind.DUPLICATED].tolist() == [4, 4]
 
     # The other owner removes slot one through the real engine and selected update.
     after, update = semantic_cases.selected_turn(
@@ -129,6 +129,7 @@ def test_duplicate_departure_recalculates_survivor_after_hand_movement(survivor,
     assert notes[:, survivor, 0, hsm_types.CardNoteKind.GROUNDED].tolist() == [4, 4]
     assert notes[:, survivor, 0, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [0 if played else 4] * 2
     assert notes[:, survivor, 0, hsm_types.CardNoteKind.TRASH].tolist() == [4 if played else 0] * 2
+    assert notes[:, survivor, 0, hsm_types.CardNoteKind.DUPLICATED].tolist() == [0, 0]
     assert int(jnp.sum(after.fireworks[0, 0])) == (3 if played else 2)
 
     # Neither replacement inherits a departed or shifted card's positive record.
@@ -138,4 +139,7 @@ def test_duplicate_departure_recalculates_survivor_after_hand_movement(survivor,
         assert not bool(jnp.any(next_state.good_touch_card_id == drawn_id))
         assert notes[:, owner, -1, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [0, 0]
     retained = next_state.good_touch_card_id == survivor_id
-    assert bool(jnp.any(retained)) is not played
+    assert bool(jnp.any(retained))
+    expected = (hsm_types.EvidenceKind.IDENTITY_ONLY if played
+                else hsm_types.EvidenceKind.WEAK_POSITIVE)
+    assert bool(jnp.all(next_state.good_touch_evidence_kind[retained] == int(expected)))

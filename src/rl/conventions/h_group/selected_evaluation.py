@@ -388,7 +388,8 @@ def scan_needed(views, action_ids, legal):
     """
     # Read the same discard trigger used by general action queries.
     known = trash_semantics.known_trash_for_subject(views)
-    discard = discard_semantics.discard_facts(views, action_ids, legal, known)
+    public = trash_semantics.known_trash_for_subject(views, public_only=True)
+    discard = discard_semantics.discard_facts(views, action_ids, legal, known, public)
     return semantic_model._needs_discard_alternatives(views, discard)
 
 

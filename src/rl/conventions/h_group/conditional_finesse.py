@@ -11,12 +11,15 @@ from typing import TYPE_CHECKING, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import (
     group_choices,
     hsm_types,
     mask_reductions,
     observer_state,
+    route_constraints,
     route_state,
+    response_storage,
 )
 
 if TYPE_CHECKING:
@@ -37,6 +40,8 @@ class PendingResponses(NamedTuple):
     required_card_ids: jax.Array
     required_identity_masks: jax.Array
 
+
+_CompactPendingResponses = response_storage.WindowResponses
 
 class ClueResponses(NamedTuple):
     """Keep only the response facts settled by passing the actor's opportunity.
@@ -189,6 +194,7 @@ def _response_window(
 
     # Passed positions stay passed, even if a new card enters that hand slot.
     retained = route_state.retained_candidates(cards, index, count)
+    retained &= route_state.stage_values(route_constraints.eligible(state), stage)
     pending = (kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)) & (
         stage < state.route_prerequisite_count
     )
@@ -320,7 +326,7 @@ def project_pending(
     domains: jax.Array,
     physical_domains: jax.Array,
     omitted_card_ids: jax.Array | None = None,
-) -> PendingResponses:
+) -> _CompactPendingResponses:
     """Infer each modeled owner's response from the remaining turn window.
 
     Args:
@@ -331,7 +337,8 @@ def project_pending(
         omitted_card_ids: Optional targets exempt from their own focus meaning.
 
     Returns:
-        Conditional notes and established requirements [B, V, P, R].
+        Compact records exposing conditional notes and established requirements
+        [B, V, P, R] without retaining their broadcast identity masks.
     """
     # No response can survive without an unfinished conditional stage in one
     # of these observers. Keep the exact absent-record sentinels in that case.
@@ -347,18 +354,68 @@ def project_pending(
         axis=-1,
     )
     shape = domains.shape[:-1] + (state.route_variant_bits.shape[-1],)
-    cards = jnp.full(shape, -1, dtype=state.route_candidate_card_ids.dtype)
-    masks = jnp.zeros(shape, dtype=state.route_prerequisite_identity_masks.dtype)
-    empty = PendingResponses(
-        hsm_types.ConditionalFinesseProjection(cards, masks, cards), cards, masks
+    window, _, _, _ = retained_window(state)
+    masks = jnp.zeros(
+        (shape[0], 1, 1, shape[-1]), state.route_prerequisite_identity_masks.dtype
     )
+    empty = _CompactPendingResponses(jnp.zeros(shape, jnp.uint8), window, masks)
     return jax.lax.cond(
         jnp.any(membership & pending[:, None]),
-        lambda: _project_active_responses(
-            state, grid, domains, physical_domains, omitted_card_ids
+        lambda: _project_owner_responses(
+            state, grid, domains, physical_domains, omitted_card_ids, empty
         ),
         lambda: empty,
     )
+
+
+def _project_owner_responses(
+    state, grid, domains, physical_domains, omitted_card_ids, empty,
+):
+    """Finish each modeled owner's response window before visiting the next.
+
+    Args:
+        state: Original candidates, progress, and variant memberships.
+        grid: Joint observer-owner assignment frames.
+        domains: Current permitted identities [B, V, P, 2H].
+        physical_domains: Exact identities outside the joint hidden hands.
+        omitted_card_ids: Optional targets exempt from their own focus meaning.
+        empty: Compact absent responses on the complete original frame axes.
+
+    Returns:
+        The same complete response records, with shared Route masks combined.
+    """
+    # Omitted-owner queries already have one owner and need no extra schedule.
+    if domains.shape[2] <= 1:
+        return _project_active_responses(
+            state, grid, domains, physical_domains, omitted_card_ids
+        )
+
+    def visit(owner, responses):
+        """Store one owner's compact facts and release its candidate workspace.
+
+        Args:
+            owner: Original modeled-owner coordinate within this game.
+            responses: Compact results from previously visited owners.
+
+        Returns:
+            Results including this owner's facts and shared identity masks.
+        """
+        # Each slice preserves its observer variants and singleton owner axis.
+        owner_grid = jax.tree.map(
+            lambda values: jax.lax.dynamic_slice_in_dim(values, owner, 1, axis=2),
+            grid,
+        )
+        owner_domains = jax.lax.dynamic_slice_in_dim(domains, owner, 1, axis=2)
+        current = _project_active_responses(
+            state, owner_grid, owner_domains, physical_domains, omitted_card_ids
+        )
+        codes = responses.codes.at[:, :, owner].set(current.codes[:, :, 0])
+        # Every owner uses the same stage mask; union preserves its original
+        # presence whenever any owner's conditional or required response uses it.
+        masks = responses.route_identity_masks | current.route_identity_masks
+        return responses._replace(codes=codes, route_identity_masks=masks)
+
+    return jax.lax.fori_loop(0, domains.shape[2], visit, empty)
 
 
 def _project_active_responses(state, grid, domains, physical_domains, omitted_card_ids):
@@ -394,22 +451,41 @@ def _project_active_responses(state, grid, domains, physical_domains, omitted_ca
     blocker_index = jnp.max(
         jnp.where(previous, positions, jnp.int8(-1)), axis=-1
     )
-    expanded_cards = jnp.broadcast_to(cards[:, None, None], possible.shape)
-    # The window is short. Select its position directly without building large
-    # multidimensional gather indices for every observer and Route.
-    own_card = _window_card(expanded_cards, own_index)
-    blocker = _window_card(expanded_cards, blocker_index)
-
-    # Earlier unresolved players make this a conditional note, not a promise.
+    # Preserve window positions until a consumer actually needs Stable Card IDs.
     waiting = responds & (blocker_index >= 0)
-    conditional = hsm_types.ConditionalFinesseProjection(
-        jnp.where(waiting, own_card, jnp.int8(-1)),
-        jnp.where(waiting, required[:, None, None], jnp.uint32(0)),
-        jnp.where(waiting, blocker, jnp.int8(-1)),
+    return _compact_responses(
+        waiting, own_index, blocker_index, possible, cards, required,
     )
-    return PendingResponses(
-        conditional, *_frame_required_card(possible, expanded_cards, required)
-    )
+
+
+def _compact_responses(waiting, own_index, blocker_index, possible, cards, required):
+    """Retain window positions independently of shared Route identity masks.
+
+    Args:
+        waiting: Conditional-response flags [B, V, P, R].
+        own_index: Original responding candidate positions on those same axes.
+        blocker_index: Earlier possible candidate positions on the same axes.
+        possible: Supported original candidates [B, V, P, R, W].
+        cards: Shared original candidate IDs [B, R, W].
+        required: Arbitrary stage identity masks [B, R].
+
+    Returns:
+        Compact native responses preserving conditional and required annotations.
+    """
+    # Presence is independent: repeated-owner windows can establish an earlier
+    # sole supplier while retaining a later conditional annotation.
+    count_dtype = jnp.uint8 if possible.shape[-1] < 256 else None
+    present = jnp.sum(possible, axis=-1, dtype=count_dtype) == 1
+    positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
+    sole = jnp.max(jnp.where(possible, positions, jnp.int8(-1)), axis=-1)
+    primary = jnp.where(waiting, own_index, jnp.where(present, sole, jnp.int8(-1)))
+    blocker = jnp.where(waiting, blocker_index + 1, 0)
+    codes = response_storage.position_codes(cards, primary + 1, blocker, present)
+
+    # A different game's active window must not populate this game's masks.
+    used = jnp.any(waiting | present, axis=(1, 2), keepdims=True)
+    masks = jnp.where(used, required[:, None, None], jnp.uint32(0))
+    return _CompactPendingResponses(codes, cards, masks)
 
 
 def has_later_supplier(possible, position):
@@ -454,7 +530,9 @@ def _frame_required_card(possible, cards, required):
         Established stable IDs and identity masks [B, V, P, R].
     """
     # Another player's separate self-view cannot settle this frame's choices.
-    unique = jnp.sum(possible, axis=-1) == 1
+    # Count only the fixed candidate window, preserving wider callers' default.
+    count_dtype = jnp.uint8 if possible.shape[-1] < 256 else None
+    unique = jnp.sum(possible, axis=-1, dtype=count_dtype) == 1
     # A unique supplier needs no gather-index tensor; ambiguous rows are ignored.
     selected = jnp.max(jnp.where(possible, cards, jnp.int8(-1)), axis=-1)
     return (
@@ -464,7 +542,10 @@ def _frame_required_card(possible, cards, required):
 
 
 def response_hand_masks(
-    state: hsm_types.HSMState, responses: PendingResponses, *, finesse: bool
+    state: hsm_types.HSMState,
+    responses: PendingResponses | _CompactPendingResponses,
+    *,
+    finesse: bool,
 ) -> jax.Array:
     """Place established response identities in their owner's hand by role.
 
@@ -482,14 +563,28 @@ def response_hand_masks(
     )
     eligible = ~recipient if finesse else recipient
     # MAX_CARDS matches neither a real card ID nor an empty hand slot (-1).
-    selected = responses._replace(
-        required_card_ids=jnp.where(
-            eligible, responses.required_card_ids, jnp.int8(hsm_types.MAX_CARDS)
-        )
-    )
+    selected = retain_required(responses, eligible)
 
     # Stable IDs keep the selected response on its card through hand movement.
     return required_card_masks(state.hand_card_ids[:, None], selected)
+
+
+def retain_required(responses, eligible):
+    """Suppress required IDs without erasing their original identity-mask presence.
+
+    Args:
+        responses: Native window records or public established response records.
+        eligible: Role or readiness flags on the response frame coordinates.
+
+    Returns:
+        The same response representation with ineligible IDs set to MAX_CARDS.
+    """
+    # Native records need only one flag; public callers retain their original type.
+    if isinstance(responses, _CompactPendingResponses):
+        return responses.retain_required(eligible)
+    return responses._replace(required_card_ids=jnp.where(
+        eligible, responses.required_card_ids, jnp.int8(hsm_types.MAX_CARDS)
+    ))
 
 
 def required_card_masks(cards, responses):
@@ -503,6 +598,12 @@ def required_card_masks(cards, responses):
         Required identity masks with the broadcast query shape.
     """
     # Stable references connect each requirement to exactly its original card.
+    if isinstance(responses, _CompactPendingResponses):
+        # Keep the shared masks compact until the lookup visits a record slice.
+        return mask_reductions.lookup(
+            responses.required_card_ids, responses.route_identity_masks, cards,
+            present=responses.required_present,
+        )
     return mask_reductions.lookup(
         responses.required_card_ids, responses.required_identity_masks, cards
     )
@@ -560,8 +661,45 @@ def response_opportunity(
     return first, candidate, waiting & opportunity[:, None]
 
 
+def _resolved_owner_window(views, outer_cards, candidate, eligible, owner):
+    """Resolve one owner's response window using its original safe domains.
+
+    Args:
+        views: Original boundary with reusable owner assignment support.
+        outer_cards: Stable Card IDs hidden from each observer [B, V, H].
+        candidate: Original actor candidate at the current opportunity [B, R].
+        eligible: Paired conditions whose current blocker may pass [B, V, P, R].
+        owner: Modeled-owner coordinate to resolve within each game.
+
+    Returns:
+        Resolved conditions for this owner and every observer variant [B, V, R].
+    """
+    # Keep the singleton owner axis so every existing frame lookup stays aligned.
+    grounding = views.grounding
+    conditional = views.conditional_finesses
+    hand, valid, domains, responder, identities, allowed = jax.tree.map(
+        lambda values: jax.lax.dynamic_slice_in_dim(values, owner, 1, axis=2),
+        (views.hand_card_ids, grounding.owners.valid, grounding.owners.domains,
+         conditional.card_ids, conditional.identity_masks, eligible),
+    )
+    frame_cards = jnp.concatenate((outer_cards[:, :, None], hand), axis=-1)
+    cards, required, possible = _supported_window(
+        grounding.program.state, frame_cards, valid, domains,
+        grounding.program.physical, None,
+    )
+
+    # Passing removes only this opportunity; all other suppliers remain possible.
+    possible &= cards[:, None, None] != candidate[:, None, None, :, None]
+    remaining, masks = _frame_required_card(
+        possible, cards[:, None, None], required
+    )
+    resolved = allowed & (remaining == responder)
+    resolved &= (masks & identities) == identities
+    return resolved[:, :, 0]
+
+
 def _resolved_clue_window(views, candidate, eligible):
-    """Prove a sole surviving response using the complete safe original window.
+    """Prove sole responses without retaining every owner's window workspace.
 
     Args:
         views: Original boundary with reusable owner assignment support.
@@ -571,32 +709,26 @@ def _resolved_clue_window(views, candidate, eligible):
     Returns:
         Compact established identities and remaining conditional hand masks.
     """
-    # Reconstruct card coordinates only; the existing bank supplies every domain.
-    grounding = views.grounding
-    state = grounding.program.state
+    # Each owner keeps its observer variants while its temporary window is used.
+    state = views.grounding.program.state
     outer = jnp.clip(views.outer_observer, 0, state.hand_card_ids.shape[1] - 1)
     outer_cards = state.hand_card_ids[jnp.arange(outer.shape[0])[:, None], outer]
-    owners = views.hand_card_ids
-    frame_cards = jnp.concatenate(
-        (jnp.broadcast_to(outer_cards[:, :, None], owners.shape), owners), axis=-1
+    resolve_owner = functools.partial(
+        _resolved_owner_window, views, outer_cards, candidate, eligible
     )
-    cards, required, possible = _supported_window(
-        state, frame_cards, grounding.owners.valid, grounding.owners.domains,
-        grounding.program.physical, None,
+    resolved = jax.lax.map(
+        resolve_owner, jnp.arange(views.hand_card_ids.shape[2])
     )
+    resolved = jnp.moveaxis(resolved, 0, 2)
 
-    # Removing one opportunity never removes another player's unresolved choice.
-    possible &= cards[:, None, None] != candidate[:, None, None, :, None]
-    remaining, masks = _frame_required_card(
-        possible, cards[:, None, None], required
-    )
+    # A resolved row has precisely its conditional card and the full stage mask.
+    # Reconstruct those compact facts once, after releasing the owner workspace.
     conditional = views.conditional_finesses
-    resolved = eligible & (remaining == conditional.card_ids)
-    resolved &= (masks & conditional.identity_masks) == conditional.identity_masks
+    required = retained_window(state)[1]
     responses = PendingResponses(
         conditional,
-        jnp.where(resolved, remaining, jnp.int8(-1)),
-        jnp.where(resolved, masks, jnp.uint32(0)),
+        jnp.where(resolved, conditional.card_ids, jnp.int8(-1)),
+        jnp.where(resolved, required[:, None, None], jnp.uint32(0)),
     )
     return ClueResponses(
         response_hand_masks(state, responses, finesse=True),
@@ -737,7 +869,7 @@ def advance_waiting(
     advance = jnp.any(advance, axis=1) & accepted[:, None]
     stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     update = advance[..., None] & (stages == state.route_cursor[..., None])
-    return state.replace(
+    return candidate_storage.update(state,
         route_candidate_indices=jnp.where(
             update,
             first[..., None] + 1,

@@ -9,7 +9,9 @@ import jax.numpy as jnp
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import query_frames
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 
@@ -49,12 +51,16 @@ def _observer_support(state, prepared, game, variant):
         Returns:
             The same compact unions including this owner.
         """
+        # Keep bank-derived scratch inside this owner's workspace. Pairing the
+        # bank with the changing owner prevents invariant preparation arrays
+        # from remaining live across every iteration of this loop.
+        owner, query_bank = grouped_grounding.optimization_barrier((owner, bank))
         # Slice literal evidence before compiling this owner's promises.
         query = query_frames.select_query(
             prepared.literal.frames, prepared.literal.grounded, (game, outer, owner),
         )
         support = grouped_grounding.repair_query_frame(
-            bank, query.frame, query.witness, prepared.physical[game][None],
+            query_bank, query.frame, query.witness, prepared.physical[game][None],
             prepared.literal.unreachable[game][None], owner,
             forced_routes=forced,
         )
@@ -118,7 +124,7 @@ def _collect_memberships(state, prepared):
                      jnp.full_like(state.route_candidate_counts[game], 255,
                                    dtype=jnp.uint8), jnp.asarray(False)),
         )
-        pending = route_state.remaining_prerequisites(state)[game]
+        pending = route_state.evidence_prerequisites(state)[game]
         supported = membership & (focus != 0)
         supported &= jnp.all(~pending | (candidates != 0), axis=-1)
         bits, identities, positions, failures = accumulated
@@ -142,22 +148,36 @@ def retain_supported_routes(state, prepared):
         prepared: Current authority boundary prepared from that same state.
 
     Returns:
-        State with unsupported memberships and unused candidate slots cleared.
-        Shared identities survive if any retained observer still supports them.
+        State with unsupported memberships and supplier eligibility removed.
+        Original Prompt positions and shared identities remain wherever needed
+        by a retained observer's complete explanation.
     """
-    # Reclaim original rows directly; no retirement records or history survive.
+    # Reclaim original rows directly without allocating replacement records.
     memberships, identities, candidates, overflow = _collect_memberships(state, prepared)
     positions = jnp.arange(state.route_candidate_card_ids.shape[-1], dtype=jnp.uint8)
     bits = jnp.left_shift(jnp.uint8(1), positions)
     retained = (candidates[..., None] & bits) != 0
-    pending = route_state.remaining_prerequisites(state)
+    pending = route_state.evidence_prerequisites(state)
+    # A Prompt position can be a safe earlier attempt without ever supplying
+    # the requested identity. Its original position is part of the proof.
+    prompt = (
+        state.route_prerequisite_kinds & hsm_types.ROUTE_KIND_MASK
+    ) == int(hsm_types.RouteKind.PROMPT)
+    prompt |= route_constraints.stages(state)
     cards = jnp.where(
-        pending[..., None] & ~retained, -1, state.route_candidate_card_ids
+        pending[..., None] & ~retained & ~prompt[..., None],
+        -1, state.route_candidate_card_ids,
     )
+    # Original Prompt positions also describe safe prefixes. Keep their IDs,
+    # but only supported suppliers may retain a claim that omission can remove.
+    shifts = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.uint32) * 5
+    eligible = jnp.where(pending, candidates & 31, 31).astype(jnp.uint32)
+    eligible = jnp.sum(eligible << shifts, axis=-1, dtype=jnp.uint32)
     changed = state.replace(
         route_variant_bits=memberships,
         route_identity_mask=state.route_identity_mask & identities,
         route_candidate_card_ids=cards,
+        route_candidate_eligibility=state.route_candidate_eligibility & eligible,
         capacity_overflow=overflow,
     )
     changed = conditional_finesse.retain_explanations(state, changed)

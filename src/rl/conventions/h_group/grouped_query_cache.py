@@ -35,6 +35,8 @@ class GroupedSupport(NamedTuple):
             for a scalar repair or [B, V, P, H] for the outer/self results.
         deferred_candidates: Optional original candidate bits [R] agreed across
             complete explanations of a same-owner prerequisite play.
+        established_live: Optional strong live-role guarantees [H] for a scalar
+            owner's hand, or [B, V, P, H] for retained owner results.
     """
 
     grounding: copy_grounding.GroundedDomains
@@ -44,6 +46,7 @@ class GroupedSupport(NamedTuple):
     useful_masks: jax.Array | None = None
     observation_masks: jax.Array | None = None
     deferred_candidates: jax.Array | None = None
+    established_live: jax.Array | None = None
 
 
 class GroupedQueryCache(NamedTuple):
@@ -85,6 +88,42 @@ def compatible_cache(cache, project_observer_finesses):
     return cache if retained == project_observer_finesses else None
 
 
+def empty_support(
+    literal, state, project_duplicate_trash, project_observer_finesses,
+    deferred_play=None,
+):
+    """Allocate empty accumulators for one complete frame traversal.
+
+    Args:
+        literal: One-frame matching witness with leading [1, 1, 1] axes.
+        state: One-game Route bank supplying fixed record dimensions.
+        project_duplicate_trash: Whether to retain additional useful support.
+        project_observer_finesses: Whether to retain compact observer certainty.
+        deferred_play: Optional same-owner prerequisite evidence request.
+
+    Returns:
+        A scalar-frame GroupedSupport with no claimed identities or meanings.
+    """
+    # No partial choice may contribute before its whole matching succeeds.
+    cards = literal.identity_masks.shape[-1]
+    return GroupedSupport(
+        copy_grounding.GroundedDomains(
+            jnp.zeros((cards,), dtype=jnp.uint32),
+            jnp.asarray(False),
+            jnp.full((cards,), -1, dtype=jnp.int8),
+        ),
+        jnp.zeros(state.route_identity_mask.shape[1:], dtype=jnp.uint32),
+        jnp.zeros(state.route_candidate_counts.shape[1:], dtype=jnp.uint8),
+        jnp.asarray(False),
+        jnp.zeros((cards,), jnp.uint32) if project_duplicate_trash else None,
+        jnp.zeros(state.hand_card_ids.shape[1:], jnp.uint32)
+        if project_observer_finesses else None,
+        jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint8)
+        if deferred_play is not None else None,
+        established_live=jnp.zeros(state.hand_card_ids.shape[-1:], jnp.bool_),
+    )
+
+
 def empty_cache(state):
     """Allocate an invalid scratch cache for one selected action's boundary.
 
@@ -108,6 +147,7 @@ def empty_cache(state):
         jnp.zeros(shape[:2] + state.route_identity_mask.shape[1:], jnp.uint32),
         jnp.zeros(shape[:2] + state.route_candidate_counts.shape[1:], jnp.uint8),
         jnp.zeros(shape, jnp.bool_),
+        established_live=jnp.zeros(shape + (hand_size,), jnp.bool_),
     )
     return GroupedQueryCache(
         state, support, jnp.zeros(shape + (hand_size, 2), jnp.uint32),
@@ -266,5 +306,8 @@ def owner_result(cache, game, variant, owner):
         observation_masks=None if cache.support.observation_masks is None else (
             cache.support.observation_masks[game, variant]
         ),
+        established_live=(jnp.zeros(cache.comparisons.shape[-2:-1], jnp.bool_)
+            if cache.support.established_live is None else
+            cache.support.established_live[coordinates]),
     )
     return support, cache.comparisons[coordinates]

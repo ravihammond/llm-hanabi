@@ -5,7 +5,9 @@
 
 Keep convention memory between real actions in HSMState and temporary
 calculation facts in the other records. Create state through HSM.initialize
-and use replace to make updated Flax records. Identity masks use one uint32
+and use replace to make updated Flax records. Logical candidate count/index
+updates use candidate_storage.update to preserve their packed representation.
+Identity masks use one uint32
 bit per color and rank, ordered by color with five zero-based ranks each. A
 stable card ID stays with a card when its hand slot moves; a seat ID
 identifies a physical player. Views normally start with game and
@@ -21,6 +23,8 @@ from typing import NamedTuple
 from flax import struct
 import jax
 import jax.numpy as jnp
+
+from rl.conventions.h_group import candidate_storage
 
 MAX_CARDS = 50
 NUM_IDENTITIES = 25
@@ -66,13 +70,21 @@ class CardZone(enum.IntEnum):
     FIREWORK = 3
 
 
+class EvidenceKind(enum.IntEnum):
+    """Separate retained identity knowledge from positive useful-copy evidence."""
+
+    IDENTITY_ONLY = 0
+    WEAK_POSITIVE = 1
+    STRONG_POSITIVE = 2
+
+
 class RouteKind(enum.IntEnum):
     """Name the meaning attached to a saved H-Group Route.
 
     Describe a Route's focus-card meaning and any plays that must happen
     first. These values distinguish Save, Play, Prompt, and Finesse.
-    route_final_kind also stores Save-reason bits, so read its kind through
-    ROUTE_KIND_MASK.
+    Route kind bytes also store identity-only retirement flags; final kinds
+    additionally hold Save reasons. Read the original kind through ROUTE_KIND_MASK.
     """
 
     NONE = 0
@@ -100,16 +112,20 @@ class CardNoteKind(enum.IntEnum):
     TWO_SAVE = 6
     CRITICAL_SAVE = 7
     TRASH = 8
+    DUPLICATED = 9
 
 
 NUM_CARD_NOTES = len(CardNoteKind)
 ROUTE_KIND_MASK = 0b00000111
+ROUTE_IDENTITY_ONLY_FLAG = 0b01000000
 SAVE_FIVE_FLAG = 0b00001000
 SAVE_TWO_FLAG = 0b00010000
 SAVE_CRITICAL_FLAG = 0b00100000
 SAVE_REASON_MASK = SAVE_FIVE_FLAG | SAVE_TWO_FLAG | SAVE_CRITICAL_FLAG
 assert max(RouteKind) <= ROUTE_KIND_MASK
-assert int(RouteKind.SAVE) | SAVE_REASON_MASK <= jnp.iinfo(jnp.int8).max
+assert (
+    int(RouteKind.SAVE) | SAVE_REASON_MASK | ROUTE_IDENTITY_ONLY_FLAG
+) <= jnp.iinfo(jnp.int8).max
 ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3, 0], dtype=jnp.int8)
 ROUTE_EXPECTS_PLAY_TABLE = jnp.asarray(
     [False, False, True, True, True, False], dtype=jnp.bool_
@@ -141,28 +157,41 @@ class HSMState:
         early_game_active: Whether the public Early Game phase is still
             active. An accepted discard of a literally unclued card ends it.
         good_touch_card_id: Card ID for each stored Good Touch fact.
-        good_touch_identity_mask: Useful identities kept by each Good Touch
-            fact.
+        good_touch_identity_mask: Retained identities, including identities
+            whose useful roles have expired.
         good_touch_variant_bits: Interpretations that use each Good Touch
             fact, with one bit per interpretation.
-        good_touch_requires_useful_copy: Whether each fact also guarantees a
-            distinct useful copy, rather than positive identity information alone.
+        good_touch_evidence_kind: One-byte EvidenceKind separating identity
+            restrictions, positive meanings, and strong useful-copy guarantees.
+        relation_words: Compact identity clauses [B, 50 * (P - 1), 4], indexed
+            by original physical removal and receiving observer. Clauses retain
+            stable source cards independently of positive convention roles.
+            Count bundles share one cohort across up to four unary requirements.
+            Shared coverage preserves the original supplier cohort across hands,
+            allowing later actor queries to condition their own visibility.
         route_variant_bits: Interpretations that use each Route, one bit
             each.
         route_focus_card_id: Focus-card ID for each Route.
         route_group_id: Shared clue-group ID; -1 means an independent record.
         route_identity_mask: Possible focus identities for each Route.
-        route_final_kind: Final meaning, with any Save reasons in separate
-            bits.
+        route_final_kind: Final meaning with Save reasons and identity-only
+            retirement in separate bits.
         route_candidate_card_ids: Ordered supplier card IDs by Route, stage,
             and candidate.
-        route_candidate_counts: Number of saved candidates at each Route
-            stage.
-        route_candidate_indices: First candidate still to try at each stage.
+        route_candidate_bounds: Packed count and live index, using three bits
+            each per Route stage. Read-only properties expose decoded values.
+        route_candidate_counts: Decoded original candidate counts per stage.
+        route_candidate_indices: Decoded first candidate still to try per stage.
+        route_candidate_eligibility: Five candidate eligibility bits per stage,
+            retaining original positions when another clue replaces a role.
+        route_constraint_unavailable: Original public unavailable identities,
+            original Prompt-stage flags, and the frozen-constraint marker.
+        route_constraint_starts: Original three-bit stage starts followed by
+            four established-stage membership bits.
         route_prerequisite_identity_masks: Identity needed at each Route
             stage.
-        route_prerequisite_kinds: Play, Prompt, or Finesse meaning of each
-            stage.
+        route_prerequisite_kinds: Original supplier meaning with an optional
+            identity-only retirement flag in the same byte.
         route_prerequisite_owners: Player seat responsible for each stage.
         route_prerequisite_count: Number of plays needed before each focus.
         route_cursor: Current stage index. Reaching the stage count means
@@ -178,21 +207,44 @@ class HSMState:
     good_touch_card_id: jax.Array
     good_touch_identity_mask: jax.Array
     good_touch_variant_bits: jax.Array
-    good_touch_requires_useful_copy: jax.Array
+    good_touch_evidence_kind: jax.Array
+    relation_words: jax.Array
     route_variant_bits: jax.Array
     route_focus_card_id: jax.Array
     route_group_id: jax.Array
     route_identity_mask: jax.Array
     route_final_kind: jax.Array
     route_candidate_card_ids: jax.Array
-    route_candidate_counts: jax.Array
-    route_candidate_indices: jax.Array
+    route_candidate_bounds: jax.Array
+    route_candidate_eligibility: jax.Array
+    route_constraint_unavailable: jax.Array
+    route_constraint_starts: jax.Array
     route_prerequisite_identity_masks: jax.Array
     route_prerequisite_kinds: jax.Array
     route_prerequisite_owners: jax.Array
     route_prerequisite_count: jax.Array
     route_cursor: jax.Array
     capacity_overflow: jax.Array
+
+    @property
+    def route_candidate_counts(self):
+        """Read original candidate counts without materializing persistent arrays.
+
+        Returns:
+            Int8 counts on the original game, Route, and prerequisite axes.
+        """
+        # The logical interface preserves every original candidate window.
+        return candidate_storage.counts(self.route_candidate_bounds)
+
+    @property
+    def route_candidate_indices(self):
+        """Read current candidate indices from the same compact stored bounds.
+
+        Returns:
+            Int8 indices on the original game, Route, and prerequisite axes.
+        """
+        # Live progress remains independent of the separately frozen prefix start.
+        return candidate_storage.indices(self.route_candidate_bounds)
 
 
 class OwnerGrounding(NamedTuple):
@@ -426,12 +478,18 @@ class CardNoteProjection:
             target card's own meanings.
         redundancy_useful_masks: Identities that could supply another useful
             copy in those same comparisons.
+        supported_positive_masks: Positive support before per-variant category
+            filtering; None is accepted for manually constructed views.
+        established_live: Strong live roles proved in every compatible complete
+            choice, on the card axes; None means no such certificate is supplied.
     """
 
     lanes: tuple[jax.Array, ...]
     ready_masks: jax.Array
     redundancy_possible_masks: jax.Array
     redundancy_useful_masks: jax.Array
+    supported_positive_masks: jax.Array | None = None
+    established_live: jax.Array | None = None
 
     @property
     def masks(self) -> jax.Array:
@@ -750,6 +808,8 @@ class PublicTransition:
             drawn.
         discarded_unclued: Whether an accepted discard removed a card with
             no positive literal clue.
+        prior_owner_identity_masks: Public literal card knowledge before the
+            action, without copy grounding or another observer's hidden cards.
     """
 
     accepted: jax.Array
@@ -766,6 +826,7 @@ class PublicTransition:
     play_successful: jax.Array
     drawn_card_id: jax.Array
     discarded_unclued: jax.Array
+    prior_owner_identity_masks: jax.Array
 
 
 class HSMClassification(NamedTuple):

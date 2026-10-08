@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_analysis
+from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import connection_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
@@ -42,26 +43,6 @@ class _CluePredicates(NamedTuple):
     identities: jax.Array
     eligible: jax.Array
     enabled: jax.Array
-
-
-class _ChildPlan(NamedTuple):
-    """Store proposed child-hand restrictions before saving them.
-
-    Keep each original parent's proposed guards and the flags marking which
-    children to retain. Mark games without enough shared variant space in
-    failed. Let the planner check these guards in temporary state before saving
-    any children.
-
-    Attributes:
-        guards: Packed masks [B, V, MAX_OBSERVER_VARIANTS, H] by original parent
-            and child. Entries whose valid bit is false have no meaning.
-        valid: Boolean [B, V, MAX_OBSERVER_VARIANTS] retained children.
-        failed: Boolean [B] indicating insufficient shared variant capacity.
-    """
-
-    guards: jax.Array
-    valid: jax.Array
-    failed: jax.Array
 
 
 class _PartitionInputs(NamedTuple):
@@ -167,8 +148,9 @@ def _clue_predicates(
 
     Returns:
         Predicate masks [B, V, Q], eligible slots [B, V, Q, H], and enabled
-        parents [B, V]. Q combines 25 possible side identities with the compact
-        prerequisite lanes. Receiver variants and non-clue rows are disabled.
+        parents [B, V]. Q holds 25 distinct singleton identities, combining
+        repeated side-touch and prerequisite questions. Receiver variants and
+        non-clue rows are disabled.
     """
     # Combine side-touch questions with the clue's established dependencies.
     batch_size, variants = views.variant_active.shape
@@ -197,6 +179,9 @@ def _clue_predicates(
     )
     identities = jnp.concatenate((identities, prerequisites), axis=1)
     eligible = jnp.concatenate((side_eligible, connection_eligible), axis=1)
+    identities, eligible = clue_partition_search.deduplicate_identity_predicates(
+        identities, eligible
+    )
     applies = pre.active & (pre.action_kind >= 2)
     applies &= pre.view.outer_observer != pre.target_player
     return _CluePredicates(
@@ -207,32 +192,27 @@ def _clue_predicates(
 
 
 def _allocate_children(
-    state: hsm_types.HSMState, plan: _ChildPlan, selected: jax.Array
+    state: hsm_types.HSMState, plan: observer_state.ChildPlan, selected: jax.Array
 ) -> tuple[hsm_types.HSMState, jax.Array]:
     """Save the selected parents' planned children in observer storage.
 
-    Pass the planned guard masks and valid-child flags to the shared variant
+    Pass the compact guard masks and original parents to the shared variant
     allocator. It returns updated state and the exact child membership bits,
     preserving a game's existing storage if the whole allocation does not fit.
 
     Args:
         state: Original HSMState for B games.
-        plan: Child guards and validity indexed by original parent.
+        plan: Compact child guards with exact original parent references.
         selected: Boolean [B, V] parents whose children should be allocated.
 
     Returns:
         A tuple containing the resulting state and uint32 child memberships [B,
-        V, MAX_OBSERVER_VARIANTS]. Membership bits identify the allocated
+        MAX_OBSERVER_VARIANTS]. Membership bits identify the allocated
         storage rows. Capacity failure is recorded atomically in the returned
         state; the input state is unchanged.
     """
     # Allocate the complete plan together so a failed allocation stays atomic.
-    return observer_state.split_all_variants_with_membership(
-        state,
-        partition_guard_masks=plan.guards,
-        partition_valid=plan.valid,
-        selected_parents=selected,
-    )
+    return observer_state.split_child_plan(state, plan, selected)
 
 
 def _single_parent_outers(inputs: _PartitionInputs) -> jax.Array:
@@ -258,15 +238,15 @@ def _single_parent_outers(inputs: _PartitionInputs) -> jax.Array:
 
 def _validate_packed_children(
     inputs: _PartitionInputs,
-    plan: _ChildPlan,
+    plan: observer_state.ChildPlan,
     enabled: jax.Array,
     memberships: jax.Array,
     meaning: hsm_types.ClueMeaningValidity,
-) -> _ChildPlan:
+) -> observer_state.ChildPlan:
     """Keep planned children whose meanings survive a combined check.
 
     Read the temporary allocation's evaluated child meanings. Map accepted
-    child bits back to the parent lists and remove
+    child bits back to the compact bank and remove
     rejected children. If a selected parent loses every child, restore its
     original guard as a literal-only result.
 
@@ -279,7 +259,7 @@ def _validate_packed_children(
 
     Returns:
         A plan retaining semantically accepted children. A selected parent with
-        no accepted meaning keeps its original literal guard as child 0.
+        no accepted meaning restores its literal guard at its first bank entry.
         Existing failure flags and unselected parents are retained. Scratch
         allocation does not modify inputs.state.
     """
@@ -292,19 +272,23 @@ def _validate_packed_children(
     accepted_bits = mask_reductions.union(
         jnp.where(meaning.valid, bits, jnp.uint32(0)), axis=-1
     )
-    accepted = (memberships & accepted_bits[:, None, None]) != 0
-    valid = plan.valid & (~selected[..., None] | accepted)
-    literal_only = selected & ~jnp.any(valid, axis=-1)
-    guards = plan.guards.at[:, :, 0].set(
-        jnp.where(
-            literal_only[..., None],
-            inputs.state.variant_guard_masks,
-            plan.guards[:, :, 0],
-        )
+    batch = jnp.arange(plan.parents.shape[0])[:, None]
+    safe = jnp.maximum(plan.parents, 0).astype(jnp.int32)
+    accepted = (memberships & accepted_bits[:, None]) != 0
+    valid = (plan.parents >= 0) & (~selected[batch, safe] | accepted)
+    same = plan.parents[:, :, None] == plan.parents[:, None, :]
+    supported = jnp.any(same & valid[:, None, :], axis=-1)
+    positions = jnp.arange(plan.parents.shape[1])
+    earlier = positions[None, :] < positions[:, None]
+    first = ~jnp.any(same & earlier, axis=-1)
+    literal_only = (plan.parents >= 0) & selected[batch, safe] & ~supported & first
+    guards = jnp.where(
+        literal_only[..., None],
+        inputs.state.variant_guard_masks[batch, safe], plan.guards,
     )
-    valid = valid.at[:, :, 0].set(valid[:, :, 0] | literal_only)
-    failed = plan.failed | (enabled & jnp.any(meaning.capacity_overflow, axis=-1))
-    return _ChildPlan(guards, valid, failed)
+    parents = jnp.where(valid | literal_only, plan.parents, -1)
+    failed = plan.overflow | (enabled & jnp.any(meaning.capacity_overflow, axis=-1))
+    return observer_state.ChildPlan(parents, guards, failed)
 
 
 def clue_meaning_validity(evidence: object) -> hsm_types.ClueMeaningValidity:
@@ -347,7 +331,7 @@ def _finish_packed_refinement(
         rollback_state: Original pre-action state for atomic failure recovery.
 
     Returns:
-        Exact state, allocation-failure flags [B], and original-parent child bits.
+        Exact state, failure flags, child memberships, and original parent rows.
     """
     # Both proofs are complete; no semantic work is repeated during allocation.
     validated = jax.lax.cond(
@@ -359,8 +343,13 @@ def _finish_packed_refinement(
     )
     plan = batching.select_lanes(packed, validated, streamed)
     refined, memberships = _allocate_children(
-        inputs.state, plan, inputs.selected & ~plan.failed[:, None]
+        inputs.state, plan, inputs.selected & ~plan.overflow[:, None]
     )
-    refined = refined.replace(capacity_overflow=refined.capacity_overflow | plan.failed)
+    refined = refined.replace(
+        capacity_overflow=refined.capacity_overflow | plan.overflow
+    )
     failed = refined.capacity_overflow & ~rollback_state.capacity_overflow
-    return batching.select_lanes(~failed, refined, rollback_state), failed, memberships
+    return (
+        batching.select_lanes(~failed, refined, rollback_state),
+        failed, memberships, plan.parents,
+    )

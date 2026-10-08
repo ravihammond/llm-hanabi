@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import report_text
 from rl.hsm_profiler.runtime import BoundaryRuntime
@@ -128,14 +129,14 @@ def test_seed_three_clued_white_two_prevents_an_unclued_finesse() -> None:
     assert play["violations"] is False
 
     # Emily sees both independent R3 copies. Removing the unsupported branch
-    # restores symmetric redundancy without erasing their positive meanings.
+    # restores symmetric duplication without erasing established Play meanings.
     for slot in (1, 3):
-        assert "R3" in hands[1][slot]["meanings"]["good_touch"]
-        assert "R3" in hands[1][slot]["meanings"]["trash"]
+        assert "R3" not in hands[1][slot]["meanings"]["good_touch"]
+        assert "R3" in hands[1][slot]["meanings"]["duplicated"]
     cathy = hands[2][2]["meanings"]
-    assert "R3" in cathy["good_touch"]
+    assert "R3" not in cathy["good_touch"]
     assert "R3" in cathy["play"]
-    assert "R3" in cathy["trash"]
+    assert "R3" in cathy["duplicated"]
     assert not report.existing_capacity_overflow
     _assert_duplicate_knowledge_for_card_owners(runtime)
 
@@ -179,7 +180,7 @@ def test_packed_and_searched_clue_refinement_keep_the_same_snapshot():
     for name in ("route_variant_bits", "good_touch_variant_bits"):
         bits = getattr(state, name)
         memberships[name] = bits | jnp.where((bits & 16) != 0, jnp.uint32(32), 0)
-    searched.state = state.replace(
+    searched.state = candidate_storage.update(state,
         variant_outer=state.variant_outer.at[0, 5].set(4),
         variant_guard_masks=state.variant_guard_masks.at[0, 5].set(
             state.variant_guard_masks[0, 4]
@@ -211,18 +212,18 @@ def _assert_duplicate_knowledge_for_card_owners(runtime: BoundaryRuntime) -> Non
             assert hands[1][0]["meanings"]["good_touch"] == ["W3", "B3"]
         for slot in (1, 3):
             card = hands[1][slot]
-            assert "R3" in card["meanings"]["good_touch"]
-            assert "R3" in card["meanings"]["trash"]
+            assert "R3" not in card["meanings"]["good_touch"]
+            assert "R3" in card["meanings"]["duplicated"]
             assert "B3" in card["meanings"]["good_touch"]
-            assert "B3" not in card["meanings"]["trash"]
+            assert "B3" not in card["meanings"]["duplicated"]
             assert card["known_trash"] is False
 
         # Cathy can see the independent duplicate. Bob cannot conclude
         # that one of his still-ambiguous cards certainly supplies R3.
         cathy = hands[2][2]
-        assert "R3" in cathy["meanings"]["good_touch"]
+        assert ("R3" in cathy["meanings"]["good_touch"]) == (observer == 1)
         assert "R3" in cathy["meanings"]["play"]
-        assert ("R3" in cathy["meanings"]["trash"]) == (observer == 2)
+        assert ("R3" in cathy["meanings"]["duplicated"]) == (observer == 2)
         assert cathy["known_trash"] == (observer == 2)
 
 

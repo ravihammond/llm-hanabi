@@ -61,7 +61,9 @@ def _ledger_fixture(case):
         good_touch_card_id=hands[:, 1, :1],
         good_touch_variant_bits=jnp.full((2, 1), 7, jnp.uint32),
         good_touch_identity_mask=jnp.ones((2, 1), jnp.uint32),
-        good_touch_requires_useful_copy=jnp.ones((2, 1), jnp.bool_),
+        good_touch_evidence_kind=jnp.full(
+            (2, 1), int(hsm_types.EvidenceKind.STRONG_POSITIVE), jnp.int8
+        ),
     )
 
 
@@ -328,7 +330,7 @@ def test_prepared_focus_unions_preserve_complete_choices(case, reuse_original):
     cursor = group_choices.first_choice(plan)
     assert int(plan.count) == (1 if case == "partial_later" else 2)
     while int(cursor.combination) < int(plan.count):
-        selected, _, _, counts = decode(cursor)
+        selected, _, _, counts, _ = decode(cursor)
         actual, expected = compile_ledger(selected, prepared), compile_ledger(selected, None)
         expected_focus = (3 if case == "partial" else 1, 2)[int(cursor.combination)]
         assert int(actual.raw.local_masks[0, 0, 1, 0]) == expected_focus

@@ -20,12 +20,15 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority_actions
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import promise_preparation
@@ -162,9 +165,12 @@ def initialize_state(
         early_game_active=jnp.ones((batch_size,), dtype=jnp.bool_),
         **observer_state.initialize_variants(owner_masks),
         **observer_state.empty_good_touch_facts(batch_size),
-        **route_store.empty_routes(
-            batch_size, route_capacity, topology.hand_size
+        relation_words=identity_relationships.empty_relationships(
+            batch_size, topology.num_players
         ),
+        **candidate_storage.pack_fields(route_store.empty_routes(
+            batch_size, route_capacity, topology.hand_size
+        )),
         capacity_overflow=jnp.zeros((batch_size,), dtype=jnp.bool_),
     )
 
@@ -548,6 +554,12 @@ def project_prepared_actions_with_cache(
     Returns:
         Updated owner-query cache and the existing (views, action facts) pair.
     """
+    # Use the same independent-game contract as public HSM execution.
+    if state.hand_card_ids.shape[0] > 1:
+        return _project_independent_games(
+            state, prepared, all_outer, variant_limit, prepared_promises,
+            query_cache, project_observer_finesses,
+        )
     # Literal assignments are reusable, but semantic support belongs to state.
     query_cache, beliefs = belief_projection.project_prepared_beliefs_with_cache(
         state, prepared.literal, prepared.physical, prepared.subject,
@@ -576,6 +588,62 @@ def project_prepared_actions_with_cache(
         capacity_overflow=beliefs.capacity_overflow | state.capacity_overflow[:, None]
     )
     return query_cache, (views, prepared.actions)
+
+
+def _project_independent_games(
+    state, prepared, all_outer, variant_limit, prepared_promises, query_cache,
+    project_observer_finesses,
+):
+    """Apply the original singleton projection to each independent game.
+
+    Args:
+        state: Batched convention memory with unchanged game ordering.
+        prepared: Matching literal action boundaries.
+        all_outer: Shared or per-game observer selection flags.
+        variant_limit: Number of original observer rows to project.
+        prepared_promises: Optional matching promise records for every game.
+        query_cache: Optional complete owner results at this literal boundary.
+        project_observer_finesses: Whether projections retain observer certainty.
+
+    Returns:
+        Batched owner caches and complete views using original game coordinates.
+    """
+    # Give every mapped call its own selection flags, promises, and cached proof.
+    selected = jnp.broadcast_to(
+        all_outer, state.variant_outer[:, :variant_limit].shape
+    )
+
+    def project_game(current, boundary, observers, promises, cache):
+        """Reuse the existing projection with a singleton game axis.
+
+        Args:
+            current: One game's unchanged convention state.
+            boundary: Matching literal boundary and action geometry.
+            observers: Observer selection flags for this game.
+            promises: Optional unchanged promise records for this game.
+            cache: Optional complete owner results for this game.
+
+        Returns:
+            This game's updated cache, complete views, and decoded actions.
+        """
+        # The singleton branch keeps the original calculation and cache rules.
+        return project_prepared_actions_with_cache(
+            current, boundary, all_outer=observers, variant_limit=variant_limit,
+            prepared_promises=promises, query_cache=cache,
+            project_observer_finesses=project_observer_finesses,
+        )
+
+    cache, (views, actions) = batching.map_games(
+        project_game, state, prepared, selected, prepared_promises, query_cache,
+    )
+    # Later restricted queries index the combined bank, not each local game zero.
+    coordinates = jnp.stack(
+        jnp.indices(views.variant_active.shape, dtype=jnp.int32), axis=-1
+    )
+    views = views.replace(grounding=views.grounding.replace(
+        query_coordinates=coordinates
+    ))
+    return cache, (views, actions)
 
 
 def project_safe_actions(
@@ -899,4 +967,5 @@ def project_public_transition(
         is_play & (after_score > before_score),
         drawn,
         discarded_unclued,
+        _pack_identities(authority_before.card_knowledge),
     )

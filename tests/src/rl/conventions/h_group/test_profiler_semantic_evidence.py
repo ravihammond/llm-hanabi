@@ -145,7 +145,9 @@ def test_explanation_reductions_preserve_cards_and_ignore_other_observers() -> N
     analysis.side_bad_save_override = jnp.array([False, False, True, True])
 
     # The bad focus is ID nine; ID two remains a different clean alternative.
-    evidence = profiler_evidence.profile_evidence(work)
+    evidence = profiler_evidence.profile_evidence(
+        work, jnp.zeros_like(work.discard.known_trash_by_card)
+    )
     assert evidence.focus_bad_touch.tolist() == [[True]]
     assert evidence.focus_bad_touch_card_ids.tolist() == [[[9, -1, -1, -1]]]
     assert evidence.side_bad_touch_card_ids.tolist() == [[[-1, 2, -1, -1, 3]]]
@@ -178,7 +180,9 @@ def test_focus_good_touch_requires_all_active_actor_interpretations(
     work.variants.analysis.good_touch.focus_good = jnp.array(focus_good)
 
     # Missing positive agreement must not become a tick just because bad is false.
-    evidence = profiler_evidence.profile_evidence(work)
+    evidence = profiler_evidence.profile_evidence(
+        work, jnp.zeros_like(work.discard.known_trash_by_card)
+    )
     assert evidence.focus_good_touch.tolist() == [[expected]]
     assert evidence.focus_bad_touch.tolist() == [[False]]
 

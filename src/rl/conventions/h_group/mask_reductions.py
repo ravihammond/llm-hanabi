@@ -66,14 +66,21 @@ def prefix_union(masks: jax.Array) -> jax.Array:
     return jax.lax.fori_loop(0, rounds, extend, masks)
 
 
-def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
+def lookup(
+    keys: jax.Array, masks: jax.Array, queries: jax.Array, *,
+    present: jax.Array | None = None,
+) -> jax.Array:
     """Union masks with matching keys using bounded temporary storage.
 
     Args:
         keys: Record keys with a final record dimension.
-        masks: Packed masks with the same shape as keys.
+        masks: Packed masks with broadcastable leading dimensions and a final
+            dimension matching the keys' record width or equal to one. A scalar
+            supplies the same mask for every record.
         queries: Requested keys with a final query dimension and broadcastable
             leading dimensions.
+        present: Optional Boolean presence with the same shape as keys. False
+            records contribute nothing, independently of their key value.
 
     Returns:
         The union of all matching record masks for each query. Duplicate keys
@@ -83,11 +90,20 @@ def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
     width = 8
     padding = (-keys.shape[-1]) % width if keys.shape[-1] else width
     pad = ((0, 0),) * (keys.ndim - 1) + ((0, padding),)
-    keys, masks = jnp.pad(keys, pad), jnp.pad(masks, pad)
-    shape = jnp.broadcast_shapes(keys.shape[:-1], queries.shape[:-1])
+    # Expand only a shared record axis; keep shared frame dimensions compact.
+    masks = jnp.broadcast_to(masks, masks.shape[:-1] + keys.shape[-1:])
+    masks = jnp.pad(masks, ((0, 0),) * (masks.ndim - 1) + ((0, padding),))
+    keys = jnp.pad(keys, pad)
+    if present is not None:
+        present = jnp.pad(present, pad)
+    shape = jnp.broadcast_shapes(
+        keys.shape[:-1], masks.shape[:-1], queries.shape[:-1]
+    )
     result = jnp.zeros(shape + queries.shape[-1:], dtype=masks.dtype)
     # Zero masks cannot contribute for any key; retain holes before the last one.
     active = jnp.any(masks != 0, axis=tuple(range(masks.ndim - 1)))
+    if present is not None:
+        active &= jnp.any(present, axis=tuple(range(present.ndim - 1)))
     last = jnp.max(jnp.where(active, jnp.arange(active.size) + 1, 0), initial=0)
     slices = (last + width - 1) // width
 
@@ -105,6 +121,10 @@ def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
         selected_keys = jax.lax.dynamic_slice_in_dim(keys, index * width, width, -1)
         selected_masks = jax.lax.dynamic_slice_in_dim(masks, index * width, width, -1)
         matches = queries[..., None] == selected_keys[..., None, :]
+        if present is not None:
+            # Apply presence inside this slice without expanding the full bank.
+            selected_present = jax.lax.dynamic_slice_in_dim(present, index * width, width, -1)
+            matches &= selected_present[..., None, :]
         return accumulated | union(
             jnp.where(matches, selected_masks[..., None, :], 0), axis=-1
         )

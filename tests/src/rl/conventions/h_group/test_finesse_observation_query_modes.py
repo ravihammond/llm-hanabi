@@ -6,6 +6,7 @@
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import observation_test_support as cases
@@ -103,7 +104,7 @@ def _route_support_inputs(layout):
             name: value.at[0, 1:4].set(value[0, 0])
             for name, value in vars(state).items() if name.startswith("route_")
         }
-        state = state.replace(**records)
+        state = candidate_storage.update(state, **records)
         state = state.replace(
             route_group_id=state.route_group_id.at[0, :4].set(
                 jnp.arange(4, dtype=state.route_group_id.dtype)

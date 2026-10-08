@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -161,8 +162,8 @@ def _weak_good_touch_supplier_boundary():
             (1 << 16) | (1 << 21)
         ),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
-        good_touch_requires_useful_copy=(
-            state.good_touch_requires_useful_copy.at[0, 0].set(False)
+        good_touch_evidence_kind=(
+            state.good_touch_evidence_kind.at[0, 0].set(int(hsm_types.EvidenceKind.WEAK_POSITIVE))
         ),
     )
     return machine, authority, state
@@ -404,7 +405,7 @@ def _install_shared_connector_groups(state, group_count):
     delayed = rows[1::2]
     focuses = state.hand_card_ids[0, 1, 1 + (rows // 2) % 2]
     play = int(hsm_types.RouteKind.PLAY)
-    return state.replace(
+    return candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, rows].set(7),
         route_group_id=state.route_group_id.at[0, rows].set(
             (rows // 2).astype(jnp.int8)
@@ -533,7 +534,7 @@ def test_later_clue_reclaims_a_route_without_complete_group_support():
     records["route_identity_mask"] = records["route_identity_mask"].at[
         0, 2
     ].set(1).at[0, 3].set(1 << 15)
-    state = state.replace(**records)
+    state = candidate_storage.update(state, **records)
     before = _profile_actions(
         state, authority, jnp.asarray([[5]]), jnp.asarray([[True]]), machine.topology,
     )
@@ -680,7 +681,7 @@ def _correlated_trash_boundary():
     play = int(hsm_types.RouteKind.PLAY)
     candidates = state.route_candidate_card_ids.at[0, 1, 0, 0].set(connector)
     prerequisites = state.route_prerequisite_identity_masks.at[0, 1, 0].set(1)
-    state = state.replace(
+    state = candidate_storage.update(state,
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(connector),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(32769),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
@@ -713,7 +714,7 @@ def test_conditional_choices_reserve_a_copy_even_when_the_supplier_varies():
     notes = result.evidence.card_note_masks[0, 2, 4]
     assert result.result.capacity_overflow.tolist() == [[False]]
     assert int(notes[int(hsm_types.CardNoteKind.GROUNDED)]) == 32769
-    assert int(notes[int(hsm_types.CardNoteKind.TRASH)]) == 1
+    assert int(notes[int(hsm_types.CardNoteKind.DUPLICATED)]) == 1
 
 
 def _prospective_save_boundary():
@@ -744,7 +745,7 @@ def _prospective_save_boundary():
     focus = state.hand_card_ids[0, 0, 0]
     suppliers = jnp.stack((state.hand_card_ids[0, 0, 1], state.hand_card_ids[0, 1, 1]))
     play, prompt = int(hsm_types.RouteKind.PLAY), int(hsm_types.RouteKind.PROMPT)
-    state = state.replace(
+    state = candidate_storage.update(state,
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(suppliers),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(masks[1:]),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(7),

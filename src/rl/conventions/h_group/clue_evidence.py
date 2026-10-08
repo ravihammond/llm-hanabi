@@ -86,23 +86,25 @@ def original_parent_knowledge(pre, context, variant_shape):
     )
 
 
-def inherit_parent_knowledge(original, memberships):
+def inherit_parent_knowledge(original, memberships, origins):
     """Carry original player knowledge to exactly its allocated child rows.
 
     Args:
         original: ParentKnowledge indexed by original parent variants.
-        memberships: Allocated child bits indexed by original parent and child.
+        memberships: Allocated child bits [B, C] in the compact child bank.
+        origins: Original parent indices [B, C], or -1 for unused entries.
 
     Returns:
         ParentKnowledge aligned to new rows, retaining untouched parent rows.
     """
     # Allocation supplies exact ancestry even when a child occupies another row.
     variants = original.card_ids.shape[1]
-    children = mask_reductions.union(memberships, axis=-1)
     bits = jnp.uint32(1) << jnp.arange(variants, dtype=jnp.uint32)
-    inherited = (children[..., None] & bits) != 0
+    inherited = (memberships[..., None] & bits) != 0
     parents = jnp.where(
-        jnp.any(inherited, axis=1), jnp.argmax(inherited, axis=1), jnp.arange(variants)
+        jnp.any(inherited, axis=1),
+        jnp.max(jnp.where(inherited, origins[..., None], -1), axis=1),
+        jnp.arange(variants),
     )
     rows = jnp.arange(parents.shape[0])[:, None]
     return jax.tree.map(lambda value: value[rows, parents], original)

@@ -3,6 +3,7 @@
 import argparse
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
+from functools import partial
 import io
 import json
 from pathlib import Path
@@ -127,6 +128,8 @@ def _record_differences(
     boundary: int | None = None,
     context: dict | None = None,
     selected_action: int | None = None,
+    *,
+    ignored_fields: frozenset[str] = frozenset(),
 ) -> None:
     """Attach replay coordinates to every exact structured difference.
 
@@ -138,6 +141,7 @@ def _record_differences(
         boundary: Completed action count when comparing a decision record.
         context: Actual boundary record for observer and card diagnostics.
         selected_action: Canonical action ID when comparing a selected-step result.
+        ignored_fields: Exact dictionary keys excluded from comparison.
     """
     # Store complete values; terminal formatting cannot change their interpretation.
     observer = context.get("observer_seat") if context is not None else None
@@ -151,7 +155,9 @@ def _record_differences(
             context,
             selected_action,
         )
-        for mismatch in compare_value(expected, actual, path)
+        for mismatch in compare_value(
+            expected, actual, path, ignored_fields=ignored_fields
+        )
     )
 
 
@@ -199,28 +205,33 @@ def _selected_path(boundary: Any, number: int, action_id: int) -> str:
     return parent
 
 
-def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
+def _replay_game(
+    game: dict,
+    runtime: Any,
+    result: GameResult,
+    *,
+    ignored_fields: frozenset[str] = frozenset(),
+) -> None:
     """Compare each boundary as it arrives from the shared seeded replay.
 
     Args:
         game: Unmodified approved document.
         runtime: Freshly reset shared runtime for this game's topology.
         result: Accumulated diagnostics that must survive later replay errors.
+        ignored_fields: Exact dictionary keys excluded from every comparison.
     """
-    from rl.hsm_profiler.capture import (
-        game_identity,
-        replay_boundaries,
-    )
+    from rl.hsm_profiler.capture import game_identity, replay_boundaries
 
     result.completed = 0
+    # Give every replay comparison the same destination and field exclusions.
+    record_differences = partial(
+        _record_differences, result, ignored_fields=ignored_fields
+    )
 
     # Stored layouts are comparison targets only; the runtime generated its own.
-    actual_header = {
-        **game_identity(runtime),
-        "actions": list(game["actions"]),
-    }
+    actual_header = {**game_identity(runtime), "actions": list(game["actions"])}
     expected_header = {key: value for key, value in game.items() if key != "boundaries"}
-    _record_differences(result, expected_header, actual_header, "")
+    record_differences(expected_header, actual_header, "")
     approved = game["boundaries"]
     previous = None
     for index, (actual, selected) in enumerate(
@@ -229,14 +240,11 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         result.current_boundaries[index] = actual
         result.completed = index
         expected = approved[index] if index < len(approved) else MISSING
-        _record_differences(
-            result, expected, actual, f"boundaries[{index}]", index, actual
-        )
+        record_differences(expected, actual, f"boundaries[{index}]", index, actual)
         if index:
             action_id = game["actions"][index - 1]
             preceding = approved[index - 1] if index - 1 < len(approved) else MISSING
-            _record_differences(
-                result,
+            record_differences(
                 _selected_expectation(preceding, action_id),
                 selected,
                 _selected_path(preceding, index - 1, action_id),
@@ -252,17 +260,21 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
 
     # Expected records beyond the action-derived prefix are extra expectations.
     for index in range(len(game["actions"]) + 1, len(approved)):
-        _record_differences(
-            result, approved[index], MISSING, f"boundaries[{index}]", index
-        )
+        record_differences(approved[index], MISSING, f"boundaries[{index}]", index)
 
 
-def _verify_game(path: Path, runtimes: dict[int, Any]) -> GameResult:
+def _verify_game(
+    path: Path,
+    runtimes: dict[int, Any],
+    *,
+    ignored_fields: frozenset[str] = frozenset(),
+) -> GameResult:
     """Verify one game without allowing its failure to stop the remaining corpus.
 
     Args:
         path: Approved game file.
         runtimes: One reusable runtime per player count for the entire suite.
+        ignored_fields: Exact dictionary keys excluded from comparison.
 
     Returns:
         All completed comparisons and any later operational failure.
@@ -279,7 +291,7 @@ def _verify_game(path: Path, runtimes: dict[int, Any]) -> GameResult:
             runtime.reset(seed)
         else:
             runtime = runtimes[players] = _new_runtime(players, seed)
-        _replay_game(game, runtime, result)
+        _replay_game(game, runtime, result, ignored_fields=ignored_fields)
     except Exception as error:
         # Preserve earlier field differences when a later transition cannot run.
         if runtime is not None and result.completed is not None:
@@ -411,12 +423,14 @@ def run_suite(
     directory: Path,
     *,
     stream: TextIO | None = None,
+    ignored_fields: frozenset[str] = frozenset(),
 ) -> int:
     """Verify each approved game while retaining compiled runtime operations.
 
     Args:
         directory: Directory containing the approved game JSON files.
         stream: Terminal or redirected destination for concise diagnostics.
+        ignored_fields: Exact dictionary keys excluded from comparison.
 
     Returns:
         Zero when all discovered games pass, including an empty corpus.
@@ -431,7 +445,7 @@ def run_suite(
     failed = mismatches = 0
     errors = 0
     for path in games:
-        result = _verify_game(path, runtimes)
+        result = _verify_game(path, runtimes, ignored_fields=ignored_fields)
         failed += _print_game(result, stream)
         mismatches += len(result.differences)
         errors += bool(result.error)
@@ -450,8 +464,18 @@ def main(argv: list[str] | None = None) -> int:
     """
     # Verification deliberately has no output-file, update, or approval option.
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args(argv)
-    return run_suite(GAMES_DIRECTORY)
+    parser.add_argument(
+        "--ignore-fields",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="FIELD",
+        help="Ignore exact, case-sensitive JSON keys at every nesting level; repeatable.",
+    )
+    args = parser.parse_args(argv)
+
+    # Share one immutable exclusion set across all games and comparison paths.
+    return run_suite(GAMES_DIRECTORY, ignored_fields=frozenset(args.ignore_fields))
 
 
 if __name__ == "__main__":

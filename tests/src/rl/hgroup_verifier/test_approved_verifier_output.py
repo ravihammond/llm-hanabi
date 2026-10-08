@@ -124,13 +124,68 @@ def test_cli_exposes_one_report_format_and_rejects_the_removed_option(capsys):
     with pytest.raises(SystemExit) as help_exit:
         main(["--help"])
     assert help_exit.value.code == 0
-    assert "--verbose" not in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "--verbose" not in help_text
+    assert "--ignore-fields FIELD [FIELD ...]" in help_text
 
     # An obsolete flag receives argparse's ordinary unsupported-argument response.
     with pytest.raises(SystemExit) as invalid_exit:
         main(["--verbose"])
     assert invalid_exit.value.code == 2
     assert "unrecognized arguments: --verbose" in capsys.readouterr().err
+
+    # A field exclusion needs a name; a bare flag must not silently do nothing.
+    with pytest.raises(SystemExit) as empty_exit:
+        main(["--ignore-fields"])
+    assert empty_exit.value.code == 2
+    assert "expected at least one argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("scenario", ["ignored", "repeated", "unignored", "error"])
+def test_cli_excludes_fields_from_reports_and_verdicts(
+    tmp_path, monkeypatch, capsys, scenario
+):
+    """Ignore selected facts while keeping other failures visible through the CLI.
+
+    Args:
+        tmp_path: Isolated virtual corpus directory.
+        monkeypatch: Scoped filesystem and replay substitutions.
+        capsys: Captured command output.
+        scenario: Exclusions alone, repeated flags, another difference, or replay error.
+    """
+    from rl.hgroup_verifier import command
+    from tests.src.rl.hgroup_verifier import approved_verifier_test_support as cases
+
+    # Give the real command a virtual game with three deliberately different fields.
+    cases.install_memory_game_files(monkeypatch, tmp_path)
+    cases.install_fake_replay(monkeypatch)
+    monkeypatch.setattr(command, "GAMES_DIRECTORY", tmp_path)
+    path = cases.write_game(tmp_path, actions=(98 if scenario == "error" else 5,))
+    document = json.loads(path.read_text())
+    card = document["boundaries"][0]["hands"][0]["cards"][0]
+    card["meanings"].update(trash=["W2"], duplicated=["W2"])
+    card["note_identities"] = []
+    if scenario == "unignored":
+        card["grounded"] = ["Y2"]
+    path.write_text(json.dumps(document))
+    original = path.read_bytes()
+
+    # The ordinary command stays strict; exclusions affect both output and status.
+    assert command.main([]) == 1
+    assert "Note identities:" in capsys.readouterr().out
+    flags = ["--ignore-fields", "trash", "duplicated", "note_identities"]
+    if scenario == "repeated":
+        flags.insert(2, "--ignore-fields")
+    assert command.main(flags) == (scenario in ("unignored", "error"))
+    text = capsys.readouterr().out
+    assert ("1 difference" if scenario == "unignored" else "0 differences") in text
+    assert ("1 replay errors" if scenario == "error" else "0 replay errors") in text
+    assert ("1 games passed" in text) == (scenario in ("ignored", "repeated"))
+    assert "Trash:" not in text
+    assert "Duplicated:" not in text
+    assert "Note identities:" not in text
+    assert ("Alice card 0" in text) == (scenario == "unignored")
+    assert path.read_bytes() == original
 
 
 def _action_report_result(action_ids, num_players=5):

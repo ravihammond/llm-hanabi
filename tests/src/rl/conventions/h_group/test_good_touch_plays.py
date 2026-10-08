@@ -18,6 +18,7 @@ import jaxmarl
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -300,7 +301,7 @@ def test_only_finesse_blocks_an_unrelated_good_touch_play(
     # Compare an optional prompt with a finesse that must be answered first.
     state, authority = unknown_hand
     prerequisite_masks = state.route_prerequisite_identity_masks
-    state = _promise(state, 1).replace(
+    state = candidate_storage.update(_promise(state, 1),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(9),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 21),

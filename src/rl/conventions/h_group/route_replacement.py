@@ -8,6 +8,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_constraints
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
 
@@ -28,6 +29,8 @@ def _replacement_memberships(state, group_id, focus, memberships):
     incoming = (state.route_group_id == group_id[:, None]) & (
         state.route_focus_card_id == focus[:, None]
     )
+    # A retained identity has no current role to offer as a replacement.
+    incoming &= state.route_final_kind & hsm_types.ROUTE_IDENTITY_ONLY_FLAG == 0
     kinds = state.route_final_kind & hsm_types.ROUTE_KIND_MASK
     plays = incoming & (kinds == int(hsm_types.RouteKind.PLAY))
     saves = incoming & (kinds == int(hsm_types.RouteKind.SAVE))
@@ -97,8 +100,11 @@ def replace_focus_saves(state, group_id, focus, memberships):
     # Retire only the affected observer's old role, keeping other views intact.
     bits, incoming = _replacement_memberships(state, group_id, focus, memberships)
     kinds = state.route_final_kind & hsm_types.ROUTE_KIND_MASK
+    # Role replacement must leave earlier identity-only restrictions independent
+    # of the new clue's dependencies and future lifetime.
     obsolete = (
         (kinds == int(hsm_types.RouteKind.SAVE))
+        & (state.route_final_kind & hsm_types.ROUTE_IDENTITY_ONLY_FLAG == 0)
         & (state.route_group_id != group_id[:, None])
         & (state.route_focus_card_id == focus[:, None])
     )
@@ -157,7 +163,7 @@ def _response_candidates(state):
     retained = route_state.retained_candidates(
         cards, state.route_candidate_indices, state.route_candidate_counts
     )
-    return pending[..., None] & retained
+    return pending[..., None] & retained & route_constraints.eligible(state)
 
 
 def candidate_split_memberships(state):
@@ -183,6 +189,33 @@ def candidate_split_memberships(state):
     )
 
 
+def _candidate_branch(record, stage, allowed):
+    """Restrict current suppliers while retaining a frozen prefix's geometry.
+
+    Args:
+        record: Complete original Route record without its stored row axis.
+        stage: Prerequisite whose current suppliers are restricted.
+        allowed: Original positions allowed to supply this branch.
+
+    Returns:
+        Record retaining every historical prefix position and selected suppliers.
+    """
+    # Change supplier eligibility while keeping the accepted prefix available.
+    result = dict(record)
+    bits = jnp.uint32(1) << jnp.arange(allowed.shape[-1], dtype=jnp.uint32)
+    selected = mask_reductions.union(jnp.where(allowed, bits, 0), -1)
+    shift = jnp.asarray(stage, jnp.uint32) * 5
+    result["route_candidate_eligibility"] = (
+        record["route_candidate_eligibility"] & ~(jnp.uint32(31) << shift)
+    ) | (selected << shift)
+    cards = record["route_candidate_card_ids"]
+    frozen = (record["route_constraint_unavailable"] & route_constraints.FROZEN) != 0
+    result["route_candidate_card_ids"] = cards.at[:, stage].set(jnp.where(
+        allowed | frozen[:, None], cards[:, stage], jnp.int8(-1)
+    ))
+    return result
+
+
 def _split_response_candidates(state, record, stage, focused, eligible):
     """Preserve other response candidates and make the focused candidate Play.
 
@@ -196,22 +229,16 @@ def _split_response_candidates(state, record, stage, focused, eligible):
     Returns:
         State retaining both alternatives within the original clue group.
     """
-    # Leave candidate positions and progress intact, clearing only excluded IDs.
+    # Historical prefix positions survive even when their current role changes.
     cards = record["route_candidate_card_ids"]
     original = cards[:, stage]
-    other = dict(record)
-    other["route_candidate_card_ids"] = cards.at[:, stage].set(
-        jnp.where(~focused, original, jnp.int8(-1))
-    )
+    other = _candidate_branch(record, stage, eligible & ~focused)
     state = route_store.insert_route(
         state, valid=jnp.any(eligible & ~focused, axis=-1), record=other
     )
 
     # The focused branch keeps every dependency; only this supplier's role changes.
-    current = dict(record)
-    current["route_candidate_card_ids"] = cards.at[:, stage].set(
-        jnp.where(focused, original, jnp.int8(-1))
-    )
+    current = _candidate_branch(record, stage, eligible & focused)
     current["route_prerequisite_kinds"] = record["route_prerequisite_kinds"].at[
         :, stage
     ].set(int(hsm_types.RouteKind.PLAY))

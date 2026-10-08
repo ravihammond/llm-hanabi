@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import promise_frames
 
 
@@ -22,7 +23,8 @@ class MatchingQuery(NamedTuple):
         valid: Original occupied hidden-card positions [..., C].
         capacities: Original physical-copy capacities [..., 25].
         feasible: Enabled original frame feasibility, before query restriction.
-        matching: Original assignment used only as a repair seed [..., C].
+        matching: Original complete assignment retained as a witness preference
+            [..., C]. Its validity is rechecked against any new restrictions.
     """
 
     coordinates: jax.Array
@@ -44,6 +46,23 @@ class PreparedQuery(NamedTuple):
 
     frame: promise_frames.AssignmentFrames
     witness: copy_grounding.GroundedDomains
+
+
+def publicly_useful_bits(program, coordinates):
+    """Read public usefulness at each query's original game boundary.
+
+    Args:
+        program: Shared public facts, or None for a standalone matching problem.
+        coordinates: Original game and variant pairs with shape [..., 2].
+
+    Returns:
+        Live identity masks on the query axes. Standalone problems leave all
+        identities useful unless their caller supplies public constraints.
+    """
+    # Query expansion can repeat games in any order; follow their saved origin.
+    if program is None:
+        return jnp.full(coordinates.shape[:-1], hsm_types.FULL_IDENTITY_MASK)
+    return ~program.unreachable[coordinates[..., 0]] & hsm_types.FULL_IDENTITY_MASK
 
 
 def prepare_query(bank, query):
@@ -119,7 +138,7 @@ def expand_query(query, shape):
     Returns:
         The paired query fields broadcast over the additional query positions.
     """
-    # Every restriction starts with the same original frame and repair seed.
+    # Every restriction starts with the same original frame and complete witness.
     leading = query.feasible.shape
     return jax.tree.map(
         lambda value: jnp.broadcast_to(

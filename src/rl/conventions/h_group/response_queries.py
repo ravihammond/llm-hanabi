@@ -81,6 +81,9 @@ def _prove_request(original, live, views, supporting, eligible, played, index):
     representatives, _, _, _, _ = group_choices._group_counts(
         keys, supports, jnp.zeros_like(supports), jnp.ones_like(keys), supports
     )
+    # Any supported sibling can witness its group; normalize before choosing the
+    # compact representative, whose own alternative need not have been selected.
+    witnesses = route_state.group_masks(keys, witnesses)
     complete = result.grounding.feasible & ~result.overflow
     candidates = jnp.where(eligible[game] & complete, result.deferred_candidates, 0)
     return result.focus_masks != 0, witnesses & representatives, candidates, result.overflow
@@ -166,7 +169,7 @@ def supported_explanations(state, views, supporting, enabled):
         enabled: Original observers requiring response proof [B, V].
 
     Returns:
-        Compatible routes, first-witness groups, and response overflow.
+        Compatible routes, explaining groups, and response overflow.
     """
     # Standalone callers request no supplier evidence, using the same core.
     absent = jnp.full(state.hand_card_ids.shape[:1], -1, jnp.int32)

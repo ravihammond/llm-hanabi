@@ -16,18 +16,19 @@ import jax.numpy as jnp
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grounding_batches
+from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import query_frames
 
 
 def conditional_query_mask(program, coordinates):
-    """Identify original query rows that require complete retained group repair.
+    """Identify query rows needing joint Route or retained-relationship repair.
 
     Args:
         program: Shared retained constraint bank, or None for ordinary matching.
         coordinates: Original game and observer indices shaped [..., 2].
 
     Returns:
-        Conditional-group flags with the query coordinates' leading shape.
+        Joint-repair flags with the query coordinates' leading shape.
     """
     # All query consumers use the same original memberships and dependency rule.
     if program is None:
@@ -35,7 +36,13 @@ def conditional_query_mask(program, coordinates):
     state = program.state
     conditional = group_choices.pending_membership_union(state, state.route_variant_bits)
     observer_bit = jnp.left_shift(jnp.uint32(1), coordinates[..., 1].astype(jnp.uint32))
-    return (conditional[coordinates[..., 0]] & observer_bit) != 0
+    # An OR may leave every marginal unchanged; extra exclusions must still
+    # satisfy its original relationship in the same complete assignment.
+    game, variant = coordinates[..., 0], coordinates[..., 1]
+    outer = state.variant_outer[game, variant]
+    seat_bit = jnp.uint32(1) << jnp.maximum(outer, 0).astype(jnp.uint32)
+    relations = identity_relationships.observer_bits(state)[game] & seat_bit
+    return ((conditional[game] & observer_bit) != 0) | ((outer >= 0) & (relations != 0))
 
 
 def ordinary_query_feasibility(grounding, applies, feasible):

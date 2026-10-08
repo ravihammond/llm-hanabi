@@ -124,8 +124,10 @@ def test_strength_changes_invalidate_grouped_query_cache():
     assert original.tolist() == [[0, 1]]
 
     # Literal identities and memberships are unchanged; only strength invalidates.
-    changed = state.replace(good_touch_requires_useful_copy=(
-        state.good_touch_requires_useful_copy.at[0, 0].set(True)
+    changed = state.replace(good_touch_evidence_kind=(
+        state.good_touch_evidence_kind.at[0, 0].set(
+            int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+        )
     ))
     actual = grouped_query_cache.matching_rows(changed, cache, variant_limit=2)
     assert actual.tolist() == [[-1, -1]]
@@ -147,8 +149,8 @@ def test_selected_reset_restores_strong_defaults():
     initial = machine.initialize(before)
     stale = initial.replace(
         capacity_overflow=jnp.asarray([True]),
-        good_touch_requires_useful_copy=jnp.zeros_like(
-            initial.good_touch_requires_useful_copy
+        good_touch_evidence_kind=jnp.zeros_like(
+            initial.good_touch_evidence_kind
         ),
     )
     result = machine.step_selected(
@@ -156,4 +158,6 @@ def test_selected_reset_restores_strong_defaults():
         jnp.asarray([True]), jnp.asarray([True]),
     )
     _assert_equal_trees(result.next_state, machine.initialize(after))
-    assert bool(jnp.all(result.next_state.good_touch_requires_useful_copy))
+    assert bool(jnp.all(
+        result.next_state.good_touch_evidence_kind == int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+    ))

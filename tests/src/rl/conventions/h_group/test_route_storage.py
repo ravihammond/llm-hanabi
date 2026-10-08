@@ -10,6 +10,8 @@ card notes, and saved reasons.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -18,6 +20,7 @@ import pytest
 
 from rl.conventions import h_group
 from rl.conventions.h_group import card_notes
+from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
@@ -204,6 +207,9 @@ def _transition(
         play_successful=jnp.asarray([successful]),
         drawn_card_id=jnp.asarray([-1], dtype=jnp.int8),
         discarded_unclued=jnp.asarray([False]),
+        prior_owner_identity_masks=jnp.full(
+            (1, 2, 5), hsm_types.FULL_IDENTITY_MASK, dtype=jnp.uint32
+        ),
     )
 
 
@@ -476,6 +482,58 @@ def test_one_slot_sibling_guards_recombine_without_losing_correlation() -> None:
     assert merged.variant_outer[0, :2].tolist() == [0, -1]
     assert int(merged.variant_guard_masks[0, 0, 0]) == int(red_one | blue_one)
     assert merged.variant_guard_masks[0, 0, 1:].tolist() == first[1:].tolist()
+
+
+@pytest.mark.jax
+def test_search_child_plan_remains_compact_through_commit():
+    """Keep exact original observer guards in one compact bank through commit."""
+    # An unchanged search retains both literal observers, including a route
+    # belonging only to Alice, without reserving children beneath every parent.
+    state = _insert_play_route(_state(), 1, 1)
+    views = SimpleNamespace(
+        grounding=SimpleNamespace(observer_domains=state.variant_guard_masks),
+        variant_active=state.variant_outer >= 0,
+    )
+    projection = SimpleNamespace(
+        valid=jnp.zeros((32, 1), dtype=jnp.bool_),
+        guards=state.variant_guard_masks.reshape(32, 1, 5),
+    )
+    _, search = clue_partition_search.initialize_search(
+        state, views, jnp.ones((1, 32, 1), dtype=jnp.uint32),
+        jnp.zeros((1, 32, 1, 5), dtype=jnp.bool_),
+        jnp.zeros((1, 32), dtype=jnp.bool_), projection,
+    )
+
+    assert search.plan.guards.shape == (1, 32, 5)
+    assert search.plan.parents[0, :3].tolist() == [0, 1, -1]
+    committed, memberships = observer_state.split_child_plan(
+        state, search.plan, state.variant_outer >= 0
+    )
+    assert memberships[0, :3].tolist() == [1, 2, 0]
+    for actual, expected in zip(jax.tree.leaves(committed), jax.tree.leaves(state)):
+        assert jnp.array_equal(actual, expected)
+
+
+@pytest.mark.jax
+def test_compact_children_preserve_parent_order_and_exact_memberships():
+    """Allocate interleaved compact children in deterministic parent order."""
+    # Two parents arrive interleaved, but their first children keep their seats
+    # and subsequent children inherit precisely the original parent's records.
+    state = _insert_play_route(_state(), 1, 1)
+    parents = jnp.full((1, 32), -1, dtype=jnp.int8)
+    parents = parents.at[0, :4].set(jnp.asarray([1, 0, 1, 0], dtype=jnp.int8))
+    guards = jnp.full((1, 32, 5), (1 << 25) - 1, dtype=jnp.uint32)
+    guards = guards.at[0, :4, 0].set(jnp.asarray([1, 2, 4, 8], dtype=jnp.uint32))
+    plan = observer_state.ChildPlan(parents, guards, jnp.asarray([False]))
+
+    updated, memberships = jax.jit(observer_state.split_child_plan)(
+        state, plan, jnp.asarray([[True, True]])
+    )
+
+    assert memberships[0, :4].tolist() == [2, 1, 8, 4]
+    assert updated.variant_guard_masks[0, :4, 0].tolist() == [2, 1, 8, 4]
+    assert int(updated.route_variant_bits[0, 0]) == 5
+    assert not bool(updated.capacity_overflow[0])
 
 
 @pytest.mark.jax

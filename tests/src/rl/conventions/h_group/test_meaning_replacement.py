@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -458,7 +459,7 @@ def _split_direct_alternative(state, identities):
     fields["route_identity_mask"] = fields["route_identity_mask"].at[
         0, source
     ].set(identities[0]).at[0, destination].set(identities[1])
-    return state.replace(**fields)
+    return candidate_storage.update(state, **fields)
 
 
 @pytest.mark.jax

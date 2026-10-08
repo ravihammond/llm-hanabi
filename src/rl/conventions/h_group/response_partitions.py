@@ -45,7 +45,7 @@ def parent_rows(memberships, variant_count):
 
 
 def _write_route_memberships(state, memberships, supports, keys, chosen):
-    """Separate the current response witness from the remaining explanations.
+    """Require this response group while preserving other groups' alternatives.
 
     Args:
         state: State after children inherited their parents' memberships.
@@ -55,7 +55,7 @@ def _write_route_memberships(state, memberships, supports, keys, chosen):
         chosen: First remaining witness group for each parent [B, V].
 
     Returns:
-        State separating this witness from the still-pending disjunction.
+        State containing this sufficient reason and the pending explanations.
     """
     # Clear only newly allocated children, then rebuild their route memberships.
     allocated = mask_reductions.union(
@@ -64,7 +64,7 @@ def _write_route_memberships(state, memberships, supports, keys, chosen):
     routes = state.route_variant_bits & ~allocated[:, None]
 
     def retain(child, bits):
-        """Keep this group's response or defer to a later witnessing group.
+        """Keep this group's response or consider the next sufficient reason.
 
         Args:
             child: Zero for the accepted witness, one for the residual child.
@@ -73,13 +73,11 @@ def _write_route_memberships(state, memberships, supports, keys, chosen):
         Returns:
             Route memberships including this side of the partition.
         """
-        # Exclude earlier groups even when their first-witness branch was infeasible.
-        # Those exclusions must survive after public progress changes constraints.
+        # Reasons may overlap. Negating an earlier group's meaning would make a
+        # recipient's hidden alternative an observer-world condition instead.
         current = keys[:, None] == chosen[..., None]
-        later = keys[:, None] > chosen[..., None]
-        accepted = later | (current & supports) | (~current & ~supports)
-        residual = later | ~supports
-        keep = jnp.where(child == 0, accepted, residual)
+        accepted = ~current | supports
+        keep = jnp.where(child == 0, accepted, jnp.ones_like(accepted))
         child_bits = memberships[:, :, child]
         # Intersect inherited bits so a route never enters an unrelated child.
         additions = mask_reductions.union(jnp.where(
@@ -98,13 +96,14 @@ def _parents_needing_partitions(state, supporting, witnesses, enabled):
     Args:
         state: State after removing individually unsupported explanations.
         supporting: Original prescriptions of the successful response [B, V, R].
-        witnesses: Proven feasible first-witness group rows [B, V, R].
+        witnesses: Proven feasible explaining group rows [B, V, R].
         enabled: Complete accepted response proofs shaped [B, V].
 
     Returns:
         Boolean flags on the original observer rows [B, V].
     """
-    # If one whole group already requires this response, marginal pruning is exact.
+    # A compulsory group already expresses the event. Otherwise even one witness
+    # must exclude its nonresponse alternatives; its sole child reuses the parent.
     membership = observer_state.variant_membership(
         state.route_variant_bits, supporting.shape[1]
     )
@@ -112,20 +111,20 @@ def _parents_needing_partitions(state, supporting, witnesses, enabled):
         route_state.group_keys(state), membership & ~supporting
     )
     compulsory = jnp.any(membership & supporting & ~other, axis=-1)
-    return enabled & ~compulsory & (jnp.sum(witnesses, axis=-1) > 1)
+    return enabled & ~compulsory & jnp.any(witnesses, axis=-1)
 
 
 def _split_pending(carry, supporting, witnesses, keys):
-    """Accept the first remaining witness and carry its residual alternatives.
+    """Accept one sufficient response reason and carry the remaining reasons.
 
     Args:
         carry: Current state, original parents, pending rows, and passed keys.
         supporting: Response prescriptions on original rows [B, V, R].
-        witnesses: Feasible first-witness group rows on those coordinates.
+        witnesses: Feasible explaining group rows on those coordinates.
         keys: Original clue-group keys shaped [B, R].
 
     Returns:
-        Updated state and mappings with only residual children still pending.
+        Updated state and mappings with only unfinished children still pending.
     """
     state, parents, pending, passed = carry
     # Read original proofs through the parent map, never through newly used slots.
@@ -140,7 +139,8 @@ def _split_pending(carry, supporting, witnesses, keys):
         jnp.any(remaining & (keys[:, None] > chosen[..., None]), axis=-1),
     ), axis=-1) & pending[..., None]
 
-    # Only two children per pending row are materialized, regardless of route count.
+    # Each accepted child forces one reason. The pending child keeps all original
+    # alternatives; only the iteration cursor advances to avoid repeating reasons.
     guards = jnp.broadcast_to(
         state.variant_guard_masks[:, :parents.shape[1], None],
         valid.shape + (state.variant_guard_masks.shape[-1],),
@@ -169,19 +169,20 @@ def _split_pending(carry, supporting, witnesses, keys):
 
 
 def preserve_correlations(state, supporting, witnesses, enabled):
-    """Split response disjunctions with a bounded two-child working set.
+    """Retain sufficient response reasons with a bounded two-child working set.
 
     Args:
         state: State after removing individually unsupported explanations.
         supporting: Original response prescriptions shaped [B, V, R].
-        witnesses: Proven feasible first-witness group rows [B, V, R].
+        witnesses: Proven feasible explaining group rows [B, V, R].
         enabled: Complete accepted response proofs shaped [B, V].
 
     Returns:
         Allocated state and original parent indices. Failed games set overflow;
         the caller restores their complete original response state atomically.
     """
-    # The original proofs remain shared while each residual accepts its next group.
+    # Overlapping sufficient reasons have exactly the original disjunction. Each
+    # owner projection can retain other recipients' alternatives in every reason.
     pending = _parents_needing_partitions(state, supporting, witnesses, enabled)
     pending &= ~state.capacity_overflow[:, None]
     parents = jnp.broadcast_to(jnp.arange(supporting.shape[1]), pending.shape)

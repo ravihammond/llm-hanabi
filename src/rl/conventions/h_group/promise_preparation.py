@@ -8,10 +8,7 @@ and Route cursors stay unchanged. Guard restrictions may change because their
 matching constraints are applied after the shared promise facts are derived.
 """
 
-import functools
 from typing import NamedTuple
-
-import jax
 
 from rl.conventions.h_group import card_notes
 from rl.conventions.h_group import hsm_types
@@ -54,32 +51,28 @@ def current_promises(
     )
 
 
-def omitted_slot_promises(
+def omission_ledger(
     state: hsm_types.HSMState,
     variant_limit: int,
-    slot: jax.Array,
     prepared: PreparedPromises | None = None,
-) -> hsm_types.PromiseProjection:
-    """Derive each player's single-card omission from shared promise facts.
+) -> promise_ledger.PromiseLedger:
+    """Share the unchanged record facts while individual cards are omitted.
 
     Args:
         state: Current hands and retained record bank.
         variant_limit: Number of leading observer variants.
-        slot: Hand-slot index shared by every target owner.
         prepared: Optional compatible bank; only guards may have changed.
 
     Returns:
-        Promise projections with a leading target-owner axis. Target -1 retains
-        the established absent-slot direct-record and supplier behavior.
+        Compact ledger from which each target's original promise projection can
+        be derived without retaining projections for every omitted target.
     """
-    # Only the small target IDs vary; the retained records are read once.
-    ledger = (
+    # Build shared records once; callers consume each omission before the next.
+    return (
         promise_ledger.build_ledger(state, variant_limit)
         if prepared is None
         else prepared.ledger
     )
-    derive = functools.partial(promise_ledger.derive_promises, ledger)
-    return jax.vmap(derive, in_axes=1)(state.hand_card_ids[:, :, slot])
 
 
 def prepare_promises(state: hsm_types.HSMState, variant_limit: int) -> PreparedPromises:

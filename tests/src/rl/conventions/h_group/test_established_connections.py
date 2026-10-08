@@ -20,6 +20,7 @@ from rl.conventions import h_group
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import configuration
 from rl.hsm_profiler import report as report_lib
@@ -27,6 +28,47 @@ from rl.hsm_profiler import runtime as runtime_lib
 from tests.src.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )
+from tests.src.rl.conventions.h_group.finesse_connection_test_support import complete_deck
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("established_role", [True, False], ids=["live-role", "identity-only"])
+def test_retained_dead_identity_keeps_only_an_established_live_connection(established_role):
+    """Connect R3 through an established R2 role without deleting retained R1.
+
+    Args:
+        established_role: Whether Alice's retained red knowledge still has a live role.
+    """
+    # Alice's R1 alternative survives as identity knowledge after R1 is played.
+    hands = {0: (1, 7, 12, 17, 22), 1: (6, 8, 13, 18, 23),
+             2: (5, 10, 15, 20, 2)}
+    authority = semantic_cases.authority_boundary(3, hands, fireworks=(1, 0, 0, 0, 0))
+    authority = complete_deck(authority, hands)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
+            (jnp.arange(25) < 5).astype(jnp.float32)
+        ),
+        colors_revealed=authority.colors_revealed.at[0, 0, 0, 0].set(1),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    role = (hsm_types.EvidenceKind.STRONG_POSITIVE if established_role
+            else hsm_types.EvidenceKind.IDENTITY_ONLY)
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(state.hand_card_ids[0, 0, 0]),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(3),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
+        good_touch_evidence_kind=state.good_touch_evidence_kind.at[0, 0].set(int(role)),
+    )
+    profile = jax.jit(semantic_model.evaluate_actions_profiled, static_argnames=("topology",))(
+        state, authority, jnp.asarray([[15]]), jnp.asarray([[True]]), machine.topology,
+    )
+
+    # Only the independently established live role licenses Cathy's delayed R3.
+    assert int(profile.evidence.meaning_identities.delayed_play[0, 0]) == (
+        4 if established_role else 0
+    )
+    assert not bool(jnp.any(profile.result.capacity_overflow))
 
 
 def _card_notes(
@@ -380,8 +422,8 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
     """Check that known duplicate suppliers keep ordinary copy counts.
 
     Make both red cards literally known R1 and apply the connected clue. Check
-    their Play notes in two observer views and require no useful promise, Good
-    Touch, Prompt, or Trash note on either supplier.
+    their Play notes in two observer views and require both copies to be
+    Duplicated and Ready Play without adding useful promises or Prompt duties.
     """
 
     # Inspect the literally known duplicates and retain ordinary copy counts without
@@ -397,7 +439,7 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
     after = semantic_cases.after_clue(
         authority, next_player=1, target=2, color=0
     )
-    update = machine.step_selected(
+    update = jax.jit(machine.step_selected)(
         state,
         authority,
         after,
@@ -419,7 +461,7 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
     suppliers = state.hand_card_ids[0, 1, :2]
     assert not bool(jnp.any(views.grounding.stable_promised[..., suppliers]))
     for observer in (0, 1):
-        notes, _ = semantic_cases.observer_card_notes(views, observer)
+        notes, ready = semantic_cases.observer_card_notes(views, observer)
         assert notes[1, :2, hsm_types.CardNoteKind.GROUNDED].tolist() == [1, 1]
         assert notes[1, :2, hsm_types.CardNoteKind.PLAY].tolist() == [1, 1]
         assert notes[1, :2, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [
@@ -427,4 +469,5 @@ def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
             0,
         ]
         assert notes[1, :2, hsm_types.CardNoteKind.PROMPT].tolist() == [0, 0]
-        assert notes[1, :2, hsm_types.CardNoteKind.TRASH].tolist() == [0, 0]
+        assert notes[1, :2, hsm_types.CardNoteKind.DUPLICATED].tolist() == [1, 1]
+        assert ready[1, :2, 0].tolist() == [1, 1]

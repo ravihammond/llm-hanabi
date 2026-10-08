@@ -8,6 +8,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
@@ -33,9 +34,12 @@ def _write_touches(bank, cards, masks, strengths):
         "good_touch_card_id": cards,
         "good_touch_identity_mask": masks,
         "good_touch_variant_bits": (masks != 0).astype(jnp.uint32),
-        "good_touch_requires_useful_copy": strengths,
+        "good_touch_evidence_kind": jnp.where(
+            strengths, int(hsm_types.EvidenceKind.STRONG_POSITIVE),
+            int(hsm_types.EvidenceKind.WEAK_POSITIVE),
+        ),
     }
-    return bank.replace(**{
+    return candidate_storage.update(bank, **{
         name: getattr(bank, name).at[:, -cards.shape[0]:].set(
             value[None].astype(getattr(bank, name).dtype)
         )
@@ -75,7 +79,7 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
         lambda direct, connected: jnp.concatenate((direct, connected)),
         immediate, connections,
     )
-    bank = bank.replace(**{
+    bank = candidate_storage.update(bank, **{
         name: getattr(bank, name).at[:, retained_routes:].set(
             value[None].astype(getattr(bank, name).dtype)
         )

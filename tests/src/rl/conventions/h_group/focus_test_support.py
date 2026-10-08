@@ -28,6 +28,7 @@ def _boundary_views() -> SimpleNamespace:
         ready_masks=jnp.zeros((*hand_shape, 3), dtype=jnp.uint32),
         redundancy_possible_masks=empty_hands,
         redundancy_useful_masks=empty_hands,
+        supported_positive_masks=empty_hands,
     )
     # These empty conditions have no supplying route or recipient focus.
     route_state = SimpleNamespace(
@@ -43,10 +44,12 @@ def _boundary_views() -> SimpleNamespace:
         ),
         gotten=jnp.zeros((1, 4, hsm_types.MAX_CARDS), dtype=jnp.bool_),
         literal_grounded_masks=empty_hands,
+        semantic_identity_masks=empty_hands,
         literal_trash_masks=empty_hands,
         card_notes=notes,
         conditional_finesses=conditions,
         early_game=jnp.ones((1, 4), dtype=jnp.bool_),
+        observation_masks=None,
     )
 
 

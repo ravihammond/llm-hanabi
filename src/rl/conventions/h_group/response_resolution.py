@@ -13,6 +13,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import response_partitions
 from rl.conventions.h_group import response_queries
 from rl.conventions.h_group import route_state
@@ -88,7 +89,21 @@ def _independent_card_playable(state, views, card_id, playable):
         facts, ~state.good_touch_identity_mask[:, None], jnp.uint32(0)
     ), axis=-1)
     masks &= ~excluded
-    return (masks != 0) & ((masks & ~playable[:, None]) == 0)
+    known = (masks != 0) & ((masks & ~playable[:, None]) == 0)
+    positive = jnp.any(facts & (
+        (state.good_touch_evidence_kind[:, None] == int(hsm_types.EvidenceKind.WEAK_POSITIVE))
+        | (state.good_touch_evidence_kind[:, None] == int(hsm_types.EvidenceKind.STRONG_POSITIVE))
+    ), axis=-1)
+    # The existing target-omission comparison removes this card's meanings and
+    # supplier groups, so its duplicate proof cannot borrow the questioned duty.
+    duplicated = mask_reductions.union(mask_reductions.union(jnp.where(
+        selected, views.card_notes.masks[..., int(hsm_types.CardNoteKind.DUPLICATED)], 0
+    ), axis=3), axis=2)
+    role = play_semantics.positive_role_playable(
+        masks, views.public_fireworks[:, 0], views.public_discards[:, 0],
+        duplicated=duplicated,
+    )
+    return known | (positive & role)
 
 
 def _independent_duties(keys, required, candidates, hand):
@@ -340,21 +355,29 @@ def prepare_responses(state, views, response, action_kind, card_id, transition):
     return ResponsePlan(membership, keys, supports, needs_proof, missed, enabled)
 
 
-def apply_responses(state, views, plan, proof):
+def apply_responses(state, views, plan, proof, *, conditional_identity=False):
     """Retain explanations consistent with the completed original response proof.
 
     Args:
         state: Live interpretations before public route advancement.
         views: Original complete observer cohorts.
         plan: Original response premises from prepare_responses.
-        proof: Supported routes, first-witness groups, and response-only overflow.
+        proof: Supported routes, explaining groups, and response-only overflow.
+        conditional_identity: Observer flags whose proof became enabled only by
+            exposing an unestablished conditional response's focus alternatives.
+            False uses the original concrete-response scope; flags have [B, V].
 
     Returns:
         Retained state and original parent rows for correlation-preserving children.
     """
-    # Incomplete capacity evidence cannot contradict an existing explanation.
+    # A newly exposed conditional possibility establishes its response clause,
+    # not the stronger deductions of an already established Prompt or Finesse.
+    # Concrete original responses retain their complete existing proof scope.
     supported, witnesses, overflow = proof
-    compatible = supported & ~plan.missed
+    preserve = jnp.asarray(conditional_identity)[..., None] & ~plan.supports
+    compatible = (supported | preserve) & ~plan.missed
+    possible = ~plan.needs_proof | jnp.any(witnesses, axis=-1)
+    compatible &= possible[..., None]
     failed = jnp.any(overflow | views.capacity_overflow, axis=-1)
     complete = plan.enabled[:, None] & ~failed[:, None]
     keep = plan.membership & (~complete[..., None] | compatible)

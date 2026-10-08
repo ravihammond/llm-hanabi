@@ -19,12 +19,14 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import card_knowledge
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import identity_coverage
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import semantic_queries
 from rl.conventions.h_group import trash_semantics
@@ -399,6 +401,35 @@ def _identity_exclusion_queries(grounding, actor_gotten):
     return query_domains, query_bits, query_valid
 
 
+def _established_actor_identities(grounding, actor_gotten, view, pre):
+    """Read unique live suppliers from independently established actor roles.
+
+    Args:
+        grounding: Original actor-first supported domains and feasibility.
+        actor_gotten: Protected actor-hand positions [rows, hand_size].
+        view: Native projection carrying universally established live roles.
+        pre: Matching action rows identifying the actor.
+
+    Returns:
+        Packed guaranteed live identities [rows], without narrowing card support.
+    """
+    # A role certificate permits removing public Trash, never live alternatives.
+    roles = view.card_notes.established_live
+    if roles is None:
+        return jnp.zeros_like(grounding.feasible, dtype=jnp.uint32)
+    rows = jnp.arange(actor_gotten.shape[0])
+    actor_roles = roles[rows, pre.actor]
+    public_trash = trash_semantics.unreachable_identity_mask(
+        view.public_fireworks, view.public_discards
+    )
+    support = grounding.identity_domains[..., :actor_gotten.shape[-1]]
+    supplied = card_knowledge.identity_witnesses(
+        support, actor_roles, public_trash[:, None]
+    ) & ~public_trash[:, None]
+    enabled = actor_gotten & actor_roles & grounding.feasible[:, None]
+    return mask_reductions.union(jnp.where(enabled, supplied, 0), axis=-1)
+
+
 def _required_actor_identities(
     grounding: _ActorGrounding,
     actor_gotten: jax.Array,
@@ -423,7 +454,8 @@ def _required_actor_identities(
         Required identity masks and query-overflow flags, each [T]. An identity
         is included only after a complete proof, when
         removing it from every gotten actor card makes the joint frame
-        infeasible; invalid base frames contribute no required identities.
+        infeasible, or an independent live role uniquely supplies it. Invalid
+        base frames contribute no required identities.
     """
     query_domains, query_bits, query_valid = _identity_exclusion_queries(
         grounding, actor_gotten
@@ -450,32 +482,35 @@ def _required_actor_identities(
         )
 
     # No complete explanation can restore an identity after its exclusion leaves
-    # an occupied card empty. Reserve matching work for the remaining questions.
+    # an occupied card empty. Reserve grounding work for the remaining questions.
     enabled = query_valid & grounding.feasible[:, None]
     impossible = jnp.any(
         expand(grounding.card_valid) & (query_domains == 0), axis=-1
     )
-    needs_search = enabled & ~impossible
+    needs_grounding = enabled & ~impossible
     repaired = copy_grounding.repair_grounding(
         query_domains,
         expand(grounding.card_valid),
         expand(grounding.copy_capacities),
-        needs_search,
+        needs_grounding,
         expand(grounding.matching),
-        max_repairs=3,
         promised=expand(grounding.promised),
         promise_capacities=expand(grounding.promise_capacities),
         promise_minimums=expand(grounding.promise_minimums),
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            view.grounding.program, view.grounding.query_coordinates
+        )[:, None],
     )
     feasible, overflow = semantic_queries.actor_exclusions(
         view.grounding, pre.actor, view.outer_observer,
-        query_domains, needs_search, repaired,
+        query_domains, needs_grounding, repaired,
     )
     # An incomplete search can never prove that an identity must be present.
     proven = enabled & (impossible | (~feasible & ~overflow))
     required = mask_reductions.union(
         jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1
     )
+    required |= _established_actor_identities(grounding, actor_gotten, view, pre)
     return required, jnp.any(overflow, axis=-1)
 
 
@@ -650,7 +685,7 @@ def _receiver_support(view, variant_count):
     """
     # Duplicate Trash affects usefulness without erasing connecting evidence.
     semantic = view.semantic_identity_masks
-    useful = semantic & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)]
+    useful = semantic & ~trash_semantics.expendable_by_slot(view)
     unreachable = trash_semantics.unreachable_identity_mask(
         view.public_fireworks, view.public_discards
     )
@@ -820,7 +855,8 @@ def _redundant_clue_sides(
     """Find side touches made redundant by one agreed useful focus.
 
     Find the focus's useful identities across the relevant observer alternatives
-    and require exactly one. Reserve that identity for the focus, then check
+    and require exactly one that remains possible in the current observer's
+    original focus knowledge. Reserve that identity for the focus, then check
     whether every touched side card becomes wholly Trash. Keep the side flags
     only when the variants also agree on the focus.
 
@@ -850,10 +886,15 @@ def _redundant_clue_sides(
     singleton = (focus_useful != 0) & (
         (focus_useful & (focus_useful - jnp.uint32(1))) == 0
     )
+    # The receiver's hypothetical useful identity must remain possible in this
+    # observer's knowledge. A visibly dead focus cannot promise that copy.
+    focus_source = mask_reductions.union(
+        jnp.where(focus, geometry.source_identity_masks, jnp.uint32(0)), axis=-1
+    )
     # Only other cards lose capacity to this independently identified promise.
     reserved = jnp.where(focus, jnp.uint32(0), focus_useful[..., None])
     domains = geometry.recipient_identity_masks
-    prospective_trash = trash_semantics.trash_masks(
+    prospective_trash = trash_semantics.expendable_masks(
         domains, receiver_trash, domains, domains & ~reserved
     )
     side = geometry.touched & ~focus
@@ -863,6 +904,7 @@ def _redundant_clue_sides(
     accepted = (
         geometry.valid
         & singleton
+        & ((focus_source & focus_useful) != 0)
         & jnp.any(side, axis=-1)
         & jnp.all(~side | covered, axis=-1)
     )
@@ -1018,7 +1060,7 @@ def project_good_touch(
         geometry.card_ids,
     )
     focus = jnp.arange(source_domains.shape[-1]) == geometry.focus_slot[..., None]
-    trash = trash_semantics.trash_identity_mask(view, geometry.card_ids)
+    trash = trash_semantics.expendable_identity_mask(view, geometry.card_ids)
     known_trash |= _redundant_clue_sides(view, geometry, context, focus, trash)
     bad_masks, trusted_recipient, outside_useful = _good_touch_domains(
         geometry, context, trash, known_trash

@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import convention_trash
@@ -150,7 +151,7 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
 
     Try every three-card assignment after removing each target's own meanings in
     turn. Keep its possible identities and mark those that no other independent
-    positive card already uses as useful, including weak Good Touch facts.
+    positive or literally identified card already supplies as useful.
 
     Args:
         case: Named three-card scenario defining literal choices, saved
@@ -161,12 +162,18 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
         each variable target card.
     """
 
-    # Enumerate assignments for each target and collect its possible and useful
-    # identities.
-    positive = {card for card, _, _ in case.records}
-    positive.update(
+    # Public singleton knowledge supplies a copy without a positive convention
+    # role. It survives target omission, but the target never supplies itself.
+    sources = {card for card, _, _ in case.records}
+    sources.update(
         card for candidates, _ in case.groups for card in candidates
     )
+    sources.update(
+        card for card, mask in enumerate(case.domains)
+        if mask != 0 and mask & (mask - 1) == 0
+    )
+
+    # Enumerate complete assignments independently of production projections.
     possible, useful = [0] * 3, [0] * 3
     for target in range(3):
         for assignment in itertools.product(range(3), repeat=3):
@@ -174,7 +181,7 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
                 continue
             identity = assignment[target]
             possible[target] |= 1 << identity
-            others = {assignment[card] for card in positive if card != target}
+            others = {assignment[card] for card in sources if card != target}
             if identity not in others:
                 useful[target] |= 1 << identity
     return possible, useful
@@ -284,7 +291,7 @@ def _install_group(
     # Store the supplier group before the unrelated visible Play focus.
     state = _install_focus(state, row, 5, 1 << 5, hsm_types.RouteKind.PLAY)
     prerequisite_masks = state.route_prerequisite_identity_masks
-    return state.replace(
+    return candidate_storage.update(state,
         route_candidate_card_ids=state.route_candidate_card_ids.at[
             0, row, 0, : len(candidates)
         ].set(jnp.asarray(candidates, dtype=jnp.int8)),
@@ -339,9 +346,11 @@ def _install_records(
                 good_touch_variant_bits=state.good_touch_variant_bits.at[
                     0, row
                 ].set(1),
-                good_touch_requires_useful_copy=(
-                    state.good_touch_requires_useful_copy.at[0, row].set(
-                        meaning == "good_touch"
+                good_touch_evidence_kind=(
+                    state.good_touch_evidence_kind.at[0, row].set(
+                        int(hsm_types.EvidenceKind.STRONG_POSITIVE)
+                        if meaning == "good_touch"
+                        else int(hsm_types.EvidenceKind.WEAK_POSITIVE)
                     )
                 ),
             )
@@ -509,7 +518,7 @@ def test_positive_coverage_matches_independent_assignments(
     Args:
         case: Complete hand constraints and independent positive records.
         expected_possible: Worked ordinary-support masks after target omission.
-        expected_useful: Worked masks admitting no other positive copy.
+        expected_useful: Worked masks without another positive or literal copy.
     """
     # Enumerate all assignments without consulting production support or Trash.
     # Weak ambiguity cannot prove coverage, while retained guards and distinct
@@ -527,25 +536,26 @@ def test_positive_coverage_matches_independent_assignments(
 @pytest.mark.parametrize(
     "strong_domain, expected_possible, expected_absence",
     (
-        pytest.param(2, [1, 2, 1], [1, 2, 0], id="weak-copy-forced"),
-        pytest.param(4, [3, 4, 1], [3, 4, 1], id="sole-copy-possible"),
-        pytest.param(6, [3, 6, 1], [3, 6, 1], id="alternatives-unioned"),
+        pytest.param(2, [1, 2, 1], [0, 2, 0], id="weak-copy-forced"),
+        pytest.param(4, [3, 4, 1], [2, 4, 1], id="sole-copy-possible"),
+        pytest.param(6, [3, 6, 1], [2, 6, 1], id="alternatives-unioned"),
     ),
 )
 @pytest.mark.jax
 def test_weak_coverage_unions_absence_across_complete_finesse_choices(
     strong_domain, expected_possible, expected_absence,
 ) -> None:
-    """Let a complete alternative lacking another positive copy veto Trash.
+    """Keep absence witnesses unless another independently known copy covers them.
 
     Args:
         strong_domain: Literal identities admitting either or both Finesse choices.
         expected_possible: Worked ordinary masks for the three variable cards.
-        expected_absence: Worked masks with no other independently positive copy.
+        expected_absence: Worked masks without another positive or literal copy.
     """
-    # One strong card choosing identity 1 consumes its only physical copy and
-    # forces the weak card to duplicate target identity 0. Choosing identity 2
-    # instead lets the weak card hold identity 1, leaving the target necessary.
+    # Card two is literally identity zero, so it always covers identity zero on
+    # card zero, even without a positive role. When the strong card consumes
+    # identity one, card zero supplies the duplicate in return. A strong choice
+    # of identity two lets card zero hold identity one and leaves card two needed.
     case = _Case(
         "weak-complete-alternatives", domains=(3, strong_domain, 1),
         records=((0, 3, "weak_good_touch"), (1, 6, "play")),

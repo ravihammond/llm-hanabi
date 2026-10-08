@@ -27,6 +27,29 @@ def intersect_choice(previous, current, seen, feasible):
     return jnp.where(feasible, agreed, previous)
 
 
+def fold_preserves_certificates(state, plan, owner):
+    """Check whether a live-prefix union leaves observer certificates fixed.
+
+    Args:
+        state: Scalar observer bank with original retained conditional windows.
+        plan: Prepared membership and valid hidden-card position lookup.
+        owner: Modeled owner seat for this complete query.
+
+    Returns:
+        Whether every certificate is independent of folded prefix outcomes.
+    """
+    # Non-self queries always emit zero. In a self query, candidates outside
+    # the valid hidden frame have fixed physical support, including zero for
+    # removed cards. Their complete windows therefore keep the same duties and
+    # certificates across every prefix outcome and its union.
+    cards, _, retained, pending = conditional_finesse.retained_window(state)
+    positions = plan.frame_positions[jnp.clip(cards[0], 0, hsm_types.MAX_CARDS - 1)]
+    hidden = (cards[0] >= 0) & (positions >= 0)
+    active = plan.membership & pending[0]
+    fixed = ~jnp.any(active[:, None] & retained[0] & hidden)
+    return (owner != state.variant_outer[0, 0]) | fixed
+
+
 def _certified_suppliers(state, cards, required, possible, established):
     """Identify visible suppliers whose earlier observer candidate cannot respond.
 

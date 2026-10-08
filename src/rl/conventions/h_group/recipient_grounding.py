@@ -15,6 +15,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
 
 
@@ -63,7 +64,7 @@ def literal_observer_guards(
 
 
 def _repair_literal_witness(pre, grounding, domains, applies):
-    """Reuse exact non-clue witnesses when no useful minimum needs reseeding.
+    """Apply the existing conservative reuse rule for unchanged recipient facts.
 
     Args:
         pre: Active action facts and hand geometry for the current queries.
@@ -74,8 +75,8 @@ def _repair_literal_witness(pre, grounding, domains, applies):
     Returns:
         Repaired recipient support with the ordinary deterministic matching.
     """
-    # A non-clue leaves exact support unchanged. Positive useful minimums still
-    # use the normal repair because seeding can choose a different valid witness.
+    # A non-clue leaves exact support unchanged. Preserve the existing
+    # zero-minimum reuse gate here; relaxing it is a separate optimization.
     feasible = semantic_queries.ordinary_query_feasibility(
         grounding, applies, pre.active & grounding.recipient_feasible
     )
@@ -85,10 +86,12 @@ def _repair_literal_witness(pre, grounding, domains, applies):
     repaired = copy_grounding.repair_grounding(
         domains, grounding.recipient_valid, grounding.recipient_capacities,
         feasible & ~reused, grounding.recipient_matching,
-        max_repairs=pre.view.hand_card_ids.shape[-1],
         promised=grounding.recipient_promised,
         promise_capacities=grounding.recipient_promise_capacities,
         promise_minimums=grounding.recipient_promise_minimums,
+        publicly_useful_bits=query_frames.publicly_useful_bits(
+            grounding.program, grounding.query_coordinates
+        ),
     )
 
     # Disabled or infeasible rows retain the repair's zero and unmatched sentinels.

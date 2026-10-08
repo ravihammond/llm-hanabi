@@ -136,14 +136,13 @@ def test_batched_duplicate_trash_respects_capacities_and_minimums() -> None:
     literal = copy_grounding.ground_domains(domains, valid, capacities)
     repaired = jax.jit(
         copy_grounding.repair_grounding,
-        static_argnames=("max_repairs", "project_duplicate_trash"),
+        static_argnames=("project_duplicate_trash",),
     )(
         domains,
         valid,
         capacities,
         literal.feasible,
         literal.matching,
-        max_repairs=4,
         **kwargs,
     )
 
@@ -412,12 +411,39 @@ def test_repair_rebuilds_loads_after_assigned_edges_are_deleted() -> None:
         capacities,
         initial.feasible,
         initial.matching,
-        max_repairs=2,
     )
 
     assert bool(repaired.feasible)
     assert repaired.matching.tolist() == [1, 0]
     assert repaired.identity_masks.tolist() == [_mask(1), _mask(0)]
+
+
+@pytest.mark.jax
+def test_complete_repair_keeps_alternatives_after_all_recipient_slots_change():
+    """Keep complete support when a required supplier can change positions.
+
+    A joint ten-slot frame has two possible suppliers in the first hand and
+    five newly restricted cards in the recipient hand. Reserving the required
+    supplier can displace an old assignment independently of those five changes.
+    """
+    # Both supplier assignments are valid. Their old witness must not limit the
+    # complete consequences of the recipient's new literal information.
+    domains = jnp.asarray([3, 3, 0, 0, 0, 4, 8, 16, 32, 64], jnp.uint32)
+    valid = jnp.asarray([True, True, False, False, False] + [True] * 5)
+    capacities = jnp.zeros(25, jnp.int8).at[:12].set(1)
+    previous = jnp.asarray([1, 0, -1, -1, -1, 7, 8, 9, 10, 11], jnp.int8)
+    result = copy_grounding.repair_grounding(
+        domains, valid, capacities, jnp.asarray(True), previous,
+        promised=jnp.asarray([True, True] + [False] * 8),
+        promise_minimums=jnp.zeros(25, jnp.int8).at[0].set(1),
+    )
+
+    # Either original supplier may satisfy the minimum; every recipient card
+    # follows its exact new identity. No attempt allowance is part of knowledge.
+    assert bool(result.feasible)
+    assert result.identity_masks.tolist() == domains.tolist()
+    assert sorted(result.matching[:2].tolist()) == [0, 1]
+    assert result.matching[2:].tolist() == [-1, -1, -1, 2, 3, 4, 5, 6]
 
 
 @pytest.mark.jax
@@ -448,7 +474,6 @@ def test_promise_capacity_propagates_exact_and_ambiguous_promises() -> None:
         literal.matching,
         promised=promised,
         promise_capacities=promise_capacities,
-        max_repairs=2,
     )
 
     assert bool(exact.feasible)
@@ -549,7 +574,6 @@ def test_promise_minimum_preserves_and_repairs_group_alternatives() -> None:
         ambiguous.feasible,
         ambiguous.matching,
         **constraints,
-        max_repairs=2,
     )
     _assert_grounding_matches_oracle(
         repaired,
@@ -684,7 +708,6 @@ def test_promise_repair_matches_fresh_grounding_across_leading_axes() -> None:
         literal.matching,
         promised=promised,
         promise_capacities=promise_capacities,
-        max_repairs=2,
     )
     fresh = copy_grounding.ground_domains(
         domains,
@@ -732,18 +755,14 @@ def test_promise_grounding_has_identical_eager_and_compiled_results() -> None:
         capacities,
         literal.feasible,
         literal.matching,
-        max_repairs=2,
         **kwargs,
     )
-    compiled_repair = jax.jit(
-        copy_grounding.repair_grounding, static_argnames=("max_repairs",)
-    )(
+    compiled_repair = jax.jit(copy_grounding.repair_grounding)(
         domains,
         valid,
         capacities,
         literal.feasible,
         literal.matching,
-        max_repairs=2,
         **kwargs,
     )
 
@@ -759,7 +778,7 @@ def test_repair_grounding_handles_multiple_deleted_matching_edges() -> None:
     """Check repairs after one, two, or three assignments become invalid.
 
     Start three card sets with the same exact assignment, then replace different
-    numbers of allowed identities. Repair with a three-card budget and compare
+    numbers of allowed identities. Repair the complete constraints and compare
     each result with a fresh solve.
     """
 
@@ -786,7 +805,6 @@ def test_repair_grounding_handles_multiple_deleted_matching_edges() -> None:
         capacities,
         initial.feasible,
         initial.matching,
-        max_repairs=3,
     )
     fresh = copy_grounding.ground_domains(restricted, valid, capacities)
 
@@ -795,41 +813,21 @@ def test_repair_grounding_handles_multiple_deleted_matching_edges() -> None:
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("repair_budget", [0, 1, 2, 3])
-def test_batched_repair_respects_per_row_budget_and_prior_feasibility(
-    repair_budget: int,
-) -> None:
-    """Check repair budgets across rows needing different numbers of changes.
-
-    Give five rows the same old assignment, then force zero through three
-    identity changes and mark the final row already infeasible. Compile repair
-    with the supplied budget and check each forced assignment and support mask.
-    Keep an absent fourth card unassigned without spending a repair attempt.
-
-    Args:
-        repair_budget: Maximum assignment attempts allowed for each row, from
-            zero through three.
-    """
-
-    # Mix rows with different repair needs and inspect their individual budgets and
-    # feasibility.
+def test_batched_repair_preserves_complete_support_and_prior_feasibility() -> None:
+    """Solve changed rows completely while retaining prior failed contexts."""
+    # Change zero through three cards, then keep the final failed row excluded.
     identities = [[0, 1, 2], [3, 1, 2], [3, 4, 2], [3, 4, 5], [3, 4, 5]]
     domain_masks = [
         [_mask(identity) for identity in row] + [_mask(6)] for row in identities
     ]
-    result = jax.jit(
-        copy_grounding.repair_grounding, static_argnames=("max_repairs",)
-    )(
+    result = jax.jit(copy_grounding.repair_grounding)(
         jnp.asarray(domain_masks, dtype=jnp.uint32),
         jnp.asarray([[True, True, True, False]] * 5),
         jnp.ones((5, 25), dtype=jnp.int8),
         jnp.asarray([True, True, True, True, False]),
         jnp.asarray([[0, 1, 2, -1]] * 5, dtype=jnp.int8),
-        max_repairs=repair_budget,
     )
-    expected_feasible = [repair_budget >= changes for changes in range(4)] + [
-        False
-    ]
+    expected_feasible = [True, True, True, True, False]
     expected_masks = [
         masks[:3] + [0] if feasible else [0] * 4
         for masks, feasible in zip(domain_masks, expected_feasible)
@@ -856,14 +854,13 @@ def test_empty_repair_preserves_prior_feasibility_and_result_types() -> None:
     # Compile repair for empty rows and retain their prior feasibility and output types.
     result = jax.jit(
         copy_grounding.repair_grounding,
-        static_argnames=("max_repairs", "project_duplicate_trash"),
+        static_argnames=("project_duplicate_trash",),
     )(
         jnp.zeros((2, 0), dtype=jnp.uint32),
         jnp.zeros((2, 0), dtype=jnp.bool_),
         jnp.zeros((2, 25), dtype=jnp.int8),
         jnp.asarray([True, False]),
         jnp.zeros((2, 0), dtype=jnp.int32),
-        max_repairs=3,
         project_duplicate_trash=True,
     )
 
@@ -877,15 +874,9 @@ def test_empty_repair_preserves_prior_feasibility_and_result_types() -> None:
 
 
 @pytest.mark.jax
-def test_repair_rejects_deletions_beyond_its_static_bound() -> None:
-    """Check that an insufficient repair budget leaves no valid result.
-
-    Change all three identities in an exact assignment but allow only two repair
-    attempts. Require infeasibility and cleared support and assignment arrays.
-    """
-
-    # Delete more assignments than the repair budget allows and require an invalid
-    # result.
+def test_repair_finds_complete_cyclic_reassignment() -> None:
+    """Find the full cyclic reassignment after every saved edge is deleted."""
+    # The saved witness is only a preference; changed domains determine support.
     valid = jnp.ones((3,), dtype=jnp.bool_)
     capacities = jnp.zeros((25,), dtype=jnp.int8).at[:3].set(1)
     initial = copy_grounding.ground_domains(
@@ -900,12 +891,11 @@ def test_repair_rejects_deletions_beyond_its_static_bound() -> None:
         capacities,
         initial.feasible,
         initial.matching,
-        max_repairs=2,
     )
 
-    assert not bool(repaired.feasible)
-    assert repaired.identity_masks.tolist() == [0, 0, 0]
-    assert repaired.matching.tolist() == [-1, -1, -1]
+    assert bool(repaired.feasible)
+    assert repaired.identity_masks.tolist() == [2, 4, 1]
+    assert repaired.matching.tolist() == [1, 2, 0]
 
 
 @pytest.mark.jax

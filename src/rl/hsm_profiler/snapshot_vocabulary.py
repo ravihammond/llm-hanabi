@@ -10,6 +10,7 @@ MEANINGS = (
     "two_save",
     "critical_save",
     "trash",
+    "duplicated",
 )
 NOTE_LABELS = (
     "Grounded",
@@ -21,6 +22,7 @@ NOTE_LABELS = (
     "2 Save",
     "Critical Save",
     "Trash",
+    "Duplicated",
 )
 
 CLUE_MEANINGS = (

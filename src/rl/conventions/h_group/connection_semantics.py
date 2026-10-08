@@ -880,7 +880,7 @@ def connection_plan(
     all_found = jnp.all(~needed | plan.found, axis=-1)
     # Identity lanes normalize absent entries to a valid identity before gathering.
     trash = jnp.take_along_axis(
-        trash_semantics.trash_identity_membership(view, pre.focus_card_id),
+        trash_semantics.expendable_identity_membership(view, pre.focus_card_id),
         identity,
         axis=1, mode="clip",
     )

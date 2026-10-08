@@ -15,11 +15,13 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import card_knowledge
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import route_state
+from rl.conventions.h_group import trash_semantics
 
 
 class PlayReasons(NamedTuple):
@@ -30,13 +32,13 @@ class PlayReasons(NamedTuple):
     allowing ready Prompts and enforcing required Finesse responses.
 
     Attributes:
-        known_playable: Whether support is nonempty, entirely playable, and
-            contains no Trash identity.
+        known_playable: Whether strict retained knowledge or legitimate Good
+            Touch establishes that the card can be played immediately.
         direct: Whether an active direct Play prescription is ready.
         prompt: Whether a current Prompt candidate is ready.
         finesse: Whether a current Finesse candidate is ready.
-        good_touch_playable: Whether a Good Touch meaning establishes a playable
-            card.
+        good_touch_playable: Whether the filtered Good Touch set is nonempty
+            and entirely playable, regardless of duplicated alternatives.
     """
 
     known_playable: jax.Array
@@ -88,7 +90,31 @@ def _known_playable(
     playable = playable.reshape(
         (playable.shape[0],) + (1,) * (masks.ndim - 1)
     )
-    return (masks != 0) & ((masks & ~playable) == 0)
+    return card_knowledge.known_playable(masks, jnp.uint32(0), playable)
+
+
+def positive_role_playable(masks, fireworks, discards, *, duplicated=0):
+    """Check live identity alternatives for an already established positive role.
+
+    Args:
+        masks: Complete retained identity support on arbitrary card coordinates.
+        fireworks: Public completed ranks with matching leading game axes.
+        discards: Public discarded-copy counts with those same game axes.
+        duplicated: Independently established duplicate alternatives to omit
+            when checking Good Touch permission; ordinary roles leave this zero.
+
+    Returns:
+        Flags requiring nonempty remaining support consisting entirely of
+        playable identities, after public Trash and any explicitly supplied
+        duplicates are removed. Callers separately establish a positive role.
+    """
+    # Retained dead alternatives preserve identity without extending the useful
+    # role. Independent Good Touch checks can also exclude proved duplicates.
+    unavailable = trash_semantics.unreachable_identity_mask(fireworks, discards)
+    playable = identity_masks.playable_mask(fireworks)
+    shape = unavailable.shape + (1,) * (masks.ndim - unavailable.ndim)
+    live = masks & ~unavailable.reshape(shape) & ~jnp.asarray(duplicated, jnp.uint32)
+    return (live != 0) & ((live & ~playable.reshape(shape)) == 0)
 
 
 def _play_reasons_from_masks(view, beliefs, good_touch, trash, ready):
@@ -104,15 +130,21 @@ def _play_reasons_from_masks(view, beliefs, good_touch, trash, ready):
     Returns:
         PlayReasons with Boolean flags on the supplied card coordinates.
     """
-    # An ordinary reason cannot discard a surviving unplayable alternative.
+    # Strict knowledge uses every retained alternative; positive roles concern
+    # their still-useful identities without erasing the other supported bits.
     all_playable = _known_playable(view, beliefs)
+    good_touch_playable = _known_playable(view, good_touch)
+    role_playable = positive_role_playable(
+        beliefs, view.public_fireworks, view.public_discards
+    )
     return PlayReasons(
-        known_playable=all_playable
-        & ((beliefs & trash) == 0),
-        direct=(ready[..., 0] != 0) & all_playable,
+        known_playable=(all_playable & ((beliefs & trash) == 0)) | good_touch_playable,
+        direct=(ready[..., 0] != 0) & role_playable,
         prompt=ready[..., 1] != 0,
         finesse=ready[..., 2] != 0,
-        good_touch_playable=_known_playable(view, good_touch) & all_playable,
+        # Good Touch permission concerns its useful category. Other retained
+        # identities still matter to independent knowledge and connector proofs.
+        good_touch_playable=good_touch_playable,
     )
 
 
@@ -124,7 +156,8 @@ def play_reasons(
     Look up the card's possible identities, convention notes, and ready
     responses. Check whether all its identities are playable without Trash
     support, read ready Play, Prompt, and Finesse flags, and check whether its
-    Good Touch identities are all playable.
+    filtered Good Touch identities are nonempty and all playable. Duplicated
+    alternatives remain relevant to independent identity guarantees.
 
     Args:
         view: Safe views with flattened leading rows and current card notes.
@@ -132,9 +165,10 @@ def play_reasons(
 
     Returns:
         PlayReasons with Boolean fields shaped like card_ids. Known playability
-        requires nonempty, entirely playable support with no Trash identity;
-        ordinary Route and Good Touch readiness also requires entirely playable
-        support. Prompt and Finesse retain their established response readiness.
+        accepts strict retained knowledge or legitimate Good Touch playability.
+        Direct Play requires entirely playable live support. Good Touch checks
+        only its nonempty filtered category, excluding Trash and Duplicated.
+        Prompt and Finesse retain their established response readiness.
     """
     # Gather each card's beliefs and established response meanings.
     beliefs = route_state.gather_card_values(
@@ -357,7 +391,8 @@ def _owner_play_membership(
 
     Returns:
         Boolean guarantees shaped [rows, players, 25]. An exactly identified
-        eligible gotten card suffices for any owner. Otherwise, an actor
+        eligible gotten card or independently established unique live role
+        suffices for any owner. Otherwise, an actor
         guarantee requires at least one gotten supplier of a required identity
         and eligibility for every gotten supplier option.
     """
@@ -367,8 +402,13 @@ def _owner_play_membership(
     safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     gotten = (cards >= 0) & view.gotten[batch, safe_cards]
     domains = view.subject_identity_masks[batch, safe_cards]
-    singleton = (domains != 0) & ((domains & (domains - 1)) == 0)
-    exact = jnp.where(gotten & singleton, domains & eligible, 0)
+    roles = view.card_notes.established_live
+    roles = False if roles is None else roles.reshape(cards.shape)
+    public_trash = trash_semantics.unreachable_identity_mask(
+        view.public_fireworks, view.public_discards
+    )
+    guaranteed = card_knowledge.identity_witnesses(domains, roles, public_trash[:, None])
+    exact = jnp.where(gotten, guaranteed & eligible, 0)
     exact = mask_reductions.union(exact.reshape(hands.shape), axis=2)
     owners = jnp.repeat(jnp.arange(hands.shape[1]), hands.shape[2])
     actor_cards = owners[None, :] == pre.actor[:, None]

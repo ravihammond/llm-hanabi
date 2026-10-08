@@ -90,8 +90,8 @@ class ProfilerEvidence(NamedTuple):
             newly useful recipient card or an active Finesse prerequisite.
         known_trash_by_card: Established Known Trash flags by owner and hand
             slot.
-        trash_before_chop: Whether the target is the lowest Known Trash slot,
-            or Chop when no Known Trash exists.
+        trash_before_chop: Whether an independent duplicate permission applies,
+            or the target respects ordinary public-Trash-before-Chop ordering.
         early_game_active: Boolean [B] public opening phase, independent of
             the queried action.
         actions_available: Boolean [B] qualifying play or clue availability,
@@ -117,6 +117,7 @@ class ProfilerEvidence(NamedTuple):
         meaning_identities: Recipient clue identity masks, reduced only across
             surviving actor interpretations and gated by universal giver proof.
         observed_finesse_masks: Separate observer-certified identities [B, P, H].
+        note_identities: Preferred supported compact-note identities [B, P, H].
     """
 
     rule_follows: jax.Array
@@ -153,6 +154,7 @@ class ProfilerEvidence(NamedTuple):
     necessary_save_exception: jax.Array
     meaning_identities: ClueMeaningMasks
     observed_finesse_masks: jax.Array | None = None
+    note_identities: jax.Array | None = None
 
 
 class ProfiledClassification(NamedTuple):
@@ -225,40 +227,17 @@ def _variant_all(
     )
 
 
-def profile_card_notes(
-    views: hsm_types.SafeProjection,
-) -> tuple[jax.Array, jax.Array]:
-    """Combine the actor's kept card notes for display.
-
-    Combine note and readiness masks across the actor's active
-    interpretations. Restore the separate literal Grounded masks, then mark
-    Convention Trash only where an identity is possible but cannot supply
-    another useful copy in any kept interpretation.
+def _profile_categories(views, active):
+    """Combine compatible Good Touch evidence and observer-wide duplicate proofs.
 
     Args:
-        views: Player-safe views with leading [games, variants] dimensions.
-            Their separate literal Grounded and Trash masks do not depend on
-            which convention interpretations remain possible.
+        views: Safe card projections on game and observer-variant axes.
+        active: Surviving variants belonging to the inspected observer.
 
     Returns:
-        A tuple (notes, ready) of uint32 identity masks. Notes are shaped
-        [games, players, hand_size, NUM_CARD_NOTES]; ready is shaped [games,
-        players, hand_size, 3] for Play, Prompt, and Finesse. Notes and
-        readiness combine identities across kept actor views. Convention
-        Trash includes identities possible in at least one view but useful
-        in none.
+        Permanent Trash, Duplicated, and Good Touch masks on hand coordinates.
     """
-    active = views.variant_active & (
-        views.outer_observer == views.subject_player
-    )
-    notes = mask_reductions.union(
-        jnp.where(
-            active[..., None, None, None],
-            views.card_notes.masks,
-            jnp.uint32(0),
-        ),
-        axis=1,
-    )
+    # A possible absence in any live interpretation defeats certain duplication.
     grounded = views.literal_grounded_masks[:, 0]
     possible = mask_reductions.union(
         jnp.where(
@@ -276,14 +255,39 @@ def profile_card_notes(
         ),
         axis=1,
     )
-    # An impossible identity supplies no counterexample to conditional Trash.
+    # Aggregate absence before deciding certain duplication, but keep each
+    # positive/useful Good Touch witness together in its original interpretation.
     literal_trash = views.literal_trash_masks[:, 0]
-    notes = notes.at[..., int(hsm_types.CardNoteKind.GROUNDED)].set(grounded)
-    notes = notes.at[..., int(hsm_types.CardNoteKind.TRASH)].set(
-        trash_semantics.trash_masks(
-            grounded, literal_trash, possible, possibly_useful
-        )
+    positive = views.card_notes.masks[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
+    positive = mask_reductions.union(
+        jnp.where(active[..., None, None], positive, jnp.uint32(0)), axis=1
     )
+    return trash_semantics.identity_categories(
+        grounded, literal_trash, possible, possibly_useful, positive
+    )
+
+
+def profile_card_notes(views: hsm_types.SafeProjection) -> tuple[jax.Array, jax.Array]:
+    """Combine existing meanings and derive this observer's diagnostic categories.
+
+    Args:
+        views: Safe views with leading game and observer-variant dimensions.
+
+    Returns:
+        Complete note masks [B, P, H, N] and ready Play/Prompt/Finesse masks
+        [B, P, H, 3], using only the inspected observer's surviving variants.
+    """
+    # Meanings and readiness are unions; duplication uses its separate supports.
+    active = views.variant_active & (views.outer_observer == views.subject_player)
+    notes = mask_reductions.union(jnp.where(
+        active[..., None, None, None], views.card_notes.masks, jnp.uint32(0)
+    ), axis=1)
+    grounded = views.literal_grounded_masks[:, 0]
+    trash, duplicated, good_touch = _profile_categories(views, active)
+    notes = notes.at[..., int(hsm_types.CardNoteKind.GROUNDED)].set(grounded)
+    notes = notes.at[..., int(hsm_types.CardNoteKind.TRASH)].set(trash)
+    notes = notes.at[..., int(hsm_types.CardNoteKind.DUPLICATED)].set(duplicated)
+    notes = notes.at[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)].set(good_touch)
     ready = mask_reductions.union(
         jnp.where(
             active[..., None, None, None],
@@ -293,6 +297,45 @@ def profile_card_notes(
         axis=1,
     )
     return notes, ready
+
+
+def profile_note_identities(views, notes, observed, literal_clued):
+    """Choose narrow compact-note identities from this observer's support.
+
+    Args:
+        views: Original safe projections on game and observer-variant axes.
+        notes: Complete observer-wide diagnostic category masks.
+        observed: Independently certified observer finesse identities.
+        literal_clued: Positive literal clue flags [B, P, H], excluding Finesse.
+
+    Returns:
+        Good Touch or independently established Finesse identities; otherwise
+        eligible Duplicated or known-useless Trash identities. Diagnostic
+        possibilities alone cannot create a compact identity note.
+    """
+    # Owner meanings stay distinct from the observer's separately certified fact.
+    active = views.variant_active & (views.outer_observer == views.subject_player)
+    supported = mask_reductions.union(jnp.where(
+        active[..., None, None], views.semantic_identity_masks, jnp.uint32(0)
+    ), axis=1) | observed
+    trash = notes[..., int(hsm_types.CardNoteKind.TRASH)]
+    duplicated = notes[..., int(hsm_types.CardNoteKind.DUPLICATED)]
+    positive = notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
+    good_touch = positive & supported & ~(trash | duplicated)
+    # Empty GT does not prove expendability: every supported identity must agree.
+    discardable = (supported != 0) & ((supported & ~(trash | duplicated)) == 0)
+    duplicate_candidates = jnp.where(
+        literal_clued & discardable, supported & duplicated, 0
+    )
+    known_useless = (supported != 0) & ((supported & ~trash) == 0)
+    trash_candidates = jnp.where(known_useless, supported & trash, 0)
+    # A separately established Finesse does not require a positive literal clue.
+    finesse = (notes[..., int(hsm_types.CardNoteKind.FINESSE)] & supported) | observed
+    fallback = jnp.where(
+        duplicate_candidates != 0, duplicate_candidates, trash_candidates
+    )
+    retained = jnp.where(finesse != 0, finesse, fallback)
+    return jnp.where(good_touch != 0, good_touch, retained)
 
 
 def _profile_conditions(
@@ -581,6 +624,7 @@ def _profile_meaning_identities(work, focal_justified):
 
 def profile_evidence(
     work: semantic_model.ClassificationWork,
+    literal_clued: jax.Array,
 ) -> ProfilerEvidence:
     """Collect explanation fields from a completed HSM calculation.
 
@@ -591,6 +635,7 @@ def profile_evidence(
 
     Args:
         work: Completed shared HSM checks for a batch of action lists.
+        literal_clued: Positive literal clue flags [B, P, H] at this boundary.
 
     Returns:
         ProfilerEvidence with [games, actions] action facts and per-game
@@ -608,6 +653,7 @@ def profile_evidence(
     # Read the classifier's agreement across every active giver interpretation.
     focal_justified = rule_follows[..., int(rule_hierarchy.RuleKind.FOCUSED_CLUE)]
     meanings = _profile_meaning_identities(work, focal_justified)
+    observed = finesse_observations.profile_masks(work.views)
     return ProfilerEvidence(
         rule_follows,
         rule_violations,
@@ -635,5 +681,6 @@ def profile_evidence(
         _profile_conditions(work.views),
         *_profile_additional_outcomes(work, known_playable),
         meanings,
-        finesse_observations.profile_masks(work.views),
+        observed,
+        profile_note_identities(work.views, card_notes, observed, literal_clued),
     )

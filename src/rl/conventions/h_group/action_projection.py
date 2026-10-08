@@ -29,6 +29,7 @@ from rl.conventions.h_group import clue_storage
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import good_touch_semantics
+from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
@@ -36,6 +37,7 @@ from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import response_resolution
+from rl.conventions.h_group import response_storage
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import rule_hierarchy
 
@@ -658,12 +660,49 @@ def action_grounding(
     return grounding.replace(**selected, program=views.grounding.program)
 
 
+def _split_boundary_conditions(views):
+    """Keep native shared Route masks out of the next projection's workspace.
+
+    Args:
+        views: Complete native projection produced by the boundary projector.
+
+    Returns:
+        Private views without conditions and a lossless local condition payload.
+    """
+    # Native conditional records retain one arbitrary stage mask per Route;
+    # owner support changes only presence, never that mask's identity set.
+    conditions = views.conditional_finesses
+    shared = jax.lax.reduce(
+        conditions.identity_masks, jnp.zeros((), conditions.identity_masks.dtype),
+        jax.lax.bitwise_or, dimensions=(1, 2),
+    )[:, None, None, :]
+    window, _, _, _ = conditional_finesse.retained_window(views.grounding.program.state)
+    payload = response_storage.WindowResponses(
+        response_storage.condition_codes(window, conditions), window, shared
+    )
+    return views.replace(conditional_finesses=None), payload
+
+
+def _restore_boundary_conditions(views, payload):
+    """Restore the complete public condition shape before exposing any views.
+
+    Args:
+        views: Private native projection with its condition field removed.
+        payload: Original window positions, candidate cards, and shared Route masks.
+
+    Returns:
+        Complete SafeProjection with ordinary public conditional records.
+    """
+    # Decode the same original window, preserving every paired ID and sentinel.
+    return views.replace(conditional_finesses=payload.conditional)
+
+
 def project_response_boundary(
     state, prepared, *, all_outer=True,
     variant_limit=hsm_types.MAX_OBSERVER_VARIANTS, query_cache=None,
     project_observer_finesses=False,
 ):
-    """Project original and prospective clue facts through one shared workspace.
+    """Project original facts, then changed prospective clue facts if needed.
 
     Args:
         state: Original convention bank before any response is interpreted.
@@ -676,7 +715,8 @@ def project_response_boundary(
     Returns:
         Latest exact cache and (original views, prospective views, action facts).
     """
-    # Shape-only preparation lets both projections use the same compiled body.
+    # Preserve the real pre-response facts directly, without copying every
+    # projection leaf through a two-phase loop and its empty initial buffers.
     query_cache = grouped_query_cache.compatible_cache(
         query_cache, project_observer_finesses
     )
@@ -686,38 +726,35 @@ def project_response_boundary(
         variant_limit=variant_limit,
         project_observer_finesses=project_observer_finesses,
     )
-    shapes = jax.eval_shape(project, state, query_cache=query_cache)
-    empty_cache, (empty_views, _) = jax.tree.map(
-        lambda value: jnp.zeros(value.shape, value.dtype), shapes
-    )
-    cache = empty_cache if query_cache is None else query_cache
+    cache, (original, _) = project(state, query_cache=query_cache)
+    required = play_semantics.response_priority(original, original.subject_player[:, 0])
+    retained = response_resolution.passed_clue_state(state, original, required)
+    changed = jnp.any(retained.route_variant_bits != state.route_variant_bits)
+    changed |= jnp.any(retained.variant_outer != state.variant_outer)
+    original, conditions = _split_boundary_conditions(original)
 
-    def advance(carry):
-        """Preserve original facts, then optionally project the passed response.
-
-        Args:
-            carry: Phase, current bank, cache, and the two projected boundaries.
+    def project_passed():
+        """Project the passed-response state using the exact original cache.
 
         Returns:
-            Completed original facts or a request for the prospective projection.
+            Updated cache, stripped prospective views, and their condition payload.
         """
-        phase, bank, cache, original, _ = carry
-        cache, (views, _) = project(bank, query_cache=cache)
-        original = jax.tree.map(
-            lambda new, old: jnp.where(phase == 0, new, old), views, original
-        )
-        required = play_semantics.response_priority(views, views.subject_player[:, 0])
-        retained = response_resolution.passed_clue_state(bank, views, required)
-        changed = jnp.any(retained.route_variant_bits != bank.route_variant_bits)
-        changed |= jnp.any(retained.variant_outer != bank.variant_outer)
-        # Original obligations decide whether another projection is needed.
-        phase = jnp.where((phase == 0) & changed, jnp.int32(1), jnp.int32(2))
-        return phase, retained, cache, original, views
+        # This terminal projection does not pass another response opportunity.
+        updated, (views, _) = project(retained, query_cache=cache)
+        return updated, *_split_boundary_conditions(views)
 
-    _, _, cache, original, planned = jax.lax.while_loop(
-        lambda carry: carry[0] < 2, advance,
-        (jnp.int32(0), state, cache, empty_views, empty_views),
+    cache, planned, planned_conditions = jax.lax.cond(
+        changed, project_passed,
+        lambda: (cache, original, conditions),
     )
+    # Both branches retain compact conditions until the planned facts finish.
+    # Neither public mask expansion can occupy the second repair workspace.
+    active, conditions, planned_conditions = grouped_grounding.optimization_barrier(
+        (planned.variant_active, conditions, planned_conditions)
+    )
+    planned = planned.replace(variant_active=active)
+    planned = _restore_boundary_conditions(planned, planned_conditions)
+    original = _restore_boundary_conditions(original, conditions)
     return cache, (original, planned, prepared.actions)
 
 

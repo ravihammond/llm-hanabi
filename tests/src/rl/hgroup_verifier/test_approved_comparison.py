@@ -5,6 +5,68 @@ import copy
 import pytest
 
 
+@pytest.mark.parametrize(
+    "expected_fields, actual_fields",
+    [
+        ({"trash": ["W2"]}, {"trash": []}),
+        ({}, {"duplicated": ["W2"], "note_identities": []}),
+        ({"duplicated": ["W2"], "note_identities": []}, {}),
+        ({"trash": []}, {"trash": None}),
+    ],
+)
+def test_comparison_ignores_exact_nested_keys_without_changing_inputs(
+    expected_fields, actual_fields
+):
+    """Exclude selected fields while retaining similarly named differences.
+
+    Args:
+        expected_fields: Approved fields whose differences should be ignored.
+        actual_fields: Current fields whose differences should be ignored.
+    """
+    from rl.hgroup_verifier.comparison import Mismatch, compare_value
+
+    # Place selected fields inside a card so exclusions must cross lists and maps.
+    expected = {"cards": [{**expected_fields, "known_trash": False}]}
+    actual = {"cards": [{**actual_fields, "known_trash": True}]}
+    original = copy.deepcopy((expected, actual))
+
+    differences = list(
+        compare_value(
+            expected,
+            actual,
+            ignored_fields=frozenset({"trash", "duplicated", "note_identities"}),
+        )
+    )
+
+    # The remaining fact still differs, and comparison never edits either input.
+    assert differences == [Mismatch("cards[0].known_trash", False, True)]
+    assert (expected, actual) == original
+
+
+def test_exclusions_preserve_parent_differences_and_match_case_exactly():
+    """Keep missing records and unmatched keys visible despite field exclusions."""
+    from rl.hgroup_verifier.comparison import MISSING, Mismatch, compare_value
+
+    # Ignoring a field does not excuse removing its card or changing the parent type.
+    expected = {"cards": [{"trash": ["W2"]}]}
+    ignored_fields = frozenset({"trash"})
+    assert list(
+        compare_value(expected, {"cards": []}, ignored_fields=ignored_fields)
+    ) == [Mismatch("cards[0]", {"trash": ["W2"]}, MISSING)]
+    assert list(
+        compare_value(expected, {"cards": None}, ignored_fields=ignored_fields)
+    ) == [Mismatch("cards", [{"trash": ["W2"]}], None)]
+
+    # Display labels and unknown names are not aliases for literal JSON keys.
+    assert list(
+        compare_value(
+            {"trash": ["W2"]},
+            {"trash": []},
+            ignored_fields=frozenset({"Trash", "unknown"}),
+        )
+    ) == [Mismatch("trash", ["W2"], [])]
+
+
 def test_differences_expose_categories_and_unambiguous_json_pointers():
     """Navigate unusual keys without confusing array positions with action IDs."""
 

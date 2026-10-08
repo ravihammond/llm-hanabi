@@ -56,7 +56,7 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
 
 
 def card_notes(card: dict) -> tuple[dict, ...]:
-    """Arrange canonical card meanings for terminal and live presentation.
+    """Arrange complete canonical diagnostic meanings for terminal presentation.
 
     Args:
         card: Canonical card facts, including paired conditional identities.

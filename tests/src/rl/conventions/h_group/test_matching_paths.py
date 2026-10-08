@@ -1,118 +1,20 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Keep deterministic public grounding unchanged when finished searches stop."""
+"""Check complete grounding and seeded repair against independent assignments."""
 
 from __future__ import annotations
 
-import functools
-
 import jax
-from jax import lax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from rl.conventions.h_group import copy_grounding
-from rl.conventions.h_group import matching_paths
-
-
-def _fixed_search(problem, matching, loads, promise_loads, root, active):
-    """Retain the original fixed-depth search as the scheduling oracle.
-
-    Args:
-        problem: Scalar card-assignment problem.
-        matching: Existing card assignments.
-        loads: Physical counts of those assignments.
-        promise_loads: Useful counts of those assignments.
-        root: Unmatched card requesting an assignment.
-        active: Whether to attempt this search.
-
-    Returns:
-        Endpoint, depth, saved layers, and success after all fixed iterations.
-    """
-    # Keep the original traversal order, including its completed-search tail.
-    count = problem.domains.shape[0]
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(count, dtype=jnp.uint32))
-    first = jnp.where(active, jnp.uint32(1) << root.astype(jnp.uint32), 0)
-    initial = (
-        first, first, jnp.int32(0), jnp.int32(0),
-        jnp.zeros((count,), dtype=jnp.uint32), jnp.asarray(False),
-    )
-    neighbors, free = matching_paths._search_tables(
-        problem, matching, loads, promise_loads, bits
-    )
-    expand = functools.partial(
-        matching_paths._expand_frontier, neighbors, free, bits, active
-    )
-    _, _, endpoint, depth, layers, found = lax.fori_loop(0, count, expand, initial)
-    return endpoint, depth, layers, found
-
-
-def _fixed_apply(problem, matching, loads, promise_loads, path):
-    """Retain the original fixed-length backward assignment walk.
-
-    Args:
-        problem: Scalar card-assignment problem.
-        matching: Existing card assignments.
-        loads: Physical counts of those assignments.
-        promise_loads: Useful counts of those assignments.
-        path: Endpoint, depth, layers, and success from the search.
-
-    Returns:
-        Updated assignments and both copy-count vectors.
-    """
-    # Walk every card position even after the found path has been exhausted.
-    endpoint, depth, layers, found = path
-    count = problem.domains.shape[0]
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(count, dtype=jnp.uint32))
-    flip = functools.partial(
-        matching_paths._flip_path, problem, loads, promise_loads,
-        bits, depth, layers, found,
-    )
-    updated, _, _ = lax.fori_loop(
-        0, count, flip, (matching, endpoint, jnp.asarray(False))
-    )
-    physical, useful = matching_paths._matching_load_deltas(
-        matching, updated, problem.promised
-    )
-    return updated, loads + physical, promise_loads + useful
-
-
-def _fixed_repair(problem, initial, max_repairs):
-    """Retain the original fixed-attempt repair loop for the public oracle.
-
-    Args:
-        problem: Scalar card-assignment problem.
-        initial: Assignments, physical counts, useful counts, and feasibility.
-        max_repairs: Allowed number of missing-card repairs.
-
-    Returns:
-        Repaired assignments, counts, and final feasibility.
-    """
-    # Failed or completed frames still visit the remaining original attempts.
-    def repair(_, state):
-        """Try the first missing card while preserving disabled attempts.
-
-        Args:
-            _: Unused fixed-loop attempt index.
-            state: Assignments, physical counts, useful counts, and feasibility.
-
-        Returns:
-            Updated assignments, counts, and retained feasibility.
-        """
-        # The active flag makes all attempts after failure exact no-ops.
-        matching, loads, useful, feasible = state
-        missing = problem.card_valid & (matching < 0)
-        present = jnp.any(missing)
-        result = matching_paths.augment_matching(
-            problem, matching, loads, useful,
-            jnp.argmax(missing).astype(jnp.int32), feasible & present,
-        )
-        return (*result[:3], feasible & (~present | result[-1]))
-
-    result = lax.fori_loop(0, max_repairs, repair, initial)
-    return (*result[:3], result[-1] & ~jnp.any(problem.card_valid & (result[0] < 0)))
+from tests.src.rl.conventions.h_group.test_copy_grounding import (
+    _assignment_satisfies_capacities,
+    _oracle,
+)
 
 
 def _case(name):
@@ -124,7 +26,7 @@ def _case(name):
     Returns:
         Keyword arguments accepted by the public repair entry point.
     """
-    # The final retained edge disappears, forcing either a short or long search.
+    # Restrict the final old edge so a complete repair must reconsider its peers.
     domains = {
         "direct": [1, 2, 4, 16],
         "chain": [3, 6, 12, 1],
@@ -147,25 +49,63 @@ def _case(name):
     )
 
 
+def assert_frame_matches_assignments(result, inputs, *, enabled=True):
+    """Check every public support mask and the returned witness independently.
+
+    Args:
+        result: One scalar GroundedDomains result from either public entry point.
+        inputs: Domains, validity, capacities, and optional useful-copy bounds.
+        enabled: Whether prior feasibility allows this repair frame to succeed.
+    """
+    # Enumerate only these tiny fixtures, without borrowing the runtime solver.
+    domains = tuple(map(int, inputs["domains"]))
+    valid = tuple(map(bool, inputs["card_valid"]))
+    capacities = tuple(map(int, inputs["capacities"]))
+    promised = tuple(np.broadcast_to(inputs.get("promised", False), len(domains)))
+    upper = tuple(np.broadcast_to(inputs.get("promise_capacities", 1), 25))
+    lower = tuple(np.broadcast_to(inputs.get("promise_minimums", 0), 25))
+    feasible, masks, duplicates = _oracle(
+        domains, valid, capacities, promised, upper, lower
+    )
+    feasible &= enabled
+    assert bool(result.feasible) is bool(feasible)
+    assert result.identity_masks.dtype == jnp.uint32
+    assert result.matching.dtype == jnp.int8
+    np.testing.assert_array_equal(result.identity_masks, masks if feasible else 0)
+    if result.duplicate_identity_masks is not None:
+        assert result.duplicate_identity_masks.dtype == jnp.uint32
+        np.testing.assert_array_equal(
+            result.duplicate_identity_masks, duplicates if feasible else 0
+        )
+
+    # A witness may change with the algorithm, but it must satisfy every bound.
+    matching = result.matching.tolist()
+    if not feasible:
+        assert matching == [-1] * len(domains)
+        return
+    rows = [slot for slot, occupied in enumerate(valid) if occupied]
+    assert all(matching[slot] == -1 for slot, occupied in enumerate(valid) if not occupied)
+    assert all(0 <= matching[slot] < 25 for slot in rows)
+    assert all(domains[slot] & (1 << matching[slot]) for slot in rows)
+    assert _assignment_satisfies_capacities(
+        [matching[slot] for slot in rows], rows, promised, capacities, upper, lower
+    )
+
+
 def _public_results(inputs):
-    """Evaluate fresh support and both sufficient and exhausted repair budgets.
+    """Evaluate fresh grounding and complete repair using the same constraints.
 
     Args:
         inputs: Public repair arguments containing one frame or mixed frames.
 
     Returns:
-        Fresh grounding followed by full-budget and zero-budget repairs.
+        Fresh grounding followed by seeded complete repair.
     """
-    # Compare every published mask and deterministic witness, not just feasibility.
+    # Fresh grounding may recover a previously failed frame; repair may not.
     fresh = {key: value for key, value in inputs.items() if not key.startswith("base_")}
     return (
         copy_grounding.ground_domains(**fresh, project_duplicate_trash=True),
-        copy_grounding.repair_grounding(
-            **inputs, max_repairs=4, project_duplicate_trash=True
-        ),
-        copy_grounding.repair_grounding(
-            **inputs, max_repairs=0, project_duplicate_trash=True
-        ),
+        copy_grounding.repair_grounding(**inputs, project_duplicate_trash=True),
     )
 
 
@@ -173,67 +113,58 @@ def _public_results(inputs):
 @pytest.mark.parametrize(
     "scenario", ["direct", "chain", "saturated", "inactive", "minimum", "mixed"]
 )
-def test_public_grounding_preserves_fixed_loop_witnesses(monkeypatch, scenario):
-    """Compare complete public results with the original fixed-loop schedule.
+def test_public_grounding_matches_complete_assignments(scenario):
+    """Preserve complete support, valid witnesses, and independent failed lanes.
 
     Args:
-        monkeypatch: Fixture temporarily restoring the fixed-loop oracle.
-        scenario: Repair case, including one batch with different search depths.
+        scenario: Repair case, including a batch with different copy constraints.
     """
-    # Mixed frames require completed lanes to retain their exact previous state.
+    # Mixed frames exercise successful, impossible, disabled, and padded lanes.
     names = ["direct", "chain", "saturated", "inactive", "minimum"]
     inputs = (
         _case(scenario) if scenario != "mixed" else
         jax.tree.map(lambda *values: jnp.stack(values), *map(_case, names))
     )
-    jax.clear_caches()
-    actual = jax.jit(_public_results)(inputs)
-    with monkeypatch.context() as reference:
-        reference.setattr(matching_paths, "_find_augmenting_path", _fixed_search)
-        reference.setattr(matching_paths, "_apply_augmenting_path", _fixed_apply)
-        reference.setattr(copy_grounding, "_repair_unmatched", _fixed_repair)
-        # Retrace nested shared solver kernels with the original loop functions.
-        jax.clear_caches()
-        try:
-            expected = jax.jit(lambda values: _public_results(values))(inputs)
-            for observed, original in zip(
-                jax.tree.leaves(actual), jax.tree.leaves(expected)
-            ):
-                np.testing.assert_array_equal(observed, original)
-        finally:
-            jax.clear_caches()
-    if scenario in ("direct", "chain", "minimum"):
-        witnesses = {
-            "direct": [0, 1, 2, 4],
-            "chain": [1, 2, 3, 0],
-            "minimum": [0, 1, -1, -1],
-        }
-        np.testing.assert_array_equal(actual[1].matching, witnesses[scenario])
+    evaluate = jax.jit(_public_results)
+    actual = evaluate(inputs)
+    repeated = evaluate(inputs)
+    for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(repeated)):
+        np.testing.assert_array_equal(left, right)
+
+    # Compare support against enumeration rather than a previous traversal order.
+    for index, name in enumerate(names if scenario == "mixed" else [scenario]):
+        fresh, repaired = (
+            jax.tree.map(lambda value: value[index], actual)
+            if scenario == "mixed" else actual
+        )
+        frame = _case(name)
+        assert_frame_matches_assignments(fresh, frame)
+        assert_frame_matches_assignments(repaired, frame, enabled=name != "inactive")
+        expected = {"direct": [0, 1, 2, 4], "chain": [1, 2, 3, 0]}
+        if name in expected:
+            np.testing.assert_array_equal(repaired.matching, expected[name])
+        if name == "minimum":
+            # This old witness already meets the positive minimum and is retained.
+            np.testing.assert_array_equal(repaired.matching, frame["base_matching"])
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("failure", ("empty-domain", "prior-feasibility"))
 def test_seeded_repairs_preserve_failed_public_sentinels(failure):
-    """Reject impossible rows even when their useful-copy demand can be matched.
+    """Reject impossible or previously failed frames despite satisfiable minima.
 
     Args:
         failure: Empty present-card domain or previously failed frame.
     """
-    # Another promised card can meet the positive minimum in either case, but
-    # reserving that copy cannot make the complete original frame feasible.
+    # Another promised card meeting the minimum cannot repair a contradictory row.
     inputs = _case("minimum")
     if failure == "empty-domain":
         inputs["domains"] = inputs["domains"].at[0].set(jnp.uint32(0))
     else:
         inputs["base_feasible"] = jnp.asarray(False)
-    fresh, full_budget, exhausted_budget = jax.jit(_public_results)(inputs)
+    fresh, repaired = jax.jit(_public_results)(inputs)
 
-    # Fresh grounding may recover an old failed frame; repair must never do so.
+    # A fresh question ignores prior failure, while repair keeps its sentinels.
     assert bool(fresh.feasible) is (failure == "prior-feasibility")
-    for result in (full_budget, exhausted_budget):
-        assert not bool(result.feasible)
-        np.testing.assert_array_equal(result.identity_masks, np.zeros(4, np.uint32))
-        np.testing.assert_array_equal(
-            result.duplicate_identity_masks, np.zeros(4, np.uint32)
-        )
-        np.testing.assert_array_equal(result.matching, np.full(4, -1, np.int8))
+    assert_frame_matches_assignments(fresh, inputs)
+    assert_frame_matches_assignments(repaired, inputs, enabled=False)

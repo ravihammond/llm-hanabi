@@ -53,14 +53,13 @@ def test_repair_preserves_sparse_frame_positions_and_duplicate_support(
     # One promised copy makes the other copy redundant after exact repair.
     result = jax.jit(
         copy_grounding.repair_grounding,
-        static_argnames=("max_repairs", "project_duplicate_trash"),
+        static_argnames=("project_duplicate_trash",),
     )(
         domains.reshape(shape + (3,)),
         valid.reshape(shape + (3,)),
         capacities.reshape(shape + (25,)),
         feasible.reshape(shape),
         old_matching.reshape(shape + (3,)),
-        max_repairs=2,
         promised=jnp.asarray([True, False, False]),
         promise_minimums=minimums.reshape(shape + (25,)),
         project_duplicate_trash=True,
@@ -82,14 +81,9 @@ def test_repair_preserves_sparse_frame_positions_and_duplicate_support(
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("repair_budget", [0, 1])
-def test_minimum_seeding_does_not_spend_the_repair_budget(repair_budget):
-    """Finish minimum assignments before applying the ordinary repair budget.
-
-    Args:
-        repair_budget: Number of additional assignments allowed after seeding.
-    """
-    # The first hand is complete after seeding; only the second needs a repair.
+def test_required_minimums_and_prior_failures_survive_complete_repair():
+    """Satisfy feasible floors without reviving previously failed contexts."""
+    # The second hand needs an extra ordinary card alongside its two suppliers.
     domains = jnp.broadcast_to(jnp.asarray([1, 2, 4], jnp.uint32), (4, 3))
     valid = jnp.asarray([
         [True, True, False], [True, True, True],
@@ -100,19 +94,19 @@ def test_minimum_seeding_does_not_spend_the_repair_budget(repair_budget):
     result = copy_grounding.repair_grounding(
         domains, valid, jnp.ones((4, 25), jnp.int8),
         jnp.asarray([True, True, False, True]),
-        jnp.full((4, 3), -1, jnp.int8), max_repairs=repair_budget,
+        jnp.full((4, 3), -1, jnp.int8),
         promised=jnp.asarray([True, True, False]),
         promise_minimums=minimums,
     )
 
     # Prior failure and impossible minimums must survive the phase transition.
-    assert result.feasible.tolist() == [True, repair_budget == 1, False, False]
+    assert result.feasible.tolist() == [True, True, False, False]
     assert result.matching.tolist() == [
-        [0, 1, -1], [0, 1, 2] if repair_budget else [-1, -1, -1],
+        [0, 1, -1], [0, 1, 2],
         [-1, -1, -1], [-1, -1, -1],
     ]
     assert result.identity_masks.tolist() == [
-        [1, 2, 0], [1, 2, 4] if repair_budget else [0, 0, 0],
+        [1, 2, 0], [1, 2, 4],
         [0, 0, 0], [0, 0, 0],
     ]
 
@@ -136,7 +130,7 @@ def test_minimum_repair_preserves_supplied_integer_types(
     result = copy_grounding.repair_grounding(
         jnp.asarray([3, 3], jnp.uint32), jnp.asarray([True, True]),
         capacities, jnp.asarray(True),
-        jnp.asarray([0, 1], matching_dtype), max_repairs=0,
+        jnp.asarray([0, 1], matching_dtype),
         promised=jnp.asarray([True, True]),
         promise_minimums=jnp.zeros((25,), jnp.int8).at[0].set(1),
     )

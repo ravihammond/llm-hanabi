@@ -127,6 +127,7 @@ def _card(
     masks: Any,
     ready: Any,
     known_trash: Any,
+    note_identities: Any,
     conditions: list,
 ) -> dict:
     """Keep physical truth, literal knowledge, and meanings separate per card.
@@ -138,6 +139,7 @@ def _card(
         masks: Existing authoritative note masks.
         ready: Existing ready Play, Prompt, and Finesse masks.
         known_trash: Established trash result.
+        note_identities: Upstream compact-note candidates, without diagnostics.
         conditions: Paired conditional meanings for this card.
 
     Returns:
@@ -161,6 +163,7 @@ def _card(
         },
         "conditions": conditions,
         "known_trash": bool(known_trash),
+        "note_identities": identity_codes(note_identities),
     }
 
 
@@ -220,6 +223,7 @@ def _hands(
                 evidence.card_note_masks[0, seat, slot],
                 evidence.ready_masks[0, seat, slot],
                 evidence.known_trash_by_card[0, seat, slot],
+                evidence.note_identities[0, seat, slot],
                 conditions.get(int(card_id), []),
             )
             | _literal_knowledge(authority, seat, slot)

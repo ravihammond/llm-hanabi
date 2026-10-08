@@ -60,7 +60,9 @@ def test_identity_evidence_requires_every_active_giver(proof, has_actor, expecte
     ], dtype=jnp.int8), (4, 25, 2))
 
     # Every class uses the same actor filter, including the empty-actor case.
-    evidence = profiler_evidence.profile_evidence(work)
+    evidence = profiler_evidence.profile_evidence(
+        work, jnp.zeros_like(work.discard.known_trash_by_card)
+    )
     masks = [33, 66, 528, 66, 132] if expected else [0] * 5
     assert [int(mask[0, 0]) for mask in evidence.meaning_identities] == masks
     for name in (
@@ -93,7 +95,9 @@ def test_different_giver_justifications_survive_another_rule_veto(blocking_rule)
     work.result = work.result._replace(violations=jnp.asarray([[True]]))
 
     # The final veto does not erase either independently justified interpretation.
-    evidence = profiler_evidence.profile_evidence(work)
+    evidence = profiler_evidence.profile_evidence(
+        work, jnp.zeros_like(work.discard.known_trash_by_card)
+    )
     assert work.result.follows.tolist() == [[False]]
     assert evidence.rule_violations[0, 0, int(blocking_rule)]
     assert [int(mask[0, 0]) for mask in evidence.meaning_identities] == [1, 0, 0, 2, 0]
@@ -129,7 +133,9 @@ def test_irrelevant_views_cannot_add_clue_routes(supplier_view, route_kind):
     )
 
     # Excluded connection facts cannot add a route or a delayed identity.
-    evidence = profiler_evidence.profile_evidence(work)
+    evidence = profiler_evidence.profile_evidence(
+        work, jnp.zeros_like(work.discard.known_trash_by_card)
+    )
     assert [int(mask[0, 0]) for mask in evidence.meaning_identities] == [0, 0, 0, 2, 0]
     for name in ("direct_route", "prompt_route", "finesse_route"):
         assert getattr(evidence, name).tolist() == [[False]]

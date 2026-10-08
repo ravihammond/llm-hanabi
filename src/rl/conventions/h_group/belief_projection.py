@@ -32,6 +32,8 @@ from rl.conventions.h_group import (
     grouped_grounding,
     grouped_query_cache,
     hsm_types,
+    identity_coverage,
+    identity_masks,
     observer_state,
     promise_frames,
     promise_preparation,
@@ -47,11 +49,13 @@ class _PreparedLiteralBoundary(NamedTuple):
         frames: Literal assignment inputs for each observer-owner pair.
         grounded: Exact literal support and witnesses on those same pairs.
         unreachable: Identities made unreachable by the public board.
+        playable: Identities immediately playable on the public board.
     """
 
     frames: promise_frames.AssignmentFrames
     grounded: copy_grounding.GroundedDomains
     unreachable: jax.Array
+    playable: jax.Array
 
 
 class _OwnerBeliefs(NamedTuple):
@@ -498,7 +502,7 @@ def _repair_semantic_support(
 ) -> tuple[
     copy_grounding.GroundedDomains,
     tuple[jax.Array, ...],
-    conditional_finesse.PendingResponses,
+    conditional_finesse._CompactPendingResponses,
 ]:
     """Recheck card assignments after adding kept convention promises.
 
@@ -524,7 +528,7 @@ def _repair_semantic_support(
     # Repair the joint assignments using the shared established promises.
     domains, promised, capacities, minimums, visible, responses, stable = (
         promise_frames.conditioned_frames(
-            state, grid, literal, raw, unreachable[:, None, None],
+            state, grid, literal, raw,
             physical_domains, unreachable,
         )
     )
@@ -539,10 +543,10 @@ def _repair_semantic_support(
         grid.capacities,
         base_feasible & ~reused,
         literal.matching,
-        max_repairs=domains.shape[-1],
         promised=promised,
         promise_capacities=capacities,
         promise_minimums=minimums,
+        publicly_useful_bits=(~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
     )
     # Unchanged literal frames keep the exact witness that repair would retain.
     semantic_support = semantic_support._replace(
@@ -558,6 +562,33 @@ def _repair_semantic_support(
     return semantic_support, constraints, responses
 
 
+def _owner_identity_support(grid, literal, semantic_support, outer):
+    """Separate literal and retained identities for each compatible owner frame.
+
+    Args:
+        grid: Joint owner/observer card geometry.
+        literal: Grounded identities before convention restrictions.
+        semantic_support: Complete compatible convention identities and feasibility.
+        outer: Stored outer-observer seats, with negative values for inactive rows.
+
+    Returns:
+        Literal masks, retained masks, observer feasibility, and active owner frames.
+    """
+    # First recover each owner's hand, then suppress explanations without a witness.
+    stored = outer >= 0
+    hand_size = grid.owner_cards.shape[-1]
+    grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
+    conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
+    grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
+    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
+    observer_feasible = promise_frames.gather_owner(
+        semantic_support.feasible, jnp.clip(outer, 0)
+    )
+    feasible = stored & observer_feasible
+    active = feasible[..., None] & semantic_support.feasible
+    return grounded, conditioned, feasible, active
+
+
 def _project_owner_beliefs(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
@@ -567,8 +598,9 @@ def _project_owner_beliefs(
     trash: jax.Array,
     outer: jax.Array,
     redundancy: tuple[jax.Array, jax.Array],
-    responses: conditional_finesse.PendingResponses,
+    responses: conditional_finesse._CompactPendingResponses,
     grouped: grouped_grounding.GroupedSupport,
+    playable: jax.Array,
 ) -> _OwnerBeliefs:
     """Build owner card notes from the remaining possible assignments.
 
@@ -588,25 +620,22 @@ def _project_owner_beliefs(
             H].
         responses: Conditional and established response records for these views.
         grouped: Supported Route alternatives and explicit repair overflow.
+        playable: Public immediately playable identities shaped [B].
 
     Returns:
         _OwnerBeliefs with literal masks kept separate from trusted masks and
         convention notes enabled only in feasible observer/owner frames.
     """
+    # Keep responses compact while grounding finishes. Later consumers decode
+    # the same original window only after that complete support is available.
+    response_feasible, responses = grouped_grounding.optimization_barrier(
+        (semantic_support.feasible, responses)
+    )
+    semantic_support = semantic_support._replace(feasible=response_feasible)
     # Turn feasible joint support into owner notes and response readiness.
-    stored = outer >= 0
-    hand_size = state.hand_card_ids.shape[2]
-    grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
-    conditioned = _owner_hand_masks(
-        grid, semantic_support.identity_masks, hand_size
+    grounded, conditioned, feasible, active = _owner_identity_support(
+        grid, literal, semantic_support, outer
     )
-    grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
-    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
-    observer_feasible = promise_frames.gather_owner(
-        semantic_support.feasible, jnp.clip(outer, 0)
-    )
-    feasible = stored & observer_feasible
-    active = feasible[..., None] & semantic_support.feasible
     routes, recipient_ready = _response_routes(
         state, conditioned, responses, grouped.candidate_bits)
     raw = card_notes.retain_supported_focus_notes(state, raw, grouped.focus_masks)
@@ -620,6 +649,8 @@ def _project_owner_beliefs(
         trash_identity_masks=trash,
         active=active,
         routes=routes,
+        playable_identity_masks=playable[:, None, None, None],
+        established_live=grouped.established_live,
     )
     # Final owner support determines which recipient ambiguities still exist.
     conditional = conditional_finesse.retain_supported_conditions(
@@ -652,12 +683,8 @@ def _response_routes(state, conditioned, responses, candidate_bits):
     routes = route_projection.project_routes(state, conditioned, candidate_bits)
     # Established meaning can wait; only the public current stage is playable.
     active = conditional_finesse.retained_response_stage(state) == state.route_cursor
-    ready_responses = responses._replace(
-        required_card_ids=jnp.where(
-            active[:, None, None, :],
-            responses.required_card_ids,
-            jnp.int8(hsm_types.MAX_CARDS),
-        )
+    ready_responses = conditional_finesse.retain_required(
+        responses, active[:, None, None, :]
     )
     # Recipient fallbacks establish ordinary plays; blind suppliers owe finesses.
     recipient_ready = None
@@ -775,6 +802,7 @@ def _project_convention_beliefs(
     literal: copy_grounding.GroundedDomains,
     physical_domains: jax.Array,
     unreachable: jax.Array,
+    playable: jax.Array,
     prepared_promises: promise_preparation.PreparedPromises | None,
     query_cache: grouped_query_cache.GroupedQueryCache | None,
     *, project_observer_finesses: bool = False,
@@ -791,6 +819,7 @@ def _project_convention_beliefs(
         literal: Exact literal grounding for those frames.
         physical_domains: Exact physical masks shaped [B, P, H].
         unreachable: Packed public Trash identities shaped [B].
+        playable: Public immediately playable identities shaped [B].
         prepared_promises: Optional bank with unchanged hands, memberships,
             Route cursors, and variant width; guard-only changes are allowed.
         query_cache: Previous completed owner queries at this physical boundary.
@@ -825,22 +854,19 @@ def _project_convention_beliefs(
     grouped, comparisons = grouped_grounding.repair_owner_queries(
         state, grid, literal, physical_domains, unreachable, baseline, comparisons,
         cache=query_cache, project_observer_finesses=project_observer_finesses,
+        baseline_live_roles=identity_coverage.established_positive_roles(
+            state, raw, unreachable,
+            owner_domains=grid.domains[..., state.hand_card_ids.shape[-1]:],
+        ),
     )
-    semantic_support = grouped.grounding
     owner = _project_owner_beliefs(
-        state,
-        grid,
-        literal,
-        semantic_support,
-        raw,
-        unreachable[:, None, None],
-        outer,
+        state, grid, literal, grouped.grounding, raw,
+        unreachable[:, None, None], outer,
         (comparisons[..., 0], comparisons[..., 1]),
-        responses,
-        grouped,
+        responses, grouped, playable,
     )
     cache = grouped_query_cache.capture(state, grouped, comparisons)
-    return cache, (semantic_support, constraints, owner)
+    return cache, (grouped.grounding, constraints, owner)
 
 
 def prepare_literal_boundary(
@@ -873,7 +899,8 @@ def prepare_literal_boundary(
         frames.domains, frames.valid, frames.capacities
     )
     unreachable = trash_semantics.unreachable_identity_mask(fireworks, discards)
-    return _PreparedLiteralBoundary(frames, grounded, unreachable)
+    playable = identity_masks.playable_mask(fireworks)
+    return _PreparedLiteralBoundary(frames, grounded, unreachable, playable)
 
 
 def project_beliefs(
@@ -991,7 +1018,7 @@ def project_prepared_beliefs_with_cache(
         Updated owner-query cache and fresh complete beliefs for the current state.
     """
     # New children gather literal facts by their current physical observer seat.
-    frames, literal_distinct, unreachable = prepared
+    frames, literal_distinct, unreachable, playable = prepared
     outer = state.variant_outer[:, :variant_limit]
     grid = _variant_frames(frames, outer)
     literal = jax.tree.map(
@@ -999,7 +1026,7 @@ def project_prepared_beliefs_with_cache(
     )
     # Every convention-dependent result uses the supplied scratch state.
     query_cache, (semantic_support, constraints, owner) = _project_convention_beliefs(
-        state, grid, literal, physical_domains, unreachable, prepared_promises,
+        state, grid, literal, physical_domains, unreachable, playable, prepared_promises,
         query_cache,
         project_observer_finesses=project_observer_finesses,
     )

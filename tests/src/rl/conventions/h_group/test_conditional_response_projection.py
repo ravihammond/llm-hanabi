@@ -82,3 +82,70 @@ def test_conditional_responses_preserve_empty_frames_in_mixed_batches(scenario):
             alone.required_card_ids,
         ):
             np.testing.assert_array_equal(cards, jnp.full_like(cards, -1))
+
+
+@pytest.mark.jax
+def test_conditional_responses_preserve_multibit_requirements():
+    """Preserve an existing arbitrary mask without narrowing it to one identity."""
+    # The projection contract accepts mask-valued prerequisites. Retaining both
+    # bits protects it from storage changes that assume singleton identities.
+    state, _, grid, domains, physical = _response_inputs("active")
+    state = state.replace(
+        route_prerequisite_identity_masks=state.route_prerequisite_identity_masks
+        .at[0, 0, 0].set(jnp.uint32(3)),
+    )
+    responses = jax.jit(conditional_finesse.project_pending)(
+        state, grid, domains, physical
+    )
+    conditional = np.asarray(responses.conditional.identity_masks)
+    assert np.any(conditional == 3)
+
+    # Every emitted record still describes exactly the two original identities;
+    # absent records retain zero, including any frame without a sole supplier.
+    for masks in (conditional, np.asarray(responses.required_identity_masks)):
+        assert masks.dtype == np.uint32
+        assert np.all((masks == 0) | (masks == 3))
+
+
+@pytest.mark.jax
+def test_conditional_and_required_responses_preserve_independent_presence():
+    """Keep an earlier sole supplier beside a later same-owner condition."""
+    # Both original candidates belong to the same owner, but only the first
+    # still fits either required identity. Preserve both existing annotations.
+    full = int(hsm_types.FULL_IDENTITY_MASK)
+    state, grid, literal, physical, _ = cases._projection_inputs(
+        cases._Case("overlapping-responses", domains=(3, 4, 7),
+                    guards=(full, full, full))
+    )
+    state = cases._install_group(
+        state, 0, (0, 1), 0, hsm_types.RouteKind.CONDITIONAL_FINESSE
+    )
+    state = state.replace(
+        route_prerequisite_identity_masks=state.route_prerequisite_identity_masks
+        .at[0, 0, 0].set(jnp.uint32(3)),
+    )
+    responses = jax.jit(conditional_finesse.project_pending)(
+        state, grid, literal.identity_masks, physical
+    )
+    frame = (0, 0, 0, 0)
+    assert int(responses.conditional.card_ids[frame]) == 1
+    assert int(responses.conditional.blocker_card_ids[frame]) == 0
+    assert int(responses.conditional.identity_masks[frame]) == 3
+    assert int(responses.required_card_ids[frame]) == 0
+    assert int(responses.required_identity_masks[frame]) == 3
+    assert bool(responses.required_present[frame])
+
+    # The supplier is a blind responder, not the focus. Role filtering must
+    # leave the recipient role empty, including an empty slot's negative ID.
+    lookup_state = state.replace(
+        hand_card_ids=state.hand_card_ids.at[0, 0, -1].set(-1)
+    )
+    recipient = conditional_finesse.response_hand_masks(lookup_state, responses, finesse=False)
+    blind = conditional_finesse.response_hand_masks(lookup_state, responses, finesse=True)
+    np.testing.assert_array_equal(recipient, jnp.zeros_like(recipient))
+    expected = jnp.zeros_like(blind).at[0, 0, 0, 0].set(jnp.uint32(3))
+    np.testing.assert_array_equal(blind, expected)
+    # Selecting either role cannot erase the original requirement or its note.
+    np.testing.assert_array_equal(
+        responses.required_identity_masks[frame], jnp.uint32(3)
+    )

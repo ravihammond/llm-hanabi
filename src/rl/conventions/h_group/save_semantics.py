@@ -283,7 +283,7 @@ def save_principle_lanes(
     supported = (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS) != 0
     heights = view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
     playable = identity_masks.playable_membership(view.public_fireworks)
-    trash = trash_semantics.trash_identity_membership(view, pre.focus_card_id)
+    trash = trash_semantics.expendable_identity_membership(view, pre.focus_card_id)
     remaining = copy_grounding.public_copy_capacities(
         view.public_fireworks, view.public_discards
     )

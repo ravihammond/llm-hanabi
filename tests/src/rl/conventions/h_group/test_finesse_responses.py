@@ -9,6 +9,7 @@ import jaxmarl
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import rule_hierarchy
 from rl.conventions.h_group import hsm_types
@@ -68,7 +69,7 @@ def _add_white_response(state, kind):
         State with the independent white connection in Route one.
     """
     # Both responses belong to the actor's original interpretation.
-    return state.replace(
+    return candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, 1].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 1].set(8),
         route_identity_mask=state.route_identity_mask.at[0, 1].set(1 << 16),

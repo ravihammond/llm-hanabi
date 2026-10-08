@@ -96,7 +96,7 @@ def completed_focus_masks(view, pre, plan, geometry, context):
     valid &= (context.remaining_useful_mask[:, None] & color & ~reserved) == 0
     focus = geometry.card_ids == pre.focus_card_id[:, None]
     sides = geometry.touched & ~focus
-    trash = trash_semantics.trash_identity_mask(view, geometry.card_ids)
+    trash = trash_semantics.expendable_identity_mask(view, geometry.card_ids)
     remaining = geometry.recipient_identity_masks & ~trash
     covered = (remaining[:, None] & ~reserved[..., None]) == 0
     complete = valid & jnp.all(~sides[:, None] | covered, axis=-1)

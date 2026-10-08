@@ -8,13 +8,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_relationships
+from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
+from tests.src.rl.conventions.h_group import semantic_test_fixtures as semantic_cases
 from tests.src.rl.conventions.h_group import test_grouped_omission_reuse as cases
 from tests.src.rl.conventions.h_group import test_redundancy_projection as projection_cases
 
@@ -39,7 +45,7 @@ def _restricted_queries(scenario):
     active = jnp.asarray((True, True, True, False))
     matching = jnp.broadcast_to(literal.matching[0, 0, 0], domains.shape)
     baseline = copy_grounding.repair_grounding(
-        domains, valid, capacities, active, matching, max_repairs=domains.shape[-1]
+        domains, valid, capacities, active, matching
     )
     query = query_frames.MatchingQuery(
         jnp.zeros((4, 2), jnp.int32), jnp.zeros((4,), jnp.int32),
@@ -189,7 +195,7 @@ def _prefix_outcome_queries():
     )
 
     # R4 needs R2 followed by R3, with two original candidates only for R2.
-    state = state.replace(
+    state = candidate_storage.update(state,
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 3),
         route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(2),
         route_prerequisite_identity_masks=(
@@ -370,7 +376,7 @@ def test_query_support_preserves_original_cards_after_stable_id_renaming(scenari
     ):
         cards = getattr(program.state, name)
         fields[name] = jnp.where(cards >= 0, 49 - cards, -1).astype(cards.dtype)
-    renamed = program.replace(state=program.state.replace(**fields))
+    renamed = program.replace(state=candidate_storage.update(program.state, **fields))
 
     # Reversing the registry sends the first supplier to ID 49 without changing
     # any card's hand position, literal knowledge, route role, or original order.
@@ -385,3 +391,114 @@ def test_query_support_preserves_original_cards_after_stable_id_renaming(scenari
         np.testing.assert_array_equal(actual[0].identity_masks[0, :3], (rank_two, rank_two, 1 << 2))
     else:
         np.testing.assert_array_equal(actual[0].feasible, (True, True, False, False))
+
+
+def _h4_occurrence_query(bundle=False):
+    """Prepare an observer cohort with unsorted IDs spanning both source words.
+
+    Args:
+        bundle: Whether to retain a structured conjunction instead of one table.
+
+    Returns:
+        Complete arguments for an owner-distinct production repair query.
+    """
+    # This controlled registry tests retained grammar, not a reconstructed game.
+    # Visible rank twos/threes leave all three R1/Y1 copies in the joint frame.
+    hands = {0: (0, 5, 5, 10), 1: (0, 0, 15, 20),
+             2: (1, 6, 11, 16), 3: (2, 7, 12, 17)}
+    authority = semantic_cases.authority_boundary(4, hands, fireworks=(0, 0, 0, 0, 0))
+    machine = h_group.HSM(game_topology.Topology.standard(4))
+    state = machine.initialize(authority).replace(hand_card_ids=jnp.asarray([
+        [(40, 2, 33, 7), (8, 9, 10, 11), (12, 13, 14, 15), (16, 17, 18, 19)]
+    ], jnp.int8))
+    sources = jnp.zeros((1, 4, 4), jnp.bool_).at[0, 0].set(True)
+    excluded = jnp.zeros_like(sources).at[0, 0, 2].set(True)
+    # At most one original observer card can be R1, and ID33 cannot supply it.
+    # Source order is [2,7,33,40], independently of the current hand-slot order.
+    # A separate observer's contradictory record shares this removal block;
+    # selecting observer zero must retain its own clause without mixing either.
+    if bundle:
+        limits = jnp.broadcast_to(jnp.asarray([1, 3, 0, 0]), (1, 4, 4)).at[0, 2, 0].set(-1)
+        exclusions = jnp.zeros((1, 4, 4, 4), jnp.bool_).at[..., 0].set(excluded)
+        state = identity_relationships.insert_count_limits(
+            state, jnp.asarray([20], jnp.int32), jnp.asarray([1], jnp.int32),
+            jnp.asarray([[1, 1 << 5, 0, 0]], jnp.uint32), sources, limits,
+            jnp.asarray([[True, False, True, False]]), excluded_sources=exclusions,
+        )
+    else:
+        state = identity_relationships.insert_count_limit(
+            state, jnp.asarray([20], jnp.int32), jnp.asarray([1], jnp.int32),
+            jnp.asarray([1], jnp.uint32), sources,
+            jnp.asarray([[1, 4, -1, 4]], jnp.int32),
+            jnp.asarray([[True, False, True, False]]), excluded_sources=excluded,
+        )
+    assert not bool(state.capacity_overflow[0])
+    state = grouped_grounding.select_query_bank(state, jnp.int32(0), jnp.int32(0))
+    a, b, c, d, e = (1 << identity for identity in (0, 5, 10, 15, 20))
+    domains = jnp.asarray(
+        [a | b, a | b, a | b, a | c, a | b, a | b, d, e], jnp.uint32,
+    )[None, None, None]
+    physical = jnp.uint32(1) << jnp.asarray(tuple(hands.values()), jnp.uint32)[None]
+    capacities = hsm_types.IDENTITY_COPY_COUNTS
+    for visible in (hands[2], hands[3]):
+        capacities = capacities.at[jnp.asarray(visible)].add(-1)
+    frame = promise_frames.AssignmentFrames(
+        domains, jnp.ones_like(domains, jnp.bool_), capacities[None, None, None],
+        state.hand_card_ids[:, 0, None, None], state.hand_card_ids[:, 1, None, None],
+        jnp.ones((1, 1, 1), jnp.bool_),
+    )
+    literal = copy_grounding.ground_domains(frame.domains, frame.valid, frame.capacities)
+    return state, frame, literal, physical, jnp.zeros((1,), jnp.uint32), jnp.int32(1)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("bundle", [False, True], ids=["table", "bundle"])
+@pytest.mark.parametrize("identities,expected", [
+    pytest.param((0, 5, 5, 10, 0, 0, 15, 20), True, id="later-word-upper-half"),
+    pytest.param((0, 5, 5, 10, 0, 5, 15, 20), True, id="first-word-upper-half"),
+    pytest.param((0, 5, 5, 10, 5, 0, 15, 20), True, id="later-word-lower-half"),
+    pytest.param((5, 5, 5, 0, 0, 0, 15, 20), True, id="fourth-outer-coordinate"),
+    pytest.param((0, 5, 5, 0, 0, 5, 15, 20), False, id="two-original-suppliers"),
+    pytest.param((5, 5, 0, 10, 0, 5, 15, 20), False, id="excluded-middle-stable-id"),
+])
+def test_h4_occurrence_relations_preserve_owner_distinct_assignments(bundle, identities, expected):
+    """Check exact cohort constraints through the retained-record compiler.
+
+    Args:
+        bundle: Whether the original constraints use a structured conjunction.
+        identities: A physically feasible complete eight-card assignment.
+        expected: Whether the original observer quota and exclusion both hold.
+    """
+    # Pin hypotheses only. Owner R1s lie beyond the observer's four source bits
+    # and must remain unrestricted even across occurrence-word boundaries.
+    state, frame, _, physical, unreachable, owner = _h4_occurrence_query(bundle)
+    domains = (jnp.uint32(1) << jnp.asarray(identities, jnp.uint32))[None, None, None]
+    frame = frame._replace(domains=domains)
+    literal = copy_grounding.ground_domains(domains, frame.valid, frame.capacities)
+    assert bool(literal.feasible[0, 0, 0])
+    result = grouped_grounding.repair_query_frame(
+        state, frame, literal, physical, unreachable, owner,
+    )
+    assert not bool(result.overflow)
+    assert bool(result.grounding.feasible) == expected
+    if expected:
+        assert result.grounding.identity_masks.tolist() == domains[0, 0, 0].tolist()
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("bundle", [False, True], ids=["table", "bundle"])
+def test_h4_occurrence_relations_preserve_complete_supported_marginals(bundle):
+    """Keep the quota relational while excluding its designated original card.
+
+    Args:
+        bundle: Whether the original constraints use a structured conjunction.
+    """
+    # Every unexcluded observer card can individually be R1, including ID7 in
+    # the fourth slot. Neither owner slot belongs to the observer's cohort.
+    result = grouped_grounding.repair_query_frame(*_h4_occurrence_query(bundle))
+    assert not bool(result.overflow)
+    assert bool(result.grounding.feasible)
+    a, b, c, d, e = (1 << identity for identity in (0, 5, 10, 15, 20))
+    assert result.grounding.identity_masks.tolist() == [
+        a | b, a | b, b, a | c, a | b, a | b, d, e,
+    ]

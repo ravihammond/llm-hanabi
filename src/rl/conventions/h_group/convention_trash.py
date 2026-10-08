@@ -22,27 +22,8 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_coverage
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import promise_frames
+from rl.conventions.h_group import promise_ledger
 from rl.conventions.h_group import promise_preparation
-
-
-def _target_masks(identity_masks, duplicate_masks, target, useful_eligible):
-    """Select ordinary and useful target support from exact card masks.
-
-    Args:
-        identity_masks: Supported identities on joint frame-card coordinates.
-        duplicate_masks: Identities unable to supply another useful copy.
-        target: Occupied matching positions containing the queried card.
-        useful_eligible: Identities this target may supply as useful.
-
-    Returns:
-        Packed ordinary and useful masks with a final size-two axis.
-    """
-    # Target selection and eligibility are identical for repaired and reused support.
-    ordinary = mask_reductions.union(jnp.where(target, identity_masks, 0), axis=-1)
-    useful = mask_reductions.union(
-        jnp.where(target, identity_masks & ~duplicate_masks, 0), axis=-1
-    ) & useful_eligible
-    return jnp.stack((ordinary, useful), axis=-1)
 
 
 def _target_support(
@@ -59,6 +40,10 @@ def _target_support(
     literal_support_complete: jax.Array | bool = False,
     weak_masks: jax.Array | None = None,
     visible_weak: jax.Array | int = 0,
+    publicly_useful_bits: jax.Array | None = None,
+    independent_support_safe: jax.Array | bool = True,
+    independent_sources: jax.Array | int = 0,
+    established_positive: jax.Array | bool = False,
 ) -> jax.Array:
     """Find the target identities that remain possible and useful.
 
@@ -70,10 +55,10 @@ def _target_support(
     Args:
         domains: Packed candidate identities shaped [..., frame_cards].
         promised: Useful-promise flags on the same frame-card coordinates.
-        target: Target positions on the same coordinates, excluding absent
-            cards.
-        useful_eligible: Packed identities permitted for target promotion,
-            [...].
+        target: One occupied target per query on the same coordinates; ignore
+            duplicate SELF padding and absent cards.
+        useful_eligible: Raw packed target eligibility [...], before support
+            projection. The absence comparison retains only live identities.
         valid: Present-card flags on frame-card coordinates.
         capacities: Physical-copy bounds shaped [..., 25].
         promise_capacities: Useful-copy upper bounds, each zero or one, [...,
@@ -86,50 +71,52 @@ def _target_support(
             already have complete ordinary support.
         weak_masks: Optional independent weak-positive identities on card axes.
         visible_weak: Exact visible weak-positive identities on frame axes.
+        publicly_useful_bits: Packed public live identities on frame axes; None
+            treats every identity as live.
+        independent_support_safe: Positions belonging to the modeled owner's
+            hand, excluding borrowed deductions about a different observer.
+        independent_sources: Original literal and retained unary source domains.
+        established_positive: Qualified same-choice live-role certificates.
 
     Returns:
         Uint32 masks shaped [..., 2], ordered ordinary then additional-useful
-        support. All target positions are ORed together; failed frames
-        contribute zero. useful_eligible must exclude remaining positive-minimum
-        identities for an unpromised target, so promotion cannot rescue an
-        infeasible frame.
+        support. Failed frames and absent targets contribute zero. Original
+        strong flags and useful floors remain in both queries, so an unpromised
+        target cannot rescue an existing supplier obligation.
     """
-    # Useful-copy capacities are zero or one. For an unpromised target,
-    # compile_promises excludes remaining positive-minimum identities from
-    # useful_eligible. Promotion therefore cannot rescue an infeasible ordinary
-    # frame; exact nonduplicate support gives the useful counterfactual.
+    # Ordinary support can reuse exact literal masks. Absence has its own raw
+    # query so neither a projected baseline nor target promotion defines it.
     reused = feasible & literal_support_complete
+    # Removing a meaning can reopen every card's assignment alternatives.
     result = copy_grounding.repair_grounding(
-        domains,
-        valid,
-        capacities,
-        feasible & ~reused,
-        matching,
-        # Removing a meaning can reopen every card's assignment alternatives.
-        max_repairs=domains.shape[-1],
+        domains, valid, capacities, feasible & ~reused, matching,
         promised=promised,
         promise_capacities=promise_capacities,
         promise_minimums=minimums,
-        project_duplicate_trash=True,
-    )
-    # Without hidden useful promises, promotion only needs a remaining useful
-    # slot. Visible promised copies still close their identities through the caps.
-    available_useful = mask_reductions.union(
-        jnp.where(promise_capacities > 0, hsm_types.IDENTITY_BITS, 0), axis=-1
+        publicly_useful_bits=publicly_useful_bits,
     )
     support = jnp.where(reused[..., None], domains, result.identity_masks)
-    duplicates = jnp.where(
-        reused[..., None], domains & ~available_useful[..., None],
-        result.duplicate_identity_masks,
+    ordinary = mask_reductions.union(jnp.where(target & valid, support, 0), axis=-1)
+    # Reused frames deliberately skipped the repair above. Their original
+    # feasibility still enables the independent absence query.
+    absence = identity_coverage.absence_support(
+        domains, valid, capacities, promised, promise_capacities, minimums,
+        feasible, matching, target, useful_eligible, weak_masks, visible_weak,
+        publicly_useful_bits,
+        independent_coverage=identity_coverage.independent_source_coverage(
+            support, valid, target, capacities, self_frame=independent_support_safe,
+            established_positive=established_positive,
+            public_trash=0 if publicly_useful_bits is None else ~publicly_useful_bits[..., None],
+            source_domains=independent_sources,
+            problem=copy_grounding.GroundingProblem(
+                domains, valid, capacities, promised, promise_capacities, minimums,
+                hsm_types.FULL_IDENTITY_MASK if publicly_useful_bits is None else publicly_useful_bits,
+            ),
+            matching=jnp.where(reused[..., None], matching, result.matching),
+            feasible=feasible & (reused | result.feasible),
+        ),
     )
-    compared = _target_masks(support, duplicates, target, useful_eligible)
-    if weak_masks is not None:
-        absence = identity_coverage.refine_absence(
-            domains, valid, capacities, promised, promise_capacities, minimums,
-            feasible, matching, target, compared[..., 1], weak_masks, visible_weak,
-        )
-        compared = compared.at[..., 1].set(absence)
-    return compared
+    return jnp.stack((ordinary, absence), axis=-1)
 
 
 def _target_comparison_geometry(
@@ -196,18 +183,13 @@ def _prepare_omitted_owner(
         leading axes. Keep matching outside the owner mapping so independent
         frames can be repaired together.
     """
-    # This comparison needs one modeled frame; all physical hands stay visible.
+    # Keep public owner clues before narrowing the query to its two hidden hands.
+    owner_domains = grid.domains[..., state.hand_card_ids.shape[-1]:]
     grid = jax.tree.map(lambda values: values[:, :, owner, None], grid)
     literal = jax.tree.map(lambda values: values[:, :, owner, None], literal)
     domains, promised, capacities, minimums, visible, _, _ = (
         promise_frames.conditioned_frames(
-            state,
-            grid,
-            literal,
-            raw,
-            unreachable[:, None, None],
-            physical_domains,
-            unreachable,
+            state, grid, literal, raw, physical_domains, unreachable,
             omitted_card_ids=card_ids,
             modeled_owners=owner,
         )
@@ -219,12 +201,12 @@ def _prepare_omitted_owner(
     literal_support_complete = copy_grounding.literal_support_is_complete(
         domains, promised, minimums, grid.valid, literal.identity_masks
     )
-    weak_masks, visible_weak = identity_coverage.weak_sources(
-        state, grid, raw, physical_domains, owner
+    weak_masks, visible_weak, independent, roles = identity_coverage.weak_sources(
+        state, grid, raw, physical_domains, owner, public_trash=unreachable,
+        owner_domains=owner_domains,
     )
     return (
-        domains[:, :, 0],
-        promised[:, :, 0],
+        domains[:, :, 0], promised[:, :, 0],
         target,
         eligible,
         grid.valid[:, :, 0],
@@ -236,6 +218,11 @@ def _prepare_omitted_owner(
         literal_support_complete[:, :, 0],
         weak_masks[:, :, 0],
         visible_weak[:, :, 0],
+        jnp.broadcast_to(
+            (~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None], feasible.shape
+        ),
+        ~grid.distinct[:, :, 0],
+        independent[:, :, 0], roles[:, :, 0],
     )
 
 
@@ -273,6 +260,7 @@ def prepare_redundancy_baseline(
     """
     # Share the original witnesses while omitting each target's own promises.
     batch_size, variants, owners, hand_size = grid.owner_cards.shape
+    ledger = promise_preparation.omission_ledger(state, variants, prepared_promises)
     empty = jnp.zeros(
         (batch_size, variants, owners, hand_size, 2), dtype=jnp.uint32
     )
@@ -288,9 +276,8 @@ def prepare_redundancy_baseline(
     def compare_slot(slot, masks):
         """Fill in the identity comparisons for one hand slot.
 
-        Get the promises with this slot's card left out for each owner. Run the
-        owner comparisons together and put their possible and useful identity
-        sets into the slot's result entries.
+        Derive and consume the promises for one omitted card at a time, then
+        put each owner's possible and useful identities into the result bank.
 
         Args:
             slot: Scalar hand-slot index visited by the fixed-bound loop.
@@ -299,15 +286,28 @@ def prepare_redundancy_baseline(
         Returns:
             Updated baseline masks with this slot's comparisons filled in.
         """
-        # Compare every owner's card with the same slot's own meaning removed.
-        raw = promise_preparation.omitted_slot_promises(
-            state, variants, slot, prepared_promises
+        def compare_owner(values):
+            """Consume one omitted card's constraints before returning support.
+
+            Args:
+                values: Owner seat and the target's Stable Card ID in each game.
+
+            Returns:
+                Ordinary and absence support on the original variant axes.
+            """
+            # Keep the exact omission rule, including the absent-card sentinel.
+            owner, omitted = values
+            raw = promise_ledger.derive_promises(ledger, omitted)
+            return _target_support(*prepare(slot, owner, omitted, raw))
+
+        # Consume each owner's complete constraints before preparing the next.
+        # Only its two support words survive into the shared result bank.
+        compared = jax.lax.map(
+            compare_owner,
+            (jnp.arange(owners),
+             jnp.moveaxis(state.hand_card_ids[:, :, slot], 1, 0)),
         )
-        arguments = jax.vmap(
-            functools.partial(prepare, slot), in_axes=(0, 1, 0), out_axes=2
-        )(jnp.arange(owners), state.hand_card_ids[:, :, slot], raw)
-        # Repair all owners together after assembling their independent frames.
-        compared = _target_support(*arguments)
+        compared = jnp.moveaxis(compared, 0, 2)
         return masks.at[..., slot, :].set(compared)
 
     return jax.lax.fori_loop(0, hand_size, compare_slot, empty)

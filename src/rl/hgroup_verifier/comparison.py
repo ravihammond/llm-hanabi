@@ -72,6 +72,8 @@ def compare_value(
     expected: object,
     actual: object,
     path: str = "",
+    *,
+    ignored_fields: frozenset[str] = frozenset(),
 ) -> Iterator[Mismatch]:
     """Report complete typed differences without coercing approved values.
 
@@ -79,9 +81,10 @@ def compare_value(
         expected: Literal value parsed from approved JSON.
         actual: Fresh value from the shared semantic projection.
         path: Location of this value within its game or boundary.
+        ignored_fields: Exact dictionary keys to skip at every nesting level.
 
     Yields:
-        Every differing field. Primitive lists are one field; lists containing
+        Every non-excluded differing field. Primitive lists are one field; lists containing
         records retain index paths so individual semantic changes remain clear.
     """
 
@@ -90,10 +93,10 @@ def compare_value(
         int(index) if index else key
         for key, index in re.findall(r"([^.\[\]]+)|\[(\d+)\]", path)
     )
-    yield from _compare(expected, actual, path, coordinates)
+    yield from _compare(expected, actual, path, coordinates, ignored_fields)
 
 
-def _compare(expected, actual, path, coordinates) -> Iterator[Mismatch]:
+def _compare(expected, actual, path, coordinates, ignored_fields) -> Iterator[Mismatch]:
     """Carry literal key coordinates alongside the established display path.
 
     Args:
@@ -101,18 +104,19 @@ def _compare(expected, actual, path, coordinates) -> Iterator[Mismatch]:
         actual: Freshly generated value.
         path: Human-readable field path.
         coordinates: Literal keys and integer array positions for JSON navigation.
+        ignored_fields: Exact dictionary keys excluded from comparison.
 
     Yields:
-        Every exact typed difference, in deterministic key and array order.
+        Every non-excluded typed difference, in deterministic key and array order.
     """
     # Booleans and numbers are different kinds of facts despite Python equality.
     if type(expected) is not type(actual):
         yield Mismatch(path, expected, actual, coordinates)
         return
 
-    # Compare the full key union, retaining absence rather than filling defaults.
+    # Skip excluded keys before reading values, including absent or differently typed ones.
     if isinstance(expected, dict):
-        for key in sorted(expected.keys() | actual.keys()):
+        for key in sorted((expected.keys() | actual.keys()) - ignored_fields):
             child_path = (
                 (f"{path}.{key}" if path else str(key))
                 if re.fullmatch(r"[A-Za-z_]\w*", key)
@@ -123,6 +127,7 @@ def _compare(expected, actual, path, coordinates) -> Iterator[Mismatch]:
                 actual.get(key, MISSING),
                 child_path,
                 (*coordinates, key),
+                ignored_fields,
             )
         return
 
@@ -144,6 +149,7 @@ def _compare(expected, actual, path, coordinates) -> Iterator[Mismatch]:
                 actual[index] if index < len(actual) else MISSING,
                 f"{path}[{index}]",
                 (*coordinates, index),
+                ignored_fields,
             )
         return
     if expected != actual:

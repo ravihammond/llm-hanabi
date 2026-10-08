@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import rule_hierarchy
@@ -117,7 +118,7 @@ def _established_alternative_after_wait():
     candidates = state.route_candidate_card_ids.at[0, 0, 0, :2].set(
         jnp.asarray([7, 11], dtype=jnp.int8)
     ).at[0, 1, 0, 0].set(1)
-    state = state.replace(
+    state = candidate_storage.update(state,
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(jnp.asarray([1, 12], dtype=jnp.int8)),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
             jnp.asarray([4096, 8659208], dtype=jnp.uint32)
@@ -207,7 +208,7 @@ def _establish_independent_white_response(state):
     focus = state.hand_card_ids[0, 2, 2]
 
     # Original IDs retain both meanings when Bob's hand later compacts.
-    return state.replace(
+    return candidate_storage.update(state,
         route_variant_bits=state.route_variant_bits.at[0, row].set(
             memberships
         ),

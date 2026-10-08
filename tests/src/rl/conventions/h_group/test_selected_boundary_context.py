@@ -12,6 +12,7 @@ from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import good_touch_semantics
+from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import selected_evaluation
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as semantic_cases
 
@@ -36,10 +37,20 @@ def _action_specific_context(state, prepared, legal, initial):
     pre = action_projection.build_pre(views, actions, legal[:, None])
     grounding = action_projection.action_grounding(views, pre, legal[:, None].shape)
     active = jnp.where(initial, views.variant_active.reshape(-1), pre.active)
-    return good_touch_semantics.good_touch_context(
-        pre.view.replace(grounding=grounding), pre.replace(active=active),
+    view = pre.view.replace(grounding=grounding)
+    pre = pre.replace(active=active)
+    context = good_touch_semantics.good_touch_context(
+        view, pre,
         variant_count=views.variant_active.shape[1],
     )
+    # Include the current permission contract on the action-specific geometry.
+    # Both paths must agree on these facts as well as the original card fields.
+    context = context.replace(established_play_cards=(
+        play_semantics.established_play_permissions(view, views.variant_active.shape[1])
+    ))
+    return context.replace(actor_play_proof_masks=(
+        play_semantics.agreed_actor_play_masks(view, pre, context)
+    ))
 
 
 def _uncertain_one_boundary(initial):

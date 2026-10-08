@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
@@ -194,7 +195,9 @@ def _profile_catalogue(
             project_observer_finesses=True,
         )
         return profiler_evidence.ProfiledClassification(
-            work.result, profiler_evidence.profile_evidence(work)
+            work.result, profiler_evidence.profile_evidence(
+                work, authority_lib.literal_clued_slots(engine)
+            )
         )
 
     return batching.map_games(classify, state, authority, action_ids, legal_mask)

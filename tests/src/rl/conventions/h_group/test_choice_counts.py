@@ -167,7 +167,7 @@ def test_complete_choices_preserve_interleaved_weighted_route_order(case):
 
     # Every original connector keeps its place, even across holes and other groups.
     for routes, restrictions in expected:
-        selected, local, feasible, counts = decode(cursor)
+        selected, local, feasible, counts, _ = decode(cursor)
         assert jnp.flatnonzero(selected).tolist() == routes
         assert local.tolist() == restrictions
         assert bool(feasible)

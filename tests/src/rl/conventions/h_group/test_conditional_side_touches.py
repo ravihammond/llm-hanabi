@@ -175,10 +175,10 @@ def test_rank_three_clue_preserves_donald_b3(
 def test_rank_three_clue_preserves_recipient_and_finesse_meanings(
     rank_three_views: hsm_types.SafeProjection,
 ) -> None:
-    """Check the G2 Finesse, waiting G3 Play, and Trash side card.
+    """Check the G2 Finesse, waiting G3 Play, and expendable side card.
 
     Read Cathy and Emily's notes from their own surviving views. Check Cathy's
-    ready G2 Finesse, Emily's waiting G3 focus, and the side card's fully Trash
+    ready G2 Finesse, Emily's waiting G3 focus, and the side card's fully expendable
     possibilities without new useful meanings.
 
     Args:
@@ -186,7 +186,7 @@ def test_rank_three_clue_preserves_recipient_and_finesse_meanings(
             rank-three clue.
     """
 
-    # Inspect the same clue’s recipient and supplier meanings, including the Trash side
+    # Inspect the same clue's recipient and supplier meanings, including its expendable side
     # card.
     green_two, green_three = 1 << 11, 1 << 12
     cathy_notes, cathy_ready = semantic_cases.observer_card_notes(
@@ -206,7 +206,8 @@ def test_rank_three_clue_preserves_recipient_and_finesse_meanings(
     side = emily_notes[4, 2]
     grounded = int(side[hsm_types.CardNoteKind.GROUNDED])
     assert grounded != 0
-    assert grounded & ~int(side[hsm_types.CardNoteKind.TRASH]) == 0
+    expendable = int(side[hsm_types.CardNoteKind.TRASH] | side[hsm_types.CardNoteKind.DUPLICATED])
+    assert grounded & ~expendable == 0
     assert int(side[hsm_types.CardNoteKind.GOOD_TOUCH]) == 0
     assert int(side[hsm_types.CardNoteKind.PLAY]) == 0
     assert int(side[hsm_types.CardNoteKind.PROMPT]) == 0
@@ -312,7 +313,7 @@ def test_side_promise_depends_on_hidden_older_copy(old_identity: int) -> None:
     """Check both side-card meanings despite the donor's hidden identity.
 
     Apply the clue with either physical blue donor and inspect Bob's surviving
-    interpretations. Check that B3 donors make the side Trash, B4 donors keep it
+    interpretations. Check that B3 donors make the side Duplicated, B4 donors keep it
     useful, and all interpretations keep the G3 focus.
 
     Args:
@@ -335,7 +336,7 @@ def test_side_promise_depends_on_hidden_older_copy(old_identity: int) -> None:
         jnp.all(notes[redundant, 1, hsm_types.CardNoteKind.GOOD_TOUCH] == 0)
     )
     assert bool(
-        jnp.all(notes[redundant, 1, hsm_types.CardNoteKind.TRASH] & (1 << 22))
+        jnp.all(notes[redundant, 1, hsm_types.CardNoteKind.DUPLICATED] & (1 << 22))
     )
     assert bool(
         jnp.all(notes[useful, 1, hsm_types.CardNoteKind.GOOD_TOUCH] & (1 << 22))
@@ -901,9 +902,10 @@ def test_completion_keeps_focus_and_side_meanings_in_the_same_interpretation():
     side_support = views.semantic_identity_masks[0, connected, 2, 2]
     assert bool(jnp.all(side_support != 0))
     assert bool(jnp.all((side_support & (1 << 24)) == 0))
-    assert bool(jnp.all(
-        (side_support & ~notes[connected, 2, hsm_types.CardNoteKind.TRASH]) == 0
-    ))
+    expendable = notes[connected, 2, hsm_types.CardNoteKind.TRASH] | notes[
+        connected, 2, hsm_types.CardNoteKind.DUPLICATED
+    ]
+    assert bool(jnp.all((side_support & ~expendable) == 0))
     assert not bool(jnp.any(views.card_notes.ready_masks[0, recipient, 2, 3]))
 
 

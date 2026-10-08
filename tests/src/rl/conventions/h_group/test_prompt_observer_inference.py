@@ -44,8 +44,8 @@ def test_good_touch_transfers_knowledge_without_a_retained_route():
     notes, _ = semantic_test_fixtures.observer_card_notes(views, 0)
     assert int(notes[0, 0, hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 7
     assert int(notes[1, 0, hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 6
-    # Omitting Bob's own fact reopens Alice's Y2, so Bob's Y3 is not proven Trash.
-    assert not int(notes[1, 0, hsm_types.CardNoteKind.TRASH]) & (1 << 7)
+    # Omitting Bob's own fact reopens Alice's Y2, so Bob's Y3 is not Duplicated.
+    assert not int(notes[1, 0, hsm_types.CardNoteKind.DUPLICATED]) & (1 << 7)
     assert not bool(jnp.any(views.capacity_overflow))
 
 
@@ -107,8 +107,11 @@ def test_prompt_skips_only_independently_excluded_cards(independent, strong):
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(0),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1 << 9),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(int(independent)),
-        good_touch_requires_useful_copy=(
-            state.good_touch_requires_useful_copy.at[0, 0].set(strong)
+        good_touch_evidence_kind=(
+            state.good_touch_evidence_kind.at[0, 0].set(
+                int(hsm_types.EvidenceKind.STRONG_POSITIVE) if strong
+                else int(hsm_types.EvidenceKind.WEAK_POSITIVE)
+            )
         ),
     )
 

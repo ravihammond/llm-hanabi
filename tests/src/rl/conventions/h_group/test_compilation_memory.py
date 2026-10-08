@@ -24,14 +24,17 @@ from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import compilation
 from rl.hsm_profiler import runtime as runtime_lib
 
-# Each of the 64 bounded Route rows now retains one byte for its clue group.
-_COMPACT_STATE_BYTE_CEILING = 5_400 + 64
-_EXPECTED_STATE_BYTES = {2: 5_420, 3: 5_425, 4: 5_042, 5: 5_046}
+# Packed prerequisites and removal-indexed relationship clauses stay compact.
+_PERSISTENT_STATE_BYTE_LIMIT = 10_000
+_EXPECTED_STATE_BYTES = {2: 6_668, 3: 7_473, 4: 7_890, 5: 8_694}
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("num_players", (2, 3, 4, 5))
 @pytest.mark.parametrize("catalogue", [False, True], ids=["selected", "catalogue"])
-def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> None:
+def test_single_game_runtime_buffers_remain_in_kilobytes(
+    catalogue: bool, num_players: int,
+) -> None:
     """Keep one game's compiled temporary storage below 600 decimal kilobytes.
 
     Compile the production HSM operation and inspect the compiler's
@@ -39,10 +42,11 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
 
     Args:
         catalogue: Whether to inspect the full profiled action catalogue.
+        num_players: Standard player count selecting the compiled hand geometry.
     """
-    # Measure the real HSM interfaces with the five-player hand geometry.
-    environment, authority = _reset_batch(5, 1)
-    machine = h_group.HSM(game_topology.Topology.standard(5))
+    # Every standard geometry must meet the same independent storage ceilings.
+    environment, authority = _reset_batch(num_players, 1)
+    machine = h_group.HSM(game_topology.Topology.standard(num_players))
     state = machine.initialize(authority)
     if catalogue:
         raw = jax.tree.map(lambda value: value[0], authority)
@@ -52,10 +56,24 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
         )
     else:
         compiled = compilation.compile_selected_step(machine, state, authority)
-    memory = compiled.memory_analysis()
+    _assert_compiled_memory(
+        compiled, state, num_players, "catalogue" if catalogue else "selected"
+    )
 
-    # The strict KB gate applies to runtime arrays, not Python or machine code.
+
+def _assert_compiled_memory(compiled, state, num_players, operation) -> None:
+    """Report actual compiler buffers and enforce each game's memory limits.
+
+    Args:
+        compiled: Executable whose compiler reports the allocated runtime buffers.
+        state: Persistent HSM arrays with a leading independent-game dimension.
+        num_players: Standard player count identifying this executable's geometry.
+        operation: Selected update or complete catalogue being measured.
+    """
+    # Keep the complete allocation visible; divide only by the number of games.
+    memory = compiled.memory_analysis()
     assert memory is not None
+    batch_size = int(state.early_game_active.shape[0])
     sizes = {
         "arguments": memory.argument_size_in_bytes,
         "outputs": memory.output_size_in_bytes,
@@ -63,9 +81,18 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
         "aliases": memory.alias_size_in_bytes,
         "generated_code": memory.generated_code_size_in_bytes,
     }
-    assert sizes["arguments"] < 1_000_000 and sizes["outputs"] < 1_000_000, sizes
-    assert memory.temp_size_in_bytes < 600_000, sizes
-    assert _bytes_per_game(state) < 6_000
+    temporary_per_game = sizes["temporaries"] / batch_size
+    persistent_per_game = _bytes_per_game(state)
+    print({"players": num_players, "operation": operation, "games": batch_size,
+           **sizes, "temporary_bytes_per_game": temporary_per_game,
+           "persistent_bytes_per_game": persistent_per_game})
+
+    # Aliasing and generated code never reduce the measured temporary allocation.
+    assert all(size >= 0 for size in sizes.values()), sizes
+    assert sizes["arguments"] / batch_size < 1_000_000, sizes
+    assert sizes["outputs"] / batch_size < 1_000_000, sizes
+    assert temporary_per_game < 600_000, sizes
+    assert persistent_per_game < _PERSISTENT_STATE_BYTE_LIMIT, persistent_per_game
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
@@ -129,8 +156,8 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
         )
         observed.append(_bytes_per_game(state))
 
+    assert max(observed) < _PERSISTENT_STATE_BYTE_LIMIT, observed
     assert observed == list(_EXPECTED_STATE_BYTES.values())
-    assert max(observed) <= _COMPACT_STATE_BYTE_CEILING
     assert "semantic_identity_masks" not in state.__dataclass_fields__
     assert "matching" not in state.__dataclass_fields__
 
@@ -169,10 +196,10 @@ def test_belief_projection_is_independent_of_action_width() -> None:
 
     assert one.grounded_masks.shape == (1, 32, 5, 4)
     assert one.semantic_identity_masks.shape == (1, 32, 5, 4)
-    assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
+    assert one.card_notes.masks.shape == (1, 32, 5, 4, 10)
     assert bool(
         jnp.any(
-            one.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)] & (1 << 20)
+            one.card_notes.masks[..., int(hsm_types.CardNoteKind.DUPLICATED)] & (1 << 20)
         )
     )
     assert one.grounding.subject_capacities.shape == (1, 32, 25)
@@ -223,8 +250,8 @@ def test_1024_selected_games_execute_as_one_batched_jax_call(
     """Check a compiled selected step over 1,024 games.
 
     Play one card in each game and compile their shared HSM update. Run the
-    executable, inspect its memory report, and check per-game result shapes
-    without storage overflow.
+    executable, enforce the same per-game memory limits as one game, and check
+    result shapes without storage overflow.
 
     Args:
         num_players: Player count selecting the standard hand and action
@@ -248,21 +275,13 @@ def test_1024_selected_games_execute_as_one_batched_jax_call(
     machine = h_group.HSM(topology)
     state = machine.initialize(before)
     legal = jnp.ones((batch_size,), dtype=jnp.bool_)
-    compiled = (
-        jax.jit(machine.step_selected)
-        .lower(state, before, after, selected, legal, dones["__all__"])
-        .compile()
-    )
-    memory = compiled.memory_analysis()
-
+    # Use the same compiler policy as the production profiler and live runtime.
+    compiled = compilation.compile_selected_step(machine, state, before)
     result = jax.block_until_ready(
         compiled(state, before, after, selected, legal, dones["__all__"])
     )
 
-    assert memory is not None
-    assert memory.generated_code_size_in_bytes >= 0
-    assert memory.argument_size_in_bytes >= 0
-    assert memory.alias_size_in_bytes >= 0
+    _assert_compiled_memory(compiled, state, num_players, "selected")
     assert result.follows.shape == (batch_size,)
     assert result.violations.shape == (batch_size,)
     assert result.capacity_overflow.shape == (batch_size,)

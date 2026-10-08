@@ -184,7 +184,7 @@ def _project_cases(
     domains, valid, promised, capacities, maximums, minimums = arrays
     project = jax.jit(functools.partial(
         copy_grounding.repair_grounding,
-        max_repairs=domains.shape[-1], project_duplicate_trash=duplicates,
+        project_duplicate_trash=duplicates,
     ))
     result = project(
         domains, valid, capacities, feasible,
@@ -219,7 +219,7 @@ def test_grounded_support_matches_complete_assignments(duplicates: bool) -> None
 @pytest.mark.jax
 def test_failed_witness_cannot_publish_grounded_support() -> None:
     """Keep failed earlier matching work from publishing any otherwise valid edge."""
-    # Exact feasibility must not override the caller's bounded-repair gate.
+    # Exact feasibility must not override the caller's prior failed context.
     cases = _problems(True)
     supported, duplicates = _project_cases(
         cases, True, jnp.zeros(len(cases), dtype=jnp.bool_)

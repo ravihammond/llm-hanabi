@@ -16,6 +16,7 @@ import jaxmarl
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -622,7 +623,7 @@ def _response_boundary(response=hsm_types.RouteKind.FINESSE):
         authority
     )
     prerequisite_masks = state.route_prerequisite_identity_masks
-    state = state.replace(
+    state = candidate_storage.update(state,
         early_game_active=jnp.zeros_like(state.early_game_active),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(9),
