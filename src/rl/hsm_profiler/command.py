@@ -14,7 +14,7 @@ from .output import (
     resolve_capture_target,
     write_capture,
 )
-from .performance import mark_command_start
+from .performance import finish_imports, mark_command_start, mark_import_start
 
 
 def confirm_replacement(message: str) -> bool:
@@ -145,6 +145,7 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
         from .computation import computation
 
         # Configure and observe only the process performing the calculation.
+        mark_import_start()
         with computation():
             status = run(config)
 
@@ -184,10 +185,10 @@ def run(config: ProfilerConfig) -> int:
     # Load calculation modules only when this process runs the workload.
     from . import boundary_inspection, presentation, rollout_timing
 
+    finish_imports()
     if config.inspect_boundary:
         return publish(
             presentation.boundary_result(boundary_inspection.inspect_boundary(config)),
             config.json_output,
         )
-    result = rollout_timing.time_rollout(config)
-    return publish({"text": result["text"], "document": result}, config.json_output)
+    return publish(rollout_timing.time_rollout(config), config.json_output)

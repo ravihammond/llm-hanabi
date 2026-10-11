@@ -17,6 +17,7 @@ from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import route_store
 from rl.conventions.h_group import trash_semantics
+from tests.src.rl.conventions.h_group.discard_test_support import saved_two_boundary
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as cases
 from tests.src.rl.conventions.h_group import test_discard_inference as discard_cases
 from tests.src.rl.conventions.h_group.finesse_connection_test_support import complete_deck
@@ -378,7 +379,7 @@ def _saved_card_actor_query(state, authority):
 @pytest.mark.jax
 def test_original_discarder_models_the_receivers_learned_identity():
     """Retain Bob's public deduction when Alice subsequently models his hand."""
-    machine, authority, state = discard_cases._saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     before = _saved_card_actor_query(state, authority)
     assert not bool(before.overflow)
     assert bool(before.grounding.feasible)

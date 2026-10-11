@@ -15,6 +15,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import query_frames
@@ -63,13 +64,15 @@ def ordinary_query_feasibility(grounding, applies, feasible):
     return feasible & ~(applies & conditional)
 
 
-def _repair_query(program, query, *, feasibility_only=False):
+def _repair_query(program, query, *, feasibility_only, self_hand_size, self_question):
     """Repair one restricted frame through every retained explanation.
 
     Args:
         program: Shared original Route, fact, and visible-card bank.
         query: One scalar matching query in canonical frame order.
         feasibility_only: Static request for existence without a support union.
+        self_hand_size: Static real-hand width for the shared query family.
+        self_question: Shared phase selecting SELF or foreign numerical geometry.
 
     Returns:
         Grounded support or Boolean feasibility, followed by traversal overflow.
@@ -81,7 +84,8 @@ def _repair_query(program, query, *, feasibility_only=False):
     result = grouped_grounding.repair_query_frame(
         bank, prepared.frame, prepared.witness, program.physical[game][None],
         program.unreachable[game][None], query.owner,
-        feasibility_only=feasibility_only,
+        demand=QueryDemand.EXISTS if feasibility_only else QueryDemand.SELF_SUPPORT,
+        self_hand_size=self_hand_size, self_question=self_question,
     )
     return result if feasibility_only else (result.grounding, result.overflow)
 
@@ -113,21 +117,30 @@ def repair_queries(program, query, baseline, *, feasibility_only=False):
     )
     required = conditional_query_mask(program, flattened.coordinates) & flattened.feasible
 
-    def repair(row):
+    def repair(row, *, self_hand_size, self_question):
         """Visit an enabled original frame without expanding its Route bank.
 
         Args:
             row: Flattened matching query index.
+            self_hand_size: Static real-hand width for the shared query family.
+            self_question: Hand phase shared by every mapped game.
 
         Returns:
             Complete matching support and capacity status for this query.
         """
         # The schedule visits only enabled rows; the retained bank remains shared.
         selected = jax.tree.map(lambda value: value[row], flattened)
-        return _repair_query(program, selected, feasibility_only=feasibility_only)
+        return _repair_query(
+            program, selected, feasibility_only=feasibility_only, self_hand_size=self_hand_size,
+            self_question=self_question,
+        )
 
-    repaired = grounding_batches.map_active_rows(
-        repair, required, (ordinary, jnp.zeros((size,), dtype=jnp.bool_)),
+    coordinates = flattened.coordinates
+    outer = program.state.variant_outer[coordinates[:, 0], coordinates[:, 1]]
+    repaired = grounding_batches.map_query_families(
+        repair, required, flattened.owner == outer,
+        (ordinary, jnp.zeros((size,), dtype=jnp.bool_)),
+        hand_size=program.state.hand_card_ids.shape[-1],
     )
     return jax.tree.map(
         lambda value: value.reshape(shape + value.shape[1:]), repaired

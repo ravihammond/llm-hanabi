@@ -28,13 +28,12 @@ from rl.conventions.h_group import (
     conditional_finesse,
     convention_trash,
     copy_grounding,
-    group_choices,
     grouped_grounding,
     grouped_query_cache,
     hsm_types,
     identity_coverage,
     identity_masks,
-    observer_state,
+    owner_grounding,
     promise_frames,
     promise_preparation,
     route_projection,
@@ -537,16 +536,12 @@ def _repair_semantic_support(
     reused = base_feasible & copy_grounding.literal_support_is_complete(
         domains, promised, minimums, grid.valid, literal.identity_masks
     )
-    semantic_support = copy_grounding.repair_grounding(
-        domains,
-        grid.valid,
-        grid.capacities,
-        base_feasible & ~reused,
-        literal.matching,
-        promised=promised,
-        promise_capacities=capacities,
-        promise_minimums=minimums,
-        publicly_useful_bits=(~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
+    problem = copy_grounding.GroundingProblem(
+        domains, grid.valid, grid.capacities, promised, capacities, minimums,
+        (~unreachable & hsm_types.FULL_IDENTITY_MASK)[:, None, None],
+    )
+    semantic_support = copy_grounding.repair_hand_frames(
+        problem, base_feasible & ~reused, literal.matching, self_frames=~grid.distinct,
     )
     # Unchanged literal frames keep the exact witness that repair would retain.
     semantic_support = semantic_support._replace(
@@ -784,15 +779,14 @@ def _ordinary_literal(state, literal):
         literal: Full literal support and witnesses for each observer-owner frame.
 
     Returns:
-        The same literal facts with conditional observers' baseline repairs disabled.
+        Original facts with only guaranteed-to-be-replaced baseline repairs disabled.
     """
-    # Complete grouped queries start from the original literal witness and replace
-    # both normal support and every present target's comparison for these observers.
+    # Grouped queries retain their own original witnesses. Skip only answers
+    # they will replace, while preserving every ordinary result in an empty bank.
     variants = literal.feasible.shape[1]
-    pending = group_choices.pending_membership_union(state, state.route_variant_bits)
-    conditional = observer_state.variant_membership(pending[:, None], variants)[..., 0]
-    conditional &= state.variant_outer[:, :variants] >= 0
-    return literal._replace(feasible=literal.feasible & ~conditional[..., None])
+    replaced = owner_grounding.required_owner_repairs(state, variants)
+    replaced &= owner_grounding.has_retained_constraints(state)[:, None, None]
+    return literal._replace(feasible=literal.feasible & ~replaced)
 
 
 @functools.partial(jax.jit, static_argnames=("project_observer_finesses",))
@@ -851,7 +845,7 @@ def _project_convention_beliefs(
         prepared_promises=prepared_promises,
     )
     # One scalar traversal keeps normal meanings separate from target omissions.
-    grouped, comparisons = grouped_grounding.repair_owner_queries(
+    grouped, comparisons = owner_grounding.repair_owner_queries(
         state, grid, literal, physical_domains, unreachable, baseline, comparisons,
         cache=query_cache, project_observer_finesses=project_observer_finesses,
         baseline_live_roles=identity_coverage.established_positive_roles(
@@ -867,6 +861,49 @@ def _project_convention_beliefs(
     )
     cache = grouped_query_cache.capture(state, grouped, comparisons)
     return cache, (grouped.grounding, constraints, owner)
+
+
+def _ground_literal_families(frames, hand_size):
+    """Solve fixed SELF and foreign families before restoring owner coordinates.
+
+    Args:
+        frames: Literal frames indexed by game, observer and modeled owner.
+        hand_size: Static number of slots in each physical hand.
+
+    Returns:
+        Complete grounding on the unchanged semantic two-hand frame layout.
+    """
+    # Diagonal questions have one hidden hand. Every off-diagonal question has
+    # two; their numerical widths are fixed before any game-specific work runs.
+    games, players = frames.valid.shape[:2]
+    seats = jnp.arange(players, dtype=jnp.int32)
+    other_owners = (seats[:, None] + jnp.arange(1, players)) % players
+    own = copy_grounding.ground_domains(
+        frames.domains[:, seats, seats], frames.valid[:, seats, seats],
+        frames.capacities[:, seats, seats], self_hand_size=hand_size,
+    )
+    foreign = copy_grounding.ground_domains(
+        frames.domains[:, seats[:, None], other_owners],
+        frames.valid[:, seats[:, None], other_owners],
+        frames.capacities[:, seats[:, None], other_owners],
+    )
+
+    def restore(own_values, foreign_values):
+        """Put both complete families back into their original owner positions.
+
+        Args:
+            own_values: One-hand results indexed by game and observer.
+            foreign_values: Other-owner results indexed by game and observer.
+
+        Returns:
+            One result field covering every original observer-owner coordinate.
+        """
+        # The two families cover every coordinate exactly once, including holes.
+        values = jnp.zeros((games, players, players) + own_values.shape[2:], own_values.dtype)
+        values = values.at[:, seats, seats].set(own_values)
+        return values.at[:, seats[:, None], other_owners].set(foreign_values)
+
+    return jax.tree.map(restore, own, foreign)
 
 
 def prepare_literal_boundary(
@@ -895,9 +932,7 @@ def prepare_literal_boundary(
     frames = _literal_frame_grid(
         state, owner_domains, physical_domains, public_capacities
     )
-    grounded = copy_grounding.ground_domains(
-        frames.domains, frames.valid, frames.capacities
-    )
+    grounded = _ground_literal_families(frames, state.hand_card_ids.shape[-1])
     unreachable = trash_semantics.unreachable_identity_mask(fireworks, discards)
     playable = identity_masks.playable_mask(fireworks)
     return _PreparedLiteralBoundary(frames, grounded, unreachable, playable)

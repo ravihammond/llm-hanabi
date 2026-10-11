@@ -83,15 +83,16 @@ def _repair_literal_witness(pre, grounding, domains, applies):
     reused = feasible & ~applies & jnp.all(
         grounding.recipient_promise_minimums == 0, axis=-1
     )
-    repaired = copy_grounding.repair_grounding(
+    problem = copy_grounding.GroundingProblem(
         domains, grounding.recipient_valid, grounding.recipient_capacities,
-        feasible & ~reused, grounding.recipient_matching,
-        promised=grounding.recipient_promised,
-        promise_capacities=grounding.recipient_promise_capacities,
-        promise_minimums=grounding.recipient_promise_minimums,
-        publicly_useful_bits=query_frames.publicly_useful_bits(
+        grounding.recipient_promised, grounding.recipient_promise_capacities,
+        grounding.recipient_promise_minimums, query_frames.publicly_useful_bits(
             grounding.program, grounding.query_coordinates
         ),
+    )
+    repaired = copy_grounding.repair_hand_frames(
+        problem, feasible & ~reused, grounding.recipient_matching,
+        self_frames=~jnp.any(grounding.recipient_valid[..., domains.shape[-1] // 2:], axis=-1),
     )
 
     # Disabled or infeasible rows retain the repair's zero and unmatched sentinels.

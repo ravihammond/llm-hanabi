@@ -626,11 +626,10 @@ def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
     state = _insert_play_route(_state(), 1, 1)
     state = state.replace(
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(0),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1 << 1),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
+        variant_guard_masks=state.variant_guard_masks.at[0, 0, 0].set(1 << 1),
     )
-    observer_domains = jnp.zeros((1, 2, 10), dtype=jnp.uint32)
-    observer_domains = observer_domains.at[0, 0, 0].set(1 << 1)
 
     supported = observer_state.condition_revealed_variants(
         state,
@@ -638,7 +637,6 @@ def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
         removed_slot=jnp.asarray([0], dtype=jnp.int8),
         revealed_identity=jnp.asarray([1], dtype=jnp.int8),
         accepted=jnp.asarray([True]),
-        observer_domains=observer_domains,
         variant_limit=2,
     )
 
@@ -648,7 +646,6 @@ def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
         removed_slot=jnp.asarray([0], dtype=jnp.int8),
         revealed_identity=jnp.asarray([0], dtype=jnp.int8),
         accepted=jnp.asarray([True]),
-        observer_domains=observer_domains,
         variant_limit=2,
     )
 
@@ -881,16 +878,16 @@ def test_public_prompt_progress_preserves_both_supported_memberships() -> None:
 
 
 @pytest.mark.jax
-def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
-    """Check that advancing a Prompt drops an unavailable view.
+def test_prompt_advance_preserves_dormant_shared_membership() -> None:
+    """Keep a dormant interpretation's connection through public Prompt progress.
 
     Share a route between two variants but mark only the first as available for
     projection. Play the first candidate with the wrong identity and require the
-    route to advance its candidate index with only the available membership.
+    route to advance without deleting the other interpretation's focus condition.
     """
 
-    # Advance the shared Prompt and inspect removal of the interpretation that can no
-    # longer project it.
+    # Inactive SELF support cannot disprove another owner's retained explanation.
+    # The public wrong identity advances the original candidate window for both.
     base = _state()
     state = _connection_route(base, (0, 1)).replace(
         variant_outer=base.variant_outer.at[0, 1].set(0),
@@ -906,7 +903,7 @@ def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
         jnp.asarray([[True, False]]),
     )
 
-    assert int(advanced.route_variant_bits[0, 0]) == 1
+    assert int(advanced.route_variant_bits[0, 0]) == 3
     assert int(advanced.route_candidate_indices[0, 0, 0]) == 1
 
 

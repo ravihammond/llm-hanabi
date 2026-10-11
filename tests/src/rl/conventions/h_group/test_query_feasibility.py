@@ -9,20 +9,141 @@ import numpy as np
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import semantic_queries
-from tests.src.rl.conventions.h_group import semantic_test_fixtures as semantic_cases
 from tests.src.rl.conventions.h_group import test_grouped_omission_reuse as cases
 from tests.src.rl.conventions.h_group import test_redundancy_projection as projection_cases
+from tests.src.rl.conventions.h_group import test_query_demands as query_cases
+
+
+def _mixed_semantic_inputs():
+    """Keep different own-card facts beside foreign, own and disabled questions.
+
+    Returns:
+        Two original banks, public facts, reordered queries and literal baselines.
+    """
+    # A trusted earlier removal left one known supplier: R2 in the first game,
+    # R1 in the second. Both literal hands permit those independently known facts.
+    state, grid, literal, physical, unreachable = query_cases._owner_phase_inputs()
+    sources = jnp.zeros_like(state.hand_card_ids, jnp.bool_).at[:, 0, 0].set(True)
+    state = identity_relationships.insert_coverage(
+        state, jnp.full((2,), 49, jnp.int32), jnp.ones((2,), jnp.int32),
+        jnp.asarray([2, 1], jnp.uint32), sources,
+        jnp.broadcast_to(jnp.asarray([True, False]), (2, 2)),
+    )
+    owners = jnp.asarray([1, 0, 1], jnp.int32)
+    active = jnp.broadcast_to(jnp.asarray([True, True, False]), (2, 3))
+    domains, valid, capacities = (
+        value[:, 0, owners] for value in (grid.domains, grid.valid, grid.capacities)
+    )
+    matching = literal.matching[:, 0, owners]
+    queries = query_frames.MatchingQuery(
+        jnp.zeros((2, 3, 2), jnp.int32), jnp.broadcast_to(owners, (2, 3)),
+        domains, valid, capacities, active, matching,
+    )
+    baseline = copy_grounding.GroundedDomains(
+        jnp.where(active[..., None], domains, jnp.uint32(0)), active,
+        jnp.where(active[..., None], matching, jnp.int8(-1)),
+    )
+    return state, physical, unreachable, queries, baseline
+
+
+def _assert_mixed_semantic_answers(result, existence_only, enabled):
+    """Check known identities and assignments independently of the query solver.
+
+    Args:
+        result: Public semantic answers and their overflow flags.
+        existence_only: Whether this request returns feasibility alone.
+        enabled: Questions whose original literal baseline is feasible.
+    """
+    # Every enabled question has a known complete explanation. Each disabled
+    # question instead keeps its deliberately empty literal baseline.
+    support, overflow = result
+    feasible = support if existence_only else support.feasible
+    np.testing.assert_array_equal(feasible, enabled)
+    np.testing.assert_array_equal(overflow, False)
+    if existence_only:
+        return
+    # The second game's R1 remains possible beside its other R1. Foreign cards
+    # stay occupied, while SELF padding contributes no card or identity.
+    expected = np.asarray([
+        [[2, 1, 4, 8, 16, 32, 64, 128, 256, 512], [2, 1, 4, 8, 16, 0, 0, 0, 0, 0], [0] * 10],
+        [[1, 1, 4, 8, 16, 32, 64, 128, 256, 512], [1, 1, 4, 8, 16, 0, 0, 0, 0, 0], [0] * 10],
+    ], np.uint32)
+    matching = np.asarray([
+        [[1, 0, 2, 3, 4, 5, 6, 7, 8, 9], [1, 0, 2, 3, 4, -1, -1, -1, -1, -1], [-1] * 10],
+        [[0, 0, 2, 3, 4, 5, 6, 7, 8, 9], [0, 0, 2, 3, 4, -1, -1, -1, -1, -1], [-1] * 10],
+    ], np.int8)
+    np.testing.assert_array_equal(
+        support.identity_masks, np.where(enabled[..., None], expected, np.uint32(0)),
+    )
+    np.testing.assert_array_equal(
+        support.matching, np.where(enabled[..., None], matching, np.int8(-1)),
+    )
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("existence_only", (False, True))
+def test_mixed_semantic_queries_keep_each_games_hidden_hands(existence_only):
+    """Keep complete own and foreign answers independent across mapped games.
+
+    Args:
+        existence_only: Whether this caller needs complete feasibility alone.
+    """
+    inputs = jax.jit(_mixed_semantic_inputs)()
+
+    def query(state, physical, unreachable, requests, baseline):
+        """Ask the public query boundary about each game's original constraints.
+
+        Args:
+            state: This game's retained interpretations and card history.
+            physical: Visible identities in the original player coordinates.
+            unreachable: Identities that can no longer be played.
+            requests: Own-hand, foreign-hand and disabled questions in original order.
+            baseline: Literal answers retained when a question is disabled.
+
+        Returns:
+            This game's requested answers and overflow flags, with its game axis.
+        """
+        # The outer map supplies one game's facts; only its local question axis
+        # is removed before entering the public semantic-query interface.
+        program = hsm_types.GroundingProgram(state, physical, unreachable)
+        result = semantic_queries.repair_queries(
+            program, jax.tree.map(lambda value: value[0], requests),
+            jax.tree.map(lambda value: value[0], baseline),
+            feasibility_only=existence_only,
+        )
+        return jax.tree.map(lambda value: value[None], result)
+
+    operation = jax.jit(lambda *values: batching.map_games(query, *values))
+    result = jax.block_until_ready(operation(*inputs))
+    _assert_mixed_semantic_answers(result, existence_only, np.asarray([
+        [True, True, False], [True, True, False],
+    ]))
+    reordered = jax.block_until_ready(operation(*jax.tree.map(lambda value: value[::-1], inputs)))
+    for actual, original in zip(jax.tree.leaves(reordered), jax.tree.leaves(result), strict=True):
+        np.testing.assert_array_equal(actual, original[::-1])
+    # Now each game requests a different hand family. A neighbour starting a
+    # shared phase must not replace this game's disabled baseline.
+    enabled = jnp.asarray([[True, False, False], [False, True, False]])
+    requests = inputs[3]._replace(feasible=enabled)
+    baseline = copy_grounding.GroundedDomains(
+        jnp.where(enabled[..., None], inputs[4].identity_masks, jnp.uint32(0)),
+        enabled, jnp.where(enabled[..., None], inputs[4].matching, jnp.int8(-1)),
+    )
+    separated = jax.block_until_ready(operation(*inputs[:3], requests, baseline))
+    _assert_mixed_semantic_answers(separated, existence_only, np.asarray(enabled))
 
 
 def _restricted_queries(scenario):
@@ -312,10 +433,11 @@ def _repair_empty_incoming_queries(program, queries):
             cards, jnp.zeros((2, cards.size), jnp.uint32),
             jnp.zeros((1,), jnp.uint32), cards[0],
             jnp.ones((2, cards.size), jnp.bool_),
+            self_hand_size=cards.size,
         )
         expected = grouped_grounding.repair_query_frame(
             bank, frame, literal, physical, unreachable, query.owner,
-            feasibility_only=True,
+            demand=QueryDemand.EXISTS,
         )
         return incoming, expected
 
@@ -402,6 +524,9 @@ def _h4_occurrence_query(bundle=False):
     Returns:
         Complete arguments for an owner-distinct production repair query.
     """
+    # Load real-engine fixtures only for questions that construct an engine state.
+    from tests.src.rl.conventions.h_group import semantic_test_fixtures as semantic_cases
+
     # This controlled registry tests retained grammar, not a reconstructed game.
     # Visible rank twos/threes leave all three R1/Y1 copies in the joint frame.
     hands = {0: (0, 5, 5, 10), 1: (0, 0, 15, 20),

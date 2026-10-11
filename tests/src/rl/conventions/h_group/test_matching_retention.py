@@ -172,7 +172,14 @@ def _assert_public_results(cases: list[_RepairCase]) -> None:
             assert matching[row] == [-1] * 4
             continue
 
-        assert tuple(matching[row]) in solutions, (row, case, matching[row])
+        # Rank complete worlds by the documented card-order preference: retain
+        # that card's old identity when possible, then take the lowest identity.
+        # This oracle selects among enumerated worlds without the solver's cuts.
+        canonical = min(solutions, key=lambda assignment: tuple(
+            (identity != previous, identity)
+            for identity, previous in zip(assignment, case.previous)
+        ))
+        assert tuple(matching[row]) == canonical, (row, case, matching[row], canonical)
         masks = [0] * 4
         for assignment in solutions:
             for card, identity in enumerate(assignment):

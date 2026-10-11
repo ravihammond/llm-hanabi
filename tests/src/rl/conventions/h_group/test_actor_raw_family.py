@@ -16,6 +16,8 @@ from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import route_prescriptions
+from rl.conventions.h_group import route_store
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as cases
 from tests.src.rl.conventions.h_group.finesse_connection_test_support import complete_deck
 
@@ -57,26 +59,26 @@ def _raw_actor_family_boundary():
     return machine, authority, state
 
 
-def _receiver_blue_five(authority):
-    """Substitute a compatible receiver card without changing public facts.
+def _receiver_card(authority, identity):
+    """Exchange a receiver card with an undrawn copy of another identity.
 
     Args:
-        authority: Physical boundary with Bob's original unrevealed R5.
+        authority: Physical boundary with Bob's original unrevealed card.
+        identity: Compatible replacement identity still available in the deck.
 
     Returns:
-        Boundary with Bob's B5 exchanged against the undrawn deck's B5.
+        Boundary with exact deck multiplicities and unchanged public facts.
     """
-    # Preserve exact deck multiplicities in both pre-event and post-event
-    # counterfactuals. The revealed R1 and current draw stay unchanged.
+    # Exchange actual cards instead of creating another physical copy. Neither
+    # the public reveal nor the next draw belongs to this counterfactual swap.
     deck_ids = jnp.argmax(authority.deck[0].reshape(-1, 25), axis=-1)
     available = jnp.arange(deck_ids.size) >= authority.num_cards_dealt[0]
-    candidates = available & (deck_ids == 24)
-    assert int(jnp.sum(candidates)) == 1
+    candidates = available & (deck_ids == identity)
+    assert bool(jnp.any(candidates))
     slot = int(jnp.argmax(candidates))
-    assert jnp.array_equal(authority.player_hands[0, 1, 0], cases.card(4))
     return authority.replace(
-        player_hands=authority.player_hands.at[0, 1, 0].set(cases.card(24)),
-        deck=authority.deck.at[0, slot].set(cases.card(4)),
+        player_hands=authority.player_hands.at[0, 1, 0].set(cases.card(identity)),
+        deck=authority.deck.at[0, slot].set(authority.player_hands[0, 1, 0]),
     )
 
 
@@ -106,27 +108,37 @@ def _alice_target_support(machine, authority, state):
 
 
 @pytest.mark.jax
-def test_unrelated_public_play_preserves_counterfactual_actor_meaning():
-    """Keep a raw actor branch that a compatible receiver assignment revives."""
+@pytest.mark.parametrize("actor", [2, 0], ids=["another-player", "same-player"])
+def test_unrelated_public_play_preserves_counterfactual_actor_meaning(actor):
+    """Keep a raw actor branch that a compatible receiver assignment revives.
+
+    Args:
+        actor: Cathy playing R1, or Alice publicly misplaying her known R2.
+    """
     machine, authority, state = _raw_actor_family_boundary()
+    authority = authority.replace(cur_player_idx=(
+        jnp.zeros_like(authority.cur_player_idx).at[0, actor].set(1)
+    ))
     assert _alice_target_support(machine, authority, state) == 1 << 9
-    counterfactual = _receiver_blue_five(authority)
+    counterfactual = _receiver_card(authority, 24)
     assert _alice_target_support(machine, counterfactual, state) == (1 << 4) | (1 << 9)
 
-    # Cathy publicly plays her known R1. Neither uncertain five is revealed,
-    # clued, moved, or consumed, and the replacement draw is another R1.
-    after, update = cases.selected_turn(state, authority, 5, num_players=3)
-    assert update.follows.tolist() == [True]
-    assert update.violations.tolist() == [False]
+    # Neither uncertain five is revealed, clued, moved, or consumed. Alice's
+    # known R2 misplay is a violation and supplies no trusted convention clue;
+    # its public reveal cannot disprove her unrelated five-card explanation.
+    action = 5 if actor == 2 else 6
+    after, update = cases.selected_turn(state, authority, action, num_players=3)
+    assert update.follows.tolist() == [actor == 2]
+    assert update.violations.tolist() == [actor != 2]
     assert update.capacity_overflow.tolist() == [False]
-    assert jnp.array_equal(after.player_hands[0, 2, -1], cases.card(0))
-    assert jnp.array_equal(after.card_knowledge[0, :2], authority.card_knowledge[0, :2])
-    assert jnp.array_equal(update.next_state.hand_card_ids[0, :2], state.hand_card_ids[0, :2])
+    assert jnp.array_equal(after.player_hands[0, actor, -1], cases.card(0))
+    assert jnp.array_equal(after.card_knowledge[0, :2, 0], authority.card_knowledge[0, :2, 0])
+    assert jnp.array_equal(update.next_state.hand_card_ids[0, :2, 0], state.hand_card_ids[0, :2, 0])
     assert _alice_target_support(machine, after, update.next_state) == 1 << 9
 
-    # Current SELF pruning deletes Alice's R5 row during this real event.
-    # The same receiver X must still recover both original actor meanings.
-    counterfactual_after = _receiver_blue_five(after)
+    # The same compatible receiver assignment must still recover the complete
+    # original meaning family after either player's unrelated public event.
+    counterfactual_after = _receiver_card(after, 24)
     assert _alice_target_support(machine, counterfactual_after, update.next_state) == (
         (1 << 4) | (1 << 9)
     )
@@ -192,3 +204,85 @@ def test_played_strong_supplier_does_not_revive_excluded_actor_identity():
     assert jnp.array_equal(after.card_knowledge[0, 0], authority.card_knowledge[0, 0])
     assert jnp.array_equal(update.next_state.hand_card_ids[0, 0], state.hand_card_ids[0, 0])
     assert _alice_target_support(machine, after, update.next_state) == 1 << 5
+
+
+def _dormant_connection_boundary():
+    """Pair Alice's dormant R5 with Bob's counterfactual R2 connection.
+
+    Returns:
+        Production HSM, complete authority, and two original Alice meanings.
+    """
+    # Alice sees Bob's actual Y2. Her alternative R5 interpretation requires
+    # his card to be R2, so it is dormant in SELF but possible in Bob's frame.
+    hands = {0: (9, 1, 6, 11, 16), 1: (6, 2, 7, 12, 17), 2: (0, 3, 8, 13, 18)}
+    authority = complete_deck(cases.authority_boundary(
+        3, hands, fireworks=(0, 0, 0, 0, 0)
+    ), hands)
+    knowledge = jax.nn.one_hot(jnp.asarray(tuple(hands.values())), 25)[None]
+    for owner, mask in ((0, (1 << 4) | (1 << 9)), (1, (1 << 1) | (1 << 6))):
+        knowledge = knowledge.at[0, owner, 0].set(
+            (jnp.uint32(mask) & hsm_types.IDENTITY_BITS) != 0
+        )
+    authority = authority.replace(
+        card_knowledge=knowledge,
+        cur_player_idx=jnp.zeros_like(authority.cur_player_idx).at[0, 2].set(1),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+    guards = state.variant_guard_masks.at[0, 3].set(state.variant_guard_masks[0, 0])
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 3].set(0),
+        variant_guard_masks=guards.at[0, 0, 0].set(jnp.uint32(1 << 9))
+        .at[0, 3, 0].set(jnp.uint32(1 << 4)),
+    )
+    return machine, authority, _add_dormant_connection(state)
+
+
+def _add_dormant_connection(state):
+    """Store the R2 focus and Cathy's original R1 Prompt in Alice's R5 branch.
+
+    Args:
+        state: Initialized bank with Alice's alternative in variant three.
+
+    Returns:
+        Bank containing the whole conditional meaning, including its focus.
+    """
+    # The route is the only evidence identifying Bob's card. Losing that route
+    # would wrongly free Alice's R5 guard from the condition that justified it.
+    fields = jax.tree.map(lambda value: value[:, 0], route_store.empty_routes(1, 1, 5))
+    fields.update(
+        route_candidate_card_ids=fields["route_candidate_card_ids"].at[0, 0, 0].set(10),
+        route_candidate_counts=jnp.asarray([[1, 0, 0, 0]], jnp.int8),
+        route_prerequisite_identity_masks=jnp.asarray([[1, 0, 0, 0]], jnp.uint32),
+        route_prerequisite_kinds=jnp.asarray([[int(hsm_types.RouteKind.PROMPT), 0, 0, 0]], jnp.int8),
+        route_prerequisite_owners=jnp.asarray([[2, -1, -1, -1]], jnp.int8),
+        route_prerequisite_count=jnp.asarray([1], jnp.int8),
+    )
+    record = route_prescriptions.route_record(
+        fields, variant_bits=jnp.asarray([8], jnp.uint32),
+        focus_card_id=jnp.asarray([5], jnp.int8),
+        identity_mask=jnp.asarray([1 << 1], jnp.uint32),
+        final_kind=jnp.asarray([int(hsm_types.RouteKind.PLAY)], jnp.int8),
+    )
+    return route_store.insert_route(state, valid=jnp.asarray([True]), record=record)
+
+
+@pytest.mark.jax
+def test_successful_connector_keeps_dormant_focus_condition():
+    """Completing R1 must not detach Alice's R5 branch from Bob's R2 identity."""
+    machine, authority, state = _dormant_connection_boundary()
+    assert _alice_target_support(machine, authority, state) == 1 << 9
+    assert _alice_target_support(machine, _receiver_card(authority, 1), state) == (
+        (1 << 4) | (1 << 9)
+    )
+
+    # Cathy's real R1 play fulfills the prerequisite. Bob's original focus
+    # identity still belongs to the same explanation even when SELF is inactive.
+    after, update = cases.selected_turn(state, authority, 5, num_players=3)
+    assert update.follows.tolist() == [True]
+    assert update.capacity_overflow.tolist() == [False]
+    assert int(after.fireworks[0, 0].sum()) == 1
+    assert _alice_target_support(machine, after, update.next_state) == 1 << 9
+    assert _alice_target_support(machine, _receiver_card(after, 1), update.next_state) == (
+        (1 << 4) | (1 << 9)
+    )

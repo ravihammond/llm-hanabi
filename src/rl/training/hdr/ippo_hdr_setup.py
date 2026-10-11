@@ -17,11 +17,7 @@ from rl.constraints.adaptive import (
     normalize_reward_mix,
     reward_shaping_mode,
 )
-from rl.game.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
+from rl.game.game_seed import runtime_key_from_game_seed_key
 from rl.conventions.utils import get_verifier
 
 
@@ -181,12 +177,13 @@ def build_initial_update_state(config, env, linear_schedule):
         A callable returning the initial runner state and zero update count.
     """
     # Keep initialization inside the same pmap callback used by the training loop.
-    def _get_init_update_state(rng, actor_critic_params):
+    def _get_init_update_state(rng, actor_critic_params, game_seed_keys):
         """Initialize one device network, seeded games, and recurrent carries.
 
         Args:
             rng: JAX random key at the current phase boundary.
             actor_critic_params: Actor parameters supplied for this device or evaluation roster.
+            game_seed_keys: Dynamic reset keys for this device's game batch.
 
         Returns:
             The original runner-state tuple and initial update count.
@@ -204,10 +201,8 @@ def build_initial_update_state(config, env, linear_schedule):
         train_state = create_train_state(ac_network, ac_network_params, config, linear_schedule)
 
         # Reset games from public game seeds, then initialize the original controller and carry.
-        reset_seed_key = key_from_game_seed(config["SEED"])
-        rng = runtime_key_from_game_seed_key(reset_seed_key)
-        rng_E_ = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
+        rng = runtime_key_from_game_seed_key(game_seed_keys[0])
+        obs_EO_, env_state_E_ = jax.vmap(env.reset)(game_seed_keys)
         done_B = jnp.ones(config["NUM_ACTORS"], dtype=bool)
         init_hidden_state_LBW_ = ActorCritic.initialize_hidden_state(
             config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]

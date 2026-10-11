@@ -18,6 +18,47 @@ from tests.src.rl.conventions.h_group import semantic_test_fixtures as semantic_
 
 
 @jax.jit
+def _prepare_boundaries(state, prepared, legal, initial, query_cache=None):
+    """Exercise selected boundary preparation inside its production game map.
+
+    Args:
+        state: Independent convention states with contrasting observer rows.
+        prepared: Matching immutable physical boundaries.
+        legal: Enabled games for this query.
+        initial: Whether this establishes original rather than refined knowledge.
+        query_cache: Optional complete owner results belonging to these games.
+
+    Returns:
+        Batched views and caches, with context restored to game/variant row order.
+    """
+    # Selected preparation is a lane operation. Keep both games in the test and
+    # give each lane the same singleton axes it receives from the public HSM.
+    def one_game(local_state, local_prepared, enabled, cache):
+        """Prepare one independently mapped game's current boundary.
+
+        Args:
+            local_state: This game's current convention bank.
+            local_prepared: This game's original physical boundary.
+            enabled: Whether its requested action is enabled.
+            cache: Its previous complete owner results, if supplied.
+
+        Returns:
+            Current complete views, context, and cache for this game alone.
+        """
+        # Restore only the singleton game axis; variants remain independent rows.
+        state, prepared, legal, cached = jax.tree.map(
+            lambda value: value[None], (local_state, local_prepared, enabled, cache),
+        )
+        return selected_evaluation.prepare_boundary(state, prepared, legal, initial, cached)
+
+    mapped = jax.vmap(one_game)(state, prepared, legal, query_cache)
+    return jax.tree.map(
+        lambda value: value.reshape((value.shape[0] * value.shape[1],) + value.shape[2:]),
+        mapped,
+    )
+
+
+@jax.jit
 def _action_specific_context(state, prepared, legal, initial):
     """Retain the original action-specific construction as an equivalence oracle.
 
@@ -105,7 +146,7 @@ def test_selected_context_matches_action_specific_grounding(initial):
         state, authority, actions, machine.topology
     )
     expected = _action_specific_context(state, prepared, legal, jnp.bool_(initial))
-    actual = selected_evaluation.prepare_boundary(
+    actual = _prepare_boundaries(
         state, prepared, legal, jnp.bool_(initial)
     ).context.good_touch
 
@@ -130,7 +171,7 @@ def _reused_boundary(previous, state, prepared, legal):
         Newly projected views and context for the current query.
     """
     # Reuse only complete owner queries; every current view and context is rebuilt.
-    return selected_evaluation.prepare_boundary(
+    return _prepare_boundaries(
         state, prepared, legal, False, query_cache=previous.query_cache
     )
 
@@ -150,7 +191,7 @@ def test_reused_selected_boundary_rebuilds_current_context(changed):
     prepared = authority_lib.prepare_action_boundary(
         state, authority, actions, machine.topology
     )
-    previous = selected_evaluation.prepare_boundary(state, prepared, legal, True)
+    previous = _prepare_boundaries(state, prepared, legal, True)
     order = jnp.arange(state.variant_outer.shape[1]).at[0].set(3).at[3].set(0)
     current = state.replace(
         variant_outer=state.variant_outer[:, order],
@@ -162,7 +203,7 @@ def test_reused_selected_boundary_rebuilds_current_context(changed):
             current.variant_guard_masks.at[:, 3, 0].set(1 << 10)
         ))
     actual = _reused_boundary(previous, current, prepared, legal)
-    expected = selected_evaluation.prepare_boundary(current, prepared, legal, False)
+    expected = _prepare_boundaries(current, prepared, legal, False)
 
     # Global agreement and current query coordinates must be rebuilt after reuse.
     for observed, wanted in zip(

@@ -417,8 +417,8 @@ def render_rollout(report: report_lib.RolloutReport) -> str:
             f"HSM enabled: {report.hsm_enabled}",
             f"HSM calls: {report.hsm_call_count}",
             f"HSM state bytes per game: {report.hsm_state_bytes_per_game}",
-            f"Initialization time: {_milliseconds(report.initialization_seconds)}",
-            f"Compilation time: {_milliseconds(report.compilation_seconds)}",
+            f"Game setup time: {_milliseconds(report.initialization_seconds)}",
+            f"Selected-step compilation time: {_milliseconds(report.compilation_seconds)}",
             *_performance_lines(report, include_mean=False),
         )
     )

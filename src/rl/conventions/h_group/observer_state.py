@@ -729,13 +729,12 @@ def condition_revealed_variants(
     removed_slot: jax.Array,
     revealed_identity: jax.Array,
     accepted: jax.Array,
-    observer_domains: jax.Array,
     variant_limit: int,
 ) -> hsm_types.HSMState:
     """Remove actor variants that disagree with a revealed card.
 
-    Read each actor variant's possible identities for the removed slot. For an
-    accepted public reveal, keep the variant only if that slot allowed the
+    Read each actor variant's original guard for the removed slot. For an
+    accepted public reveal, keep the variant only if that guard allowed the
     revealed identity; keep other players' variants and games without a reveal.
 
     Args:
@@ -744,8 +743,6 @@ def condition_revealed_variants(
         removed_slot: Pre-removal hand slots shaped [B], or -1 for no removal.
         revealed_identity: Identity indices shaped [B], or -1 for no reveal.
         accepted: Boolean accepted-transition flags shaped [B].
-        observer_domains: Observer support shaped [B, V, D], whose first H
-            positions correspond to the observer's pre-removal hand slots.
         variant_limit: Number V of leading observer variants represented.
 
     Returns:
@@ -755,11 +752,13 @@ def condition_revealed_variants(
         retain_variants.
     """
 
-    # Read each actor variant's possible identities for the removed slot.
+    # Exact pre-event retention already checked complete explanations. This
+    # final literal check also covers newly allocated children without treating
+    # an inactive SELF projection as proof against their raw guarded meanings.
     hand_size = state.variant_guard_masks.shape[2]
     slot = jnp.clip(removed_slot.astype(jnp.int32), 0, hand_size - 1)
     support = jnp.take_along_axis(
-        observer_domains[..., :hand_size], slot[:, None, None], axis=2
+        state.variant_guard_masks[:, :variant_limit], slot[:, None, None], axis=2
     )[..., 0]
     identity = jnp.clip(revealed_identity.astype(jnp.int32), 0, 24)
     bit = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))

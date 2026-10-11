@@ -12,6 +12,7 @@ from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import observer_state
@@ -376,7 +377,7 @@ def test_independent_live_prefixes_before_finesses_preserve_support_without_over
     assert bool(inputs[2].feasible[0, 0, 0])
     assert int(inputs[-1]) != int(inputs[0].variant_outer[0, 0])
     result = grouped_grounding.repair_query_frame(
-        *inputs, project_observer_finesses=project_observer_finesses,
+        *inputs, demand=(QueryDemand.REPORT if project_observer_finesses else QueryDemand.OWNER_NOTES),
     )
 
     # Each disjoint pair has six two-colour outcomes. Their 1,296 combinations
@@ -408,7 +409,7 @@ def test_nonfocus_omission_preserves_live_prefix_support_without_overflow():
     )
     assert not bool(state.capacity_overflow[0])
     result = grouped_grounding.repair_query_frame(
-        state, *inputs, omitted_card_id=target, project_duplicate_trash=True,
+        state, *inputs, omitted_card_id=target, target_positions=jnp.arange(2 * state.hand_card_ids.shape[-1]),
     )
 
     # Four disjoint pairs still have 1,296 colour combinations. Every listed
@@ -436,7 +437,7 @@ def test_omitted_prompt_supplier_releases_only_its_useful_copy_obligation():
     state = state.replace(route_variant_bits=memberships)
     result = grouped_grounding.repair_query_frame(
         state, *inputs, omitted_card_id=state.hand_card_ids[0, 0, 4],
-        project_duplicate_trash=True,
+        target_positions=jnp.arange(2 * state.hand_card_ids.shape[-1]),
     )
 
     # The R2 card stays literally known but no longer excludes useful R2
@@ -467,13 +468,13 @@ def test_live_prefix_existence_ignores_unused_support_projections(projection):
     state = state.replace(
         route_candidate_eligibility=state.route_candidate_eligibility.at[0, 0].set(7 | 32)
     )
-    options = {"feasibility_only": True}
+    options = {"demand": QueryDemand.EXISTS}
     if projection == "omitted-focus":
         options["omitted_card_id"] = state.hand_card_ids[0, 2, 0]
     elif projection == "hidden-deferred":
         options["deferred_play"] = (jnp.int32(0), state.hand_card_ids[0, 0, 4])
-    else:
-        options["project_observer_finesses"] = True
+    # Existence has no report projection option: its finite demand cannot request
+    # unused observer certificates, even when the same frame is used for reports.
     feasible, overflow = grouped_grounding.repair_query_frame(state, *inputs, **options)
 
     # One valid pair of hidden hands is (G2,W2,Y2,B2,R2)/(R2,G2,W2,B2,Y2).

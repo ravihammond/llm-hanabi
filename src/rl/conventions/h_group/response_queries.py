@@ -8,6 +8,8 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import query_frames
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import observer_state
@@ -46,7 +48,9 @@ def _request_frame(original, live, views, game, variant, response):
     return bank, prepared.frame, prepared.witness, query.owner
 
 
-def _prove_request(original, live, views, supporting, eligible, played, index):
+def _prove_request(
+    original, live, views, supporting, eligible, played, index, *, self_hand_size, self_question,
+):
     """Prove one response or deferred supplier through the same matcher callsite.
 
     Args:
@@ -57,6 +61,8 @@ def _prove_request(original, live, views, supporting, eligible, played, index):
         eligible: Successful prerequisite routes [B, R].
         played: Original acting seats and played cards, each [B].
         index: Deferred requests followed by response requests on original axes.
+        self_hand_size: Static real-hand width shared by both query phases.
+        self_question: Shared phase choosing compact SELF or full foreign geometry.
 
     Returns:
         Supported routes, response witnesses, supplier candidates, and overflow.
@@ -75,8 +81,10 @@ def _prove_request(original, live, views, supporting, eligible, played, index):
     result, witnesses = grouped_grounding.repair_query_frame(
         bank, frame, literal, grounding.program.physical[game][None],
         grounding.program.unreachable[game][None], owner,
-        forced_routes=forced, supporting_routes=supports, require_response=response,
+        demand=QueryDemand.RESPONSE, forced_routes=forced,
+        supporting_routes=supports, require_response=response,
         deferred_play=tuple(jnp.where(response, -1, value[game]) for value in played),
+        self_hand_size=self_hand_size, self_question=self_question,
     )
     representatives, _, _, _, _ = group_choices._group_counts(
         keys, supports, jnp.zeros_like(supports), jnp.ones_like(keys), supports
@@ -84,7 +92,7 @@ def _prove_request(original, live, views, supporting, eligible, played, index):
     # Any supported sibling can witness its group; normalize before choosing the
     # compact representative, whose own alternative need not have been selected.
     witnesses = route_state.group_masks(keys, witnesses)
-    complete = result.grounding.feasible & ~result.overflow
+    complete = result.feasible & ~result.overflow
     candidates = jnp.where(eligible[game] & complete, result.deferred_candidates, 0)
     return result.focus_masks != 0, witnesses & representatives, candidates, result.overflow
 
@@ -126,30 +134,39 @@ def prove_responses(original, live, views, supporting, response_enabled, eligibl
     Returns:
         Response support/witness/overflow tuple and deferred candidates/overflow tuple.
     """
-    # Both kinds use one scalar repair body; absent supplier proofs remain vetoes.
+    # Both evidence kinds share preparation across the two numerical hand phases.
+    # Absent supplier proofs remain vetoes rather than invented positive evidence.
     deferred_enabled = _deferred_enabled(original, views, eligible, played)
     enabled = jnp.concatenate((deferred_enabled.ravel(), response_enabled.ravel()))
     empty = jnp.zeros(original.route_identity_mask.shape[1:], jnp.uint8)
     neutral = (jnp.ones_like(empty, jnp.bool_), jnp.zeros_like(empty, jnp.bool_),
                empty, jnp.asarray(False))
+    baseline = jax.tree.map(lambda value: jnp.broadcast_to(value, (enabled.size,) + value.shape), neutral)
+    self_frames = jnp.concatenate((
+        jnp.ones_like(deferred_enabled).ravel(),
+        (views.subject_player == views.outer_observer).ravel(),
+    ))
 
-    def visit(index):
+    def visit(index, *, self_hand_size, self_question):
         """Finish one enabled request before advancing to the next original frame.
 
         Args:
             index: Original flattened request coordinate.
+            self_hand_size: Static real-hand width shared by both query phases.
+            self_question: Numerical hand phase shared across the parallel games.
 
         Returns:
-            Complete proof or neutral evidence for an unrequested frame.
+            Complete proof for this enabled original request.
         """
-        # Disabled response rows retain routes; disabled supplier rows prove nothing.
-        return jax.lax.cond(
-            enabled[index],
-            lambda: _prove_request(original, live, views, supporting, eligible, played, index),
-            lambda: neutral,
+        # Every enabled request retains its original observer and evidence origin.
+        return _prove_request(
+            original, live, views, supporting, eligible, played, index,
+            self_hand_size=self_hand_size, self_question=self_question,
         )
 
-    supported, witnesses, candidates, overflow = jax.lax.map(visit, jnp.arange(enabled.size))
+    supported, witnesses, candidates, overflow = grounding_batches.map_query_families(
+        visit, enabled, self_frames, baseline, hand_size=original.hand_card_ids.shape[-1],
+    )
     shape = response_enabled.shape
     size = response_enabled.size
     response = (supported[size:].reshape(shape + empty.shape),

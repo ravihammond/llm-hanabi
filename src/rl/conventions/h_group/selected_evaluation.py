@@ -16,6 +16,8 @@ from rl.conventions.h_group import clue_evidence
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
+from rl.conventions.h_group import grounding_batches
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import semantic_model
 from rl.conventions.h_group import trash_semantics
 
@@ -27,6 +29,7 @@ class ClueEvidence(NamedTuple):
     pre: object
     analysis: object
     projection: object
+    insertion: object
 
 
 class Evaluation(NamedTuple):
@@ -92,7 +95,7 @@ def prepare_boundary(
         Full views and the context computed for exactly these restrictions.
     """
     # Original and refined requests use this same complete projection callsite.
-    query_cache, (views, clue_views, _) = action_projection.project_response_boundary(
+    query_cache, (views, clue_views, _) = action_projection._project_response_boundary_one_game(
         state, prepared, query_cache=query_cache,
     )
     # Context needs the actor's boundary facts, independently of the selected target.
@@ -115,23 +118,13 @@ class ActionQuery(NamedTuple):
     legal: object
 
 
-class ActionEvidence(NamedTuple):
-    """Retain action-local meanings without copying the shared boundary views."""
-
-    pre: object
-    analysis: object
-    projection: object
-    minimum_value: object
-
-
 class ActionProgress(NamedTuple):
     """Visit alternatives before returning the original action's exact evidence."""
 
     cursor: object
     available: object
-    pending: object
     done: object
-    evidence: ActionEvidence
+    evidence: action_projection.ClueEvaluation
 
 
 @functools.partial(jax.jit, static_argnames=("topology",))
@@ -152,14 +145,14 @@ def _evaluate_action(boundary, query, original_trust, initial, alternative, topo
         Action-local evidence without a second copy of its shared player views.
     """
     # Every alternative and original action reaches the same clue-analysis callsite.
-    pre, analysis, projection, value = action_projection.prepare_action_clues(
+    evidence = action_projection.prepare_action_clues(
         boundary.views, query.facts, query.legal, topology, boundary.context,
         alternative, semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
         original_giver_trust=original_trust, establish_giver_trust=initial,
         include_context_overflow=~initial,
         check_capacity=check_capacity,
     )
-    return ActionEvidence(pre.replace(view=None), analysis, projection, value)
+    return evidence._replace(pre=evidence.pre.replace(view=None))
 
 
 def _restore_evaluation(evidence, boundary, available):
@@ -178,9 +171,35 @@ def _restore_evaluation(evidence, boundary, available):
         boundary.views, boundary.context, evidence.pre.action_kind, 1
     ))
     return Evaluation(
-        ClueEvidence(boundary.views, pre, evidence.analysis, evidence.projection),
+        ClueEvidence(boundary.views, pre, evidence.analysis, evidence.projection, evidence.insertion),
         evidence.minimum_value, boundary.context, available, boundary.query_cache,
     )
+
+
+def _admit_action(boundary, query, evidence, initial, topology):
+    """Finish a promising alternative while keeping its completed actor proof.
+
+    Args:
+        boundary: Unchanged views and context shared with the actor proof.
+        query: Same candidate with only still-promising games enabled.
+        evidence: Complete actor evidence before storage admission.
+        initial: Whether context overflow belongs to the original boundary.
+        topology: Static game geometry.
+
+    Returns:
+        Complete action-local evidence after missing observers and admission.
+    """
+    # Reattach the same immutable view instead of recalculating its actor facts.
+    pre = evidence.pre.replace(view=action_projection.action_views(
+        boundary.views, boundary.context, evidence.pre.action_kind, 1,
+    ))
+    proof = evidence._replace(pre=pre)
+    completed = action_projection.complete_action_admission(
+        boundary.views, query.facts, query.legal, topology, boundary.context, True, proof,
+        semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
+        include_context_overflow=~initial,
+    )
+    return completed._replace(pre=completed.pre.replace(view=None))
 
 
 def _next_action(progress, original, candidates, enabled):
@@ -197,7 +216,6 @@ def _next_action(progress, original, candidates, enabled):
     """
     # Skip illegal columns and games already served by an earlier following action.
     outstanding = enabled & ~progress.available
-    outstanding &= jnp.where(jnp.any(progress.pending), progress.pending, True)
     eligible = jnp.any(candidates.legal & outstanding[:, None], axis=0)
     positions = jnp.arange(eligible.size)
     cursor = jnp.min(jnp.where(
@@ -217,7 +235,7 @@ def _next_action(progress, original, candidates, enabled):
     return query._replace(legal=legal), cursor, alternative
 
 
-def _visit_action(progress, original, candidates, enabled, calculate, restore):
+def _visit_action(progress, original, candidates, enabled, calculate, restore, admit):
     """Consume one alternative or finish with the original action's evidence.
 
     Args:
@@ -227,16 +245,14 @@ def _visit_action(progress, original, candidates, enabled, calculate, restore):
         enabled: Games requiring an availability search.
         calculate: Shared action evaluator closing over the immutable boundary.
         restore: Reattach boundary facts for ordinary classification.
+        admit: Add missing observers and storage checks to completed actor evidence.
 
     Returns:
         Updated search whose evidence is replaced by this action's result.
     """
     # The previous action's evidence is never read, so its buffers can be reused.
     query, cursor, alternative = _next_action(progress, original, candidates, enabled)
-    checking = jnp.any(progress.pending)
-    evidence = calculate(
-        query, alternative=alternative, check_capacity=~alternative | checking
-    )
+    evidence = calculate(query, alternative=alternative, check_capacity=~alternative)
     found = jax.lax.cond(
         alternative,
         lambda: early_game_semantics.actions_available(
@@ -246,12 +262,24 @@ def _visit_action(progress, original, candidates, enabled, calculate, restore):
         ),
         lambda: jnp.zeros_like(progress.available),
     )
-    # A preliminary witness repeats this cursor with full admission. Only that
-    # confirmation can end a game's search; the original action is always exact.
-    pending = found & ~checking
-    available = progress.available | (found & checking)
-    cursor += jnp.where(jnp.any(pending), 0, 1)
-    return ActionProgress(cursor, available, pending, ~alternative, evidence)
+    def finish():
+        """Complete this candidate's proof without revisiting its search position.
+
+        Returns:
+            Admitted evidence and the games where this same action qualifies.
+        """
+        # Other observers may change admission, but cannot create new giver trust.
+        candidate = query._replace(legal=query.legal & found[:, None])
+        completed = admit(candidate, evidence)
+        work = complete_ordinary(
+            restore(completed, available=progress.available), candidate.ids, candidate.legal,
+        )
+        return completed, early_game_semantics.actions_available(work)
+
+    evidence, found = grounding_batches.run_if_needed(
+        alternative & jnp.any(found), finish, (evidence, jnp.zeros_like(found)),
+    )
+    return ActionProgress(cursor + 1, progress.available | found, ~alternative, evidence)
 
 
 def _evaluate_actions(
@@ -279,16 +307,17 @@ def _evaluate_actions(
     restore = functools.partial(
         _restore_evaluation, boundary=boundary,
     )
+    admit = functools.partial(_admit_action, boundary, initial=initial, topology=topology)
     template = jax.eval_shape(calculate, original, alternative=jnp.bool_(False))
     empty = jax.tree.map(lambda value: jnp.zeros(value.shape, value.dtype), template)
     progress = ActionProgress(
-        jnp.int32(0), jnp.zeros_like(enabled), jnp.zeros_like(enabled),
-        jnp.bool_(False), empty
+        jnp.int32(0), jnp.zeros_like(enabled), jnp.bool_(False), empty,
     )
+    progress = batching.local_loop_carry(progress, original.legal)
     completed = jax.lax.while_loop(
         lambda current: ~current.done,
         lambda current: _visit_action(
-            current, original, candidates, enabled, calculate, restore
+            current, original, candidates, enabled, calculate, restore, admit,
         ),
         progress,
     )
@@ -369,6 +398,7 @@ def complete_ordinary(evaluation, action_ids, legal):
         evidence.analysis,
         evidence.projection,
         evaluation.minimum_value,
+        evidence.insertion,
         action_ids,
         legal,
         context,

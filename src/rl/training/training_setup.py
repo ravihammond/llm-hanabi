@@ -14,11 +14,7 @@ from flax.training.train_state import TrainState
 from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
-from rl.game.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
+from rl.game.game_seed import runtime_key_from_game_seed_key
 
 from rl.constraints.adaptive import (
     build_resolved_classifier_for_config,
@@ -361,6 +357,7 @@ def initialize_update_state(
     rng: jax.Array,
     actor_critic_params: Any,
     belief_model_params: Any,
+    game_seed_keys: jax.Array,
 ) -> tuple[Any, int]:
     """Initialize network, authority, HSM, controller, and recurrent state.
 
@@ -369,6 +366,8 @@ def initialize_update_state(
         rng: Random key used for network initialization.
         actor_critic_params: Actor-critic checkpoint parameters for this device.
         belief_model_params: Belief-model checkpoint parameters for this device.
+        game_seed_keys: Dynamic reset keys for this device's game batch, shaped
+            [NUM_ENVS]. Seed values never belong to the compiled configuration.
 
     Returns:
         Initial runner state and zero update count.
@@ -379,10 +378,9 @@ def initialize_update_state(
     config, env = context.config, context.env
     train_state, rng = _actor_state(context, rng, actor_critic_params)
     belief_state, _ = _belief_state(context, rng, belief_model_params)
-    reset_key = key_from_game_seed(config["SEED"])
-    rng = runtime_key_from_game_seed_key(reset_key)
-    reset_keys = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
-    observations, env_state = jax.vmap(env.reset)(reset_keys)
+    # Both the initial deals and the later runtime stream depend on input keys.
+    rng = runtime_key_from_game_seed_key(game_seed_keys[0])
+    observations, env_state = jax.vmap(env.reset)(game_seed_keys)
     if context.h_group_route:
         from rl.conventions.h_group import HGroupTrainingState
 

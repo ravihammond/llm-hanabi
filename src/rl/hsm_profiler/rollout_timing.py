@@ -20,7 +20,7 @@ import jaxmarl
 import numpy as np
 
 from rl.game import game_seed
-from rl.hsm_profiler.performance import PerformanceMetrics
+from rl.hsm_profiler.performance import PerformanceMetrics, synchronized_call
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
@@ -30,7 +30,7 @@ from rl.hsm_profiler import compilation
 from rl.hsm_profiler import configuration
 from rl.hsm_profiler import corpus
 from rl.hsm_profiler import report as report_lib
-from rl.hsm_profiler import report_text
+from rl.hsm_profiler import presentation
 
 
 def _reset_games(environment: Any, seeds: tuple[int, ...]) -> Any:
@@ -236,34 +236,6 @@ def _complete_games(
     return tuple(rows)
 
 
-def _time_selected_step(
-    compiled: Callable[..., hsm_types.HSMUpdate],
-    step_arguments: tuple[Any, ...],
-) -> tuple[hsm_types.HSMUpdate, float]:
-    """Measure one HSM call after waiting for its inputs.
-
-    Wait for all input arrays to finish their previous work before starting
-    the timer. Call the compiled HSM step and wait for its whole result
-    before stopping the timer, so game-engine work is excluded.
-
-    Args:
-        compiled: Selected-action HSM executable for the batch shape.
-        step_arguments: Positional arguments in HSM.step_selected order.
-
-    Returns:
-        A tuple (update, seconds) containing the completed HSMUpdate and the
-        call duration after synchronizing inputs and outputs. Authority
-        advancement and unfinished input work are excluded from the
-        duration.
-    """
-    # Exclude unfinished authority work and input preparation from HSM time.
-    jax.block_until_ready(step_arguments)
-    started = time.perf_counter()
-    update = jax.block_until_ready(compiled(*step_arguments))
-    duration = time.perf_counter() - started
-    return update, duration
-
-
 def _step_authority(
     environment: Any,
     authority: Any,
@@ -362,7 +334,7 @@ def _run_turns(
             active & legal,
             jnp.zeros_like(active),
         )
-        update, duration = _time_selected_step(compiled, step_arguments)
+        update, duration = synchronized_call(compiled, *step_arguments)
         timed_turns.append({"turn": turn, "duration_seconds": duration})
         totals[0] += int(jnp.sum(update.follows & active))
         totals[1] += int(jnp.sum(update.violations & active))
@@ -389,9 +361,8 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
             histories for this workload.
 
     Returns:
-        A versioned rollout dictionary with schema, workload, result, and
-        text keys. The result includes synchronized timings and terminal
-        game facts.
+        Text, a canonical rollout document, and separate performance diagnostics.
+        The document includes synchronized timings and terminal game facts.
 
     Raises:
         ValueError: The player count or history lists are unsupported, an
@@ -415,8 +386,10 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
     seeds = tuple(int(game["game_seed"]) for game in games)
     authority = _reset_games(environment, seeds)
     machine = semantic_model.HSM(topology)
-    state = machine.initialize(authority)
-    jax.block_until_ready(state)
+    initialize = metrics.compile(
+        "initialize", lambda: compilation.compile_initialize(machine, authority),
+    )
+    state = metrics.run_initialization(initialize, authority)
     initialization = time.perf_counter() - started
     compiled, compilation_seconds = _compile_step(
         machine, not config.disable_hsm, state, authority, metrics
@@ -444,6 +417,4 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
         compilation_seconds=compilation_seconds,
         performance=metrics.snapshot(boundary_inspection.state_bytes(state)),
     )
-    result = report_lib.structured_rollout(report)
-    result["text"] = report_text.render_rollout(report)
-    return result
+    return presentation.rollout_result(report)

@@ -5,11 +5,7 @@ import jax.numpy as jnp
 import optax
 from flax.training.train_state import TrainState
 from jaxmarl.wrappers.baselines import load_params
-from rl.game.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
+from rl.game.game_seed import runtime_key_from_game_seed_key
 from rl.training.hdr.ippo_hdr_recurrent_rollout import collect_greedy_returns
 from rl.training.hdr.ippo_hdr_recurrent_update import build_update_step
 
@@ -82,23 +78,21 @@ def create_train_state(config, linear_schedule, network, network_params):
     return train_state
 
 
-def initialize_environment(config, env, network, rng):
+def initialize_environment(config, env, network, game_seed_keys):
     """Reset seeded environments and initialize training actor carries.
 
     Args:
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
         network: The initialized actor-critic module.
-        rng: JAX random key at the current phase boundary.
+        game_seed_keys: Dynamic reset keys for the training game batch.
 
     Returns:
         Runtime key, observations, environment state, and initial recurrent carry.
     """
-    # Derive reset and runtime keys independently using the established game-seed helpers.
-    reset_seed_key = key_from_game_seed(config.seed)
-    rng = runtime_key_from_game_seed_key(reset_seed_key)
-    reset_rng = keys_from_game_seed_range(config.seed, config.num_envs)
-    obsv, env_state = jax.vmap(env.reset, in_axes=0)(reset_rng)
+    # The chosen game identities arrive as inputs to the compiled training program.
+    rng = runtime_key_from_game_seed_key(game_seed_keys[0])
+    obsv, env_state = jax.vmap(env.reset, in_axes=0)(game_seed_keys)
     init_hstate = network.initialize_carry(config.num_actors)
 
     return (rng, obsv, env_state, init_hstate)
@@ -148,15 +142,17 @@ def build_training_loop(
         unbatchify: The original actor-array unpacking function.
 
     Returns:
-        The RNG-to-training-result callable.
+        A callable accepting the network key and training/evaluation game keys.
     """
 
     # Keep network construction inside the original training function boundary.
-    def train(rng):
+    def train(rng, game_seed_keys, evaluation_game_seed_keys):
         """Initialize recurrent training and scan the configured updates.
 
         Args:
             rng: JAX random key at the current phase boundary.
+            game_seed_keys: Dynamic keys selecting the initial training games.
+            evaluation_game_seed_keys: Dynamic keys selecting greedy evaluation games.
 
         Returns:
             The original dictionary containing the initial runner state.
@@ -167,7 +163,9 @@ def build_training_loop(
             ActorCriticRNN, ActorLstm, config, env, rng
         )
         train_state = create_train_state(config, linear_schedule, network, network_params)
-        rng, obsv, env_state, init_hstate = initialize_environment(config, env, network, rng)
+        rng, obsv, env_state, init_hstate = initialize_environment(
+            config, env, network, game_seed_keys
+        )
 
         def get_greedy_metrics(rng, train_state):
             """Evaluate and summarize the original greedy rollout.
@@ -179,9 +177,11 @@ def build_training_loop(
             Returns:
                 Mean, extrema, spread, perfect-game count, and zero-score count.
             """
-            # Read the enclosing _rng at call time, after the training runner key was assigned.
+            # Preserve the established runtime stream while passing evaluation deals as inputs.
+            del rng
             first_returns = collect_greedy_returns(
-                _rng, batchify, config, env, network, rng, train_state, unbatchify
+                _rng, batchify, config, env, network,
+                evaluation_game_seed_keys, train_state, unbatchify,
             )
 
             return {

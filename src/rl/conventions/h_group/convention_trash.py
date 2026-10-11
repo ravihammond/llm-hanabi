@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_coverage
 from rl.conventions.h_group import mask_reductions
@@ -44,6 +45,7 @@ def _target_support(
     independent_support_safe: jax.Array | bool = True,
     independent_sources: jax.Array | int = 0,
     established_positive: jax.Array | bool = False,
+    *, self_hand_size: int | None = None,
 ) -> jax.Array:
     """Find the target identities that remain possible and useful.
 
@@ -77,6 +79,7 @@ def _target_support(
             hand, excluding borrowed deductions about a different observer.
         independent_sources: Original literal and retained unary source domains.
         established_positive: Qualified same-choice live-role certificates.
+        self_hand_size: Static real-hand width for SELF, or None for a foreign frame.
 
     Returns:
         Uint32 masks shaped [..., 2], ordered ordinary then additional-useful
@@ -91,9 +94,9 @@ def _target_support(
     result = copy_grounding.repair_grounding(
         domains, valid, capacities, feasible & ~reused, matching,
         promised=promised,
-        promise_capacities=promise_capacities,
-        promise_minimums=minimums,
+        promise_capacities=promise_capacities, promise_minimums=minimums,
         publicly_useful_bits=publicly_useful_bits,
+        self_hand_size=self_hand_size,
     )
     support = jnp.where(reused[..., None], domains, result.identity_masks)
     ordinary = mask_reductions.union(jnp.where(target & valid, support, 0), axis=-1)
@@ -114,9 +117,49 @@ def _target_support(
             ),
             matching=jnp.where(reused[..., None], matching, result.matching),
             feasible=feasible & (reused | result.feasible),
+            self_hand_size=self_hand_size,
         ),
+        self_hand_size=self_hand_size,
     )
     return jnp.stack((ordinary, absence), axis=-1)
+
+
+def _compare_target_frames(arguments, hand_size):
+    """Complete each omitted target using its fixed numerical hand family.
+
+    Args:
+        arguments: Original prepared target constraints on game and variant axes.
+        hand_size: Static number of physical slots in one hand.
+
+    Returns:
+        Possible and useful target masks on the original frame coordinates.
+    """
+    # Keep only the two answer words after a frame's temporary work is complete.
+    feasible = arguments[8]
+    shape = feasible.shape
+    rows = jax.tree.map(
+        lambda value: value.reshape((feasible.size,) + value.shape[len(shape):]), arguments,
+    )
+
+    def compare(row, *, self_hand_size):
+        """Compare one original target without changing its supporting premises.
+
+        Args:
+            row: Original flattened frame index inside this game.
+            self_hand_size: Fixed numerical width for this hand family.
+
+        Returns:
+            The requested target's possible and useful identity masks.
+        """
+        # Select all constraints together so omission cannot borrow another proof.
+        selected = jax.tree.map(lambda value: value[row], rows)
+        return _target_support(*selected, self_hand_size=self_hand_size)
+
+    answers = grounding_batches.map_hand_families(
+        compare, feasible.ravel(), rows[14],
+        jnp.zeros((feasible.size, 2), jnp.uint32), hand_size=hand_size,
+    )
+    return answers.reshape(shape + (2,))
 
 
 def _target_comparison_geometry(
@@ -298,7 +341,7 @@ def prepare_redundancy_baseline(
             # Keep the exact omission rule, including the absent-card sentinel.
             owner, omitted = values
             raw = promise_ledger.derive_promises(ledger, omitted)
-            return _target_support(*prepare(slot, owner, omitted, raw))
+            return _compare_target_frames(prepare(slot, owner, omitted, raw), hand_size)
 
         # Consume each owner's complete constraints before preparing the next.
         # Only its two support words survive into the shared result bank.

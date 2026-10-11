@@ -15,10 +15,11 @@ import jax
 import jax.numpy as jnp
 
 _State = TypeVar("_State")
+_GAME_AXIS = "h_group_games"
 
 
 def map_games(operation: Callable[..., _State], *batched_args: object) -> _State:
-    """Apply one game operation in parallel, preserving the direct singleton call.
+    """Apply one game operation through the same parallel map at every size.
 
     Args:
         operation: Operation accepting and returning pytrees whose array leaves
@@ -29,10 +30,6 @@ def map_games(operation: Callable[..., _State], *batched_args: object) -> _State
     Returns:
         The operation's result with every array on its original leading game axis.
     """
-    # Singleton execution keeps the established inference and compilation path.
-    if jax.tree.leaves(batched_args)[0].shape[0] == 1:
-        return operation(*batched_args)
-
     def one_game(*args):
         """Restore the singleton axis expected by the shared game operation.
 
@@ -48,7 +45,26 @@ def map_games(operation: Callable[..., _State], *batched_args: object) -> _State
         return jax.tree.map(lambda value: value[0], result)
 
     # One JAX map covers the full game axis, with no per-game host scheduling.
-    return jax.vmap(one_game)(*batched_args)
+    return jax.vmap(one_game, axis_name=_GAME_AXIS)(*batched_args)
+
+
+def any_game(condition: jax.Array) -> jax.Array:
+    """Share a scheduling decision without sharing semantic game results.
+
+    Args:
+        condition: Scalar request for work in the current independent game.
+
+    Returns:
+        Whether any game in the enclosing map requests work. A numerical caller
+        outside that map retains its own scalar condition.
+    """
+    # Reducing the named game axis leaves one branch condition for the parallel
+    # calculation. An unmapped predicate remains a real conditional under vmap.
+    try:
+        return jax.lax.psum(jnp.asarray(condition, jnp.int32), _GAME_AXIS) > 0
+    except NameError:
+        # Public numerical operations also have genuine standalone callers.
+        return condition
 
 
 def select_lanes(
@@ -91,3 +107,21 @@ def select_lanes(
         return jnp.where(mask, left, right)
 
     return jax.tree.map(select, selected, otherwise)
+
+
+def local_loop_carry(carry: _State, enabled: jax.Array) -> _State:
+    """Declare scratch as belonging to its game before tracing a dynamic loop.
+
+    Args:
+        carry: Initial loop values, including constant empty result arrays.
+        enabled: This game's loop condition or enabled local question flags.
+
+    Returns:
+        Exactly the same values, with the condition's mapped game axis explicit.
+    """
+    # A dynamic per-game loop eventually maps all its carried values. Declaring
+    # that up front avoids repeatedly transforming a large nested body as JAX
+    # discovers new mapped fields. Equal select arms disappear during compilation;
+    # unlike adding zero, this also preserves NaNs and every integer bit exactly.
+    predicate = jnp.any(enabled)
+    return jax.tree.map(lambda value: jax.lax.select(predicate, value, value), carry)

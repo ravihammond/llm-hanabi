@@ -9,7 +9,7 @@ from rl.cli.cli_progress import ProgressReporter, ProgressTask
 
 from .computation import computation
 from .configuration import ProfilerConfig
-from .performance import render_performance
+from .performance import finish_imports, mark_import_start, render_performance
 from .terminal import present
 
 _IMPORT_NOTICES = {
@@ -58,6 +58,7 @@ class WorkerStartup:
         with ExitStack() as contexts:
             try:
                 self._reporter.update("load", "running")
+                mark_import_start()
                 with redirect_stdout(self._imports):
                     # Capture JAX's import notices before observing compilation.
                     contexts.enter_context(computation())
@@ -67,6 +68,7 @@ class WorkerStartup:
                     from rl.hsm_profiler.runtime import (
                         BoundaryRuntime,
                     )
+                finish_imports()
                 self._reporter.update("load", "done")
                 self._reporter.update("initialize", "running")
                 runtime = BoundaryRuntime(config)
@@ -86,7 +88,7 @@ class WorkerStartup:
         return runtime, result
 
     def _progress(self, stage: str, status: str) -> None:
-        """Report overlapping selected and catalogue preparation as one interval.
+        """Report selected and catalogue preparation as one complete interval.
 
         Args:
             stage: Runtime compilation stage supplied by warmup.

@@ -9,6 +9,7 @@ import pytest
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import test_retained_prompt_prefix as prefix_cases
 
@@ -144,7 +145,7 @@ def test_self_observer_keeps_visible_certificate_without_live_prefix_overflow(fu
     inputs = _self_visible_prefix_query(future)
     assert bool(inputs[2].feasible[0, 0, 0])
     assert inputs[1].valid.reshape(-1).tolist() == [True] * 5 + [False] * 5
-    result = grouped_grounding.repair_query_frame(*inputs, project_observer_finesses=True)
+    result = grouped_grounding.repair_query_frame(*inputs, demand=QueryDemand.REPORT)
 
     # Each earlier singleton may be any nonred rank two. Two retained group-zero
     # alternatives multiply the four independent colour outcomes to 512 choices.

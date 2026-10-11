@@ -11,6 +11,7 @@ import pytest
 from rl.conventions.h_group import convention_trash
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import owner_grounding
 from rl.conventions.h_group import grouped_query_cache
 from tests.src.rl.conventions.h_group.test_grouped_omission_reuse import (
     _alternative_inputs,
@@ -118,11 +119,11 @@ def _evaluate_with_previous(original, current, invalid):
         Current complete owner support and target comparisons.
     """
     # Only completed earlier results can avoid a new current-boundary traversal.
-    support, comparisons = grouped_grounding.repair_owner_queries(*original)
+    support, comparisons = owner_grounding.repair_owner_queries(*original)
     cache = grouped_query_cache.empty_cache(original[0]) if invalid else (
         grouped_query_cache.capture(original[0], support, comparisons)
     )
-    return grouped_grounding.repair_owner_queries(*current, cache=cache)
+    return owner_grounding.repair_owner_queries(*current, cache=cache)
 
 
 @pytest.mark.jax
@@ -145,7 +146,7 @@ def test_cached_owner_queries_match_complete_projection(scenario, monkeypatch):
     try:
         original = _two_observer_inputs()
         current = _changed_inputs(original, scenario)
-        evaluate = jax.jit(lambda *args: grouped_grounding.repair_owner_queries(*args))
+        evaluate = jax.jit(lambda *args: owner_grounding.repair_owner_queries(*args))
         expected = evaluate(*current)
         actual = jax.jit(lambda before, after: _evaluate_with_previous(
             before, after, scenario == "invalid"

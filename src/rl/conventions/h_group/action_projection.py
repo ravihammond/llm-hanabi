@@ -26,11 +26,13 @@ from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_knowledge
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import clue_storage
+from rl.conventions.h_group import clue_update
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import grouped_query_cache
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
@@ -54,6 +56,24 @@ class ClueContext(NamedTuple):
     responses: conditional_finesse.ClueResponses
     good_touch: good_touch_semantics.GoodTouchContext
     clue_views: hsm_types.SafeProjection | None = None
+
+
+class ClueEvaluation(NamedTuple):
+    """Keep completed clue evidence and its immutable insertion description.
+
+    Attributes:
+        pre: Original action facts and the observer cohorts actually proved.
+        analysis: Complete conditioned meanings, with admission when requested.
+        projection: Exact recipient promises on the same original coordinates.
+        minimum_value: Actor agreement on the clue's independent minimum value.
+        insertion: Validated meanings shared by admission and real advancement.
+    """
+
+    pre: hsm_types.PreAction
+    analysis: clue_analysis.ClueAnalysis
+    projection: hsm_types.CluePromiseProjection
+    minimum_value: jax.Array
+    insertion: clue_update.ClueInsertion
 
 
 def apply_clue_responses(views, responses):
@@ -697,12 +717,12 @@ def _restore_boundary_conditions(views, payload):
     return views.replace(conditional_finesses=payload.conditional)
 
 
-def project_response_boundary(
+def _project_response_boundary_one_game(
     state, prepared, *, all_outer=True,
     variant_limit=hsm_types.MAX_OBSERVER_VARIANTS, query_cache=None,
     project_observer_finesses=False,
 ):
-    """Project original facts, then changed prospective clue facts if needed.
+    """Project one game's original and prospective facts inside its outer map.
 
     Args:
         state: Original convention bank before any response is interpreted.
@@ -721,7 +741,7 @@ def project_response_boundary(
         query_cache, project_observer_finesses
     )
     project = functools.partial(
-        authority.project_prepared_actions_with_cache, prepared=prepared,
+        authority._project_prepared_actions_one_game_with_cache, prepared=prepared,
         all_outer=all_outer | clue_storage.needs_full_views(state)[:, None],
         variant_limit=variant_limit,
         project_observer_finesses=project_observer_finesses,
@@ -743,9 +763,8 @@ def project_response_boundary(
         updated, (views, _) = project(retained, query_cache=cache)
         return updated, *_split_boundary_conditions(views)
 
-    cache, planned, planned_conditions = jax.lax.cond(
-        changed, project_passed,
-        lambda: (cache, original, conditions),
+    cache, planned, planned_conditions = grounding_batches.run_if_needed(
+        changed, project_passed, (cache, original, conditions),
     )
     # Both branches retain compact conditions until the planned facts finish.
     # Neither public mask expansion can occupy the second repair workspace.
@@ -872,6 +891,113 @@ def expand_action_context(
     return jax.tree.map(expand, context)
 
 
+@functools.partial(
+    jax.jit, static_argnames=("action_shape", "topology", "semantic_group_limit"),
+)
+def _prove_clue_rows(
+    views, pre, action_shape, topology, context, *, semantic_group_limit,
+    original_giver_trust=None, establish_giver_trust=True, include_context_overflow=False,
+):
+    """Prove enabled observer cohorts against one unchanged action boundary.
+
+    Args:
+        views: Original complete player views with saved owner witnesses.
+        pre: Action facts enabling whole cohorts of the observers being proved.
+        action_shape: Original game and action dimensions.
+        topology: Static physical game geometry.
+        context: Original response and Good Touch facts shared by all stages.
+        semantic_group_limit: Static number of possible recipient meaning groups.
+        original_giver_trust: Completed giver agreement, when already established.
+        establish_giver_trust: Whether these rows establish the original decision.
+        include_context_overflow: Whether context proof failures belong to this query.
+
+    Returns:
+        Conditioned meanings, prospective promises and immutable insertion facts.
+    """
+    # Giver agreement is the only evidence transferred between observer cohorts.
+    # Every cohort otherwise keeps its original hidden hands and relationships.
+    clue_views = _clue_boundary_views(views, context)
+    context = expand_action_context(context.good_touch, views.variant_active.shape, action_shape[1])
+    grounding = action_grounding(clue_views, pre, action_shape)
+    recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(pre, grounding)
+    analysis = clue_analysis.analyze_clue(
+        pre.view, pre, topology, context,
+        recipient_grounding.interpretation_pre(pre, recipient, masks),
+    )
+    analysis, projection = condition_action_clues(
+        clue_views, pre, analysis, action_shape, grounding=grounding,
+        literal_recipient=recipient, literal_recipient_masks=masks,
+        literal_overflow=overflow | (include_context_overflow & context.capacity_overflow),
+        semantic_group_limit=semantic_group_limit,
+        original_giver_trust=original_giver_trust,
+        establish_giver_trust=establish_giver_trust,
+    )
+    return analysis, projection, clue_update.prepare_insertion(pre, analysis, projection)
+
+
+@functools.partial(jax.jit, static_argnames=("topology", "semantic_group_limit"))
+def complete_action_admission(
+    views, actions, legal_mask, topology, context, actor_only, proof, *,
+    semantic_group_limit, include_context_overflow=False,
+):
+    """Add missing observer proofs and exact admission to completed actor evidence.
+
+    Args:
+        views: The unchanged views used to establish the supplied proof.
+        actions: The same decoded actions, before any transition or restriction.
+        legal_mask: Enabled games and actions that still need final admission.
+        topology: Static game geometry.
+        context: The unchanged shared response and Good Touch facts.
+        actor_only: Whether admission alone decides if other observers are needed.
+        proof: Complete actor evidence and insertion facts without storage admission.
+        semantic_group_limit: Static recipient group width, identical to the proof.
+        include_context_overflow: Whether context failures belong to this query.
+
+    Returns:
+        Complete action evidence with missing cohorts added and storage checked.
+        This turn-local reuse is valid only for the same boundary and action.
+    """
+    # Keep whole observer cohorts together: their alternatives must agree before
+    # a proof can be reused. No completed actor reasoning is recalculated here.
+    previous, analysis, projection, _, insertion = proof
+    pre = build_clue_pre(views, context, actions, legal_mask, actor_only)
+    missing = pre.active & ~previous.active
+    requested = clue_knowledge.prepare_clue_evidence(pre.replace(active=missing))
+    calculate = functools.partial(
+        _prove_clue_rows, views, requested, legal_mask.shape, topology, context,
+        semantic_group_limit=semantic_group_limit,
+        original_giver_trust=projection.good_touch_trusted, establish_giver_trust=False,
+        include_context_overflow=include_context_overflow,
+    )
+    existing = (analysis, projection, insertion)
+    additional = grounding_batches.run_if_needed(jnp.any(missing), calculate, existing)
+
+    def combine(completed, fresh):
+        """Keep prior rows and add only the newly requested observer evidence.
+
+        Args:
+            completed: One complete field on original observer coordinates.
+            fresh: The same field with the missing cohorts now established.
+
+        Returns:
+            Evidence on the unchanged original action and observer coordinates.
+        """
+        # The selector is a row mask, never a union of incompatible explanations.
+        select = missing.reshape(missing.shape + (1,) * (fresh.ndim - 1))
+        return jnp.where(select, fresh, completed)
+
+    analysis, projection, insertion = jax.tree.map(combine, existing, additional)
+    analysis = clue_storage.condition_capacity(
+        _clue_boundary_views(views, context).grounding.program.state,
+        pre, analysis, projection, insertion, legal_mask.shape,
+    )
+    shape = legal_mask.shape + (views.variant_active.shape[1],)
+    value = rule_hierarchy.all_actor_variants(
+        early_game_semantics.minimum_clue_value(pre, analysis, projection), pre, shape,
+    )
+    return ClueEvaluation(pre, analysis, projection, value, insertion)
+
+
 @functools.partial(jax.jit, static_argnames=("topology", "semantic_group_limit"))
 def prepare_action_clues(
     views,
@@ -904,42 +1030,24 @@ def prepare_action_clues(
         check_capacity: Whether to finish storage admission for this candidate.
 
     Returns:
-        Action facts, conditioned meanings, promise projection, and Minimum
-        Value. Each request uses its own recipient restrictions and witnesses.
+        Complete action evidence and immutable insertion facts. Each request
+        uses its own recipient restrictions and witnesses.
     """
     # Keep unchanged boundary facts separate from the action's fresh proof.
     shape = legal_mask.shape + (views.variant_active.shape[1],)
     pre = build_clue_pre(views, context, actions, legal_mask, actor_only, check_capacity)
-    clue_views = _clue_boundary_views(views, context)
-    context = expand_action_context(
-        context.good_touch, views.variant_active.shape, legal_mask.shape[1]
-    )
-    grounding = action_grounding(clue_views, pre, legal_mask.shape)
-    recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(
-        pre, grounding
-    )
-    analysis = clue_analysis.analyze_clue(
-        pre.view, pre, topology, context,
-        recipient_grounding.interpretation_pre(pre, recipient, masks),
-    )
-    analysis, projection = condition_action_clues(
-        clue_views,
-        pre,
-        analysis,
-        legal_mask.shape,
-        grounding=grounding,
-        literal_recipient=recipient,
-        literal_recipient_masks=masks,
-        literal_overflow=overflow
-        | (include_context_overflow & context.capacity_overflow),
+    analysis, projection, insertion = _prove_clue_rows(
+        views, pre, legal_mask.shape, topology, context,
         semantic_group_limit=semantic_group_limit,
         original_giver_trust=original_giver_trust,
         establish_giver_trust=establish_giver_trust,
+        include_context_overflow=include_context_overflow,
     )
     analysis = clue_storage.condition_capacity(
-        grounding.program.state, pre, analysis, projection, legal_mask.shape,
+        _clue_boundary_views(views, context).grounding.program.state,
+        pre, analysis, projection, insertion, legal_mask.shape,
         enabled=check_capacity)
     value = rule_hierarchy.all_actor_variants(
         early_game_semantics.minimum_clue_value(pre, analysis, projection), pre, shape
     )
-    return pre, analysis, projection, value
+    return ClueEvaluation(pre, analysis, projection, value, insertion)

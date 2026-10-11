@@ -3,18 +3,22 @@
 
 """Keep equal positive masks paired with their distinct prospective guarantees."""
 
+import gc
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions import h_group
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import query_frames
-from tests.src.rl.conventions.h_group.test_good_touch_strength import _state
 
 
 def _incoming_bank():
@@ -23,8 +27,14 @@ def _incoming_bank():
     Returns:
         Scalar query bank containing an incoming R2-or-R3 direct Play Route.
     """
+    # Reset reads only the hand geometry and literal knowledge. Keep its actual
+    # default storage without importing every environment from the game registry.
+    authority = SimpleNamespace(
+        player_hands=jnp.zeros((1, 2, 5, 5, 5), jnp.int8),
+        card_knowledge=jnp.ones((1, 2, 5, 25), jnp.bool_),
+    )
+    state = h_group.HSM(game_topology.Topology.standard(2)).initialize(authority)
     # Only three real cards are needed: an ambiguous focus and two physical R1s.
-    state = _state()
     hands = jnp.full_like(state.hand_card_ids, -1).at[0, 0, :3].set(
         state.hand_card_ids[0, 0, :3]
     )
@@ -85,19 +95,30 @@ def test_equal_side_masks_keep_only_the_compatible_strength_group(weak_group):
         weak_group: Whether the R2 or R3 focus alternative has the weak side fact.
     """
     # Both meaning groups and the independent lane posit exactly the same R1 side.
-    bank = _incoming_bank()
-    prepared, physical = _literal_query(bank)
+    bank = jax.jit(_incoming_bank)()
+    prepared, physical = jax.jit(_literal_query)(bank)
     cards = bank.hand_card_ids[0, 0]
     touches = jnp.zeros((3, cards.size), jnp.uint32).at[:, 1].set(1)
     strengths = jnp.ones_like(touches, jnp.bool_).at[weak_group, 1].set(False)
     filters = jnp.asarray([2, 4], jnp.uint32)
     forced = jnp.ones(bank.route_identity_mask.shape[1:], jnp.bool_)
     repair = jax.jit(
-        prospective_groups._repair_incoming_queries, static_argnames=("retained_routes",)
+        prospective_groups._repair_incoming_queries,
+        static_argnames=("retained_routes", "self_hand_size"),
     )
-    result = repair(
+    lowered = repair.lower(
         bank, prepared.frame, prepared.witness, physical,
         jnp.asarray([0], jnp.uint32), jnp.int32(0), 0, forced,
+        jnp.bool_(False), jnp.bool_(True), cards, touches, filters, cards[0], strengths,
+        self_hand_size=cards.size,
+    )
+    # The fixture executables and completed traces have no remaining consumer.
+    # Release them before building the unchanged production query.
+    jax.clear_caches()
+    gc.collect()
+    result = lowered.compile()(
+        bank, prepared.frame, prepared.witness, physical,
+        jnp.asarray([0], jnp.uint32), jnp.int32(0), forced,
         jnp.bool_(False), jnp.bool_(True), cards, touches, filters, cards[0], strengths,
     )
 

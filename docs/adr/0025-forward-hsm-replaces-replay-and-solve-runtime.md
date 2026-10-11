@@ -33,14 +33,24 @@ explicit signal if bounded state cannot represent the update.
 
 ## Decision
 
-The 2026-10-04 bounded-propagation scope replaces post-action complete Route
-support cleanup with four fixed simultaneous passes. The shared selected path
-conditions public reveals and moves Stable Card IDs first, then propagates
-compact relationships and necessary Route conditions. The kernel retains
-unresolved alternatives and allocates no hidden-hand or Route-combination axis.
-It uses eight-observer and eight-record tiles while keeping games parallel.
-This is an intentionally incomplete inference calculation, not a claim that
-every older classifier/query traversal described below has been removed.
+The bounded-propagation kernel runs four fixed simultaneous passes. The shared
+selected path first conditions public reveals and moves Stable Card IDs, retains
+the existing exact Route-support cleanup, and then propagates compact
+relationships and necessary Route conditions. Completed connections are retired
+and variants merged afterward, as described in ADR 0027.
+
+The 2026-10-09 performance-refactor clarification preserves both operations:
+exact cleanup reclaims unsupported retained explanations, while propagation
+adds bounded consequences. The earlier proposal to replace cleanup with
+propagation is superseded; four incomplete propagation passes cannot establish
+the complete-support result required by the current cleanup contract. Cleanup
+overflow retains its existing atomic rollback behaviour.
+
+The propagation kernel itself retains unresolved alternatives and allocates no
+hidden-hand or Route-combination axis. It uses eight-observer and eight-record
+tiles while keeping games parallel. This is an intentionally incomplete
+inference calculation, not a claim that the exact classifier, query traversal,
+or support cleanup described below has been removed.
 
 `HSMState` stores bounded current card IDs, observer variants, Good Touch facts,
 Routes, a public Early Game bit per game, and Capacity Overflow. Literal
@@ -63,7 +73,16 @@ is explicit, sticky in persistent state, and cannot be converted into a
 semantic classification.
 
 Two-, three-, four-, and five-player standard Hanabi compile separately with
-their own hand size and action width. MCVP has no configuration switch or
+their own hand size and action width. Within one topology and batch shape,
+compiled operations must be reusable across every game identity and action
+history. Game Seed keys, Deck Order, Seat Order, current state and selected
+actions are runtime inputs; they must never specialize an executable through
+static arguments or captured configuration values. Host code chooses initial
+game keys before invoking compiled training or evaluation. The initializer,
+selected-action update and optional diagnostic catalogue remain distinct
+operations, with the catalogue excluded from training.
+
+MCVP has no configuration switch or
 global clue-classification rule. A private Minimum Value Boolean independently
 records whether a clue gets a new useful card in every surviving interpretation.
 The transient `actions_available` Boolean is true when any authority-legal
@@ -164,11 +183,12 @@ same bounded semantic calculation described above.
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
 
-For the current audited semantic-correction goal, the user's latest instruction
-of 2026-10-07 waives all speed and memory gates and the associated profiling
-workloads. Finish functional validation and the complete canonical comparison;
-do not delay completion for resource tuning. The targets in the following
-paragraphs record the prior resource policy, superseded for this goal.
+For the semantic-correction goal of 2026-10-07, the user waived speed and memory
+gates and the associated profiling workloads. That waiver was specific to that
+goal. The subsequent performance refactor has its own explicit measurement and
+acceptance requirements in
+[the performance contract](../research/hsm-performance-contract.md).
+The targets in the following paragraphs record the older resource policy.
 
 The previous user-approved target was approximately 30 milliseconds or less per
 synchronized HSM turn, especially throughout the complete five-player seed-9

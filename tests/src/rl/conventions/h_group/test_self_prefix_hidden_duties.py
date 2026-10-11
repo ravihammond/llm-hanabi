@@ -9,6 +9,7 @@ import pytest
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import test_retained_prompt_prefix as prefix_cases
 
@@ -110,7 +111,7 @@ def test_live_prefix_outcomes_preserve_hidden_duties_before_observer_intersectio
     """Do not invent a visible G2 certificate by merging two hidden duties."""
     inputs = _hidden_duty_query()
     assert bool(inputs[2].feasible[0, 0, 0])
-    result = grouped_grounding.repair_query_frame(*inputs, project_observer_finesses=True)
+    result = grouped_grounding.repair_query_frame(*inputs, demand=QueryDemand.REPORT)
 
     # When h=G2, the [h,z] window requires h, preventing its deferral to the
     # visible G2. When z=G2, h cannot respond and that visible supplier is certain.

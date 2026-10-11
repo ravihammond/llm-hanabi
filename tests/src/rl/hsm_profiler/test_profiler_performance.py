@@ -17,10 +17,10 @@ from rl.hsm_profiler import configuration
 
 @pytest.mark.jax
 @pytest.mark.parametrize("seed", range(10))
-def test_complete_rollout_meets_performance_gates(
+def test_complete_rollout_records_all_turns_and_respects_memory_limits(
     tmp_path: Path, seed: int,
 ) -> None:
-    """Record turn timing and enforce memory limits for complete five-player games.
+    """Record complete games and enforce their remaining memory requirements.
 
     Run these cases sequentially without concurrent heavy workloads.
 
@@ -58,18 +58,22 @@ def test_complete_rollout_meets_performance_gates(
     assert result["games"][0]["action_count"] == len(turns)
     if seed == 9:
         assert len(turns) == 54
-    # Record every synchronized turn; timing targets are soft, memory limits hard.
+    # Every sample is one complete synchronized HSM call, including the first.
+    # Speed thresholds were waived; these values remain measured report data.
     durations = [turn["duration_seconds"] for turn in turns]
-    assert all(0 < duration < math.inf for duration in durations)
+    assert all(0 < duration < math.inf for duration in durations), durations
     print(f"Selected mean: {sum(durations) / len(durations):.6f} s; "
-          f"maximum: {max(durations):.6f} s; soft per-turn target: about 0.030 s")
+          f"maximum: {max(durations):.6f} s")
     assert result["capacity_overflow_count"] == 0
     assert result["hsm_state_bytes_per_game"] < 10_000
     assert 0 < result["compilation_seconds"] < math.inf
+    cold = re.search(r"Cold compilation time: ([\d,.]+) ms", completed.stdout)
+    assert cold is not None, completed.stdout
+    assert 0 < float(cold.group(1).replace(",", "")) < math.inf, completed.stdout
 
     # Require the executable's measured allocation rather than assuming a bound.
     temporary = re.search(
-        r"Temporary buffers memory: selected ([\d,]+) bytes",
+        r"Temporary buffers memory:.*selected ([\d,]+) bytes",
         completed.stdout,
     )
     assert temporary is not None
@@ -78,7 +82,7 @@ def test_complete_rollout_meets_performance_gates(
 
 @pytest.mark.jax
 @pytest.mark.parametrize("seed", range(10))
-def test_cold_boundary_meets_performance_gates(tmp_path: Path, seed: int) -> None:
+def test_cold_boundary_records_builds_and_respects_memory_limits(tmp_path: Path, seed: int) -> None:
     """Measure both HSM executables from an empty enabled compilation cache.
 
     Args:
@@ -101,12 +105,13 @@ def test_cold_boundary_meets_performance_gates(tmp_path: Path, seed: int) -> Non
     (tmp_path / "cold-boundary.txt").write_text(completed.stdout)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
-    # An empty enabled cache records real compilation against the soft 30–40 s target.
+    # The total includes initialization and counts the combined interval once.
+    # Its duration is recorded without the waived compile-speed threshold.
     cold = re.search(r"Cold compilation time: ([\d,.]+) ms", completed.stdout)
     assert cold is not None, completed.stdout
     assert 0 < float(cold.group(1).replace(",", "")) < math.inf, completed.stdout
     buffers = re.search(
-        r"Temporary buffers memory: selected ([\d,]+) bytes; catalogue ([\d,]+) bytes",
+        r"Temporary buffers memory:.*selected ([\d,]+) bytes; catalogue ([\d,]+) bytes",
         completed.stdout,
     )
     assert buffers is not None, completed.stdout
@@ -193,6 +198,11 @@ def test_rollout_performance_does_not_change_canonical_json() -> None:
         plain
     )
     assert "performance" not in report_lib.structured_rollout(measured)["result"]
+    # Runtime diagnostics travel beside the unchanged saved document, as for boundaries.
+    result = presentation.rollout_result(measured)
+    assert result["document"] == report_lib.structured_rollout(plain)
+    assert result["performance"] == {"timed_turns": 0}
+    assert "Selected-step compilation time: 1000.000 ms" in result["text"]
 
 
 @pytest.mark.jax
@@ -213,9 +223,9 @@ def test_boundary_runtime_retains_setup_metrics_and_resets_turns() -> None:
     assert initial["mean_turn_seconds"] is None
     assert initial["ready_seconds"] > 0
     assert initial["state_bytes_per_game"] == opening.hsm_state_bytes
-    assert set(initial["compilations"]) == {"selected", "catalogue", "combined"}
-    assert set(initial["buffers"]) == {"selected", "catalogue"}
-    assert all(value["temporary"] > 0 for value in initial["buffers"].values())
+    assert set(initial["compilations"]) == {"initialize", "selected", "catalogue", "combined"}
+    assert set(initial["buffers"]) == {"initialize", "selected", "catalogue"}
+    assert all(initial["buffers"][stage]["temporary"] > 0 for stage in ("selected", "catalogue"))
 
     # One accepted real action records precisely one synchronized selected call.
     runtime.advance(5)

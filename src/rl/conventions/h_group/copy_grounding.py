@@ -23,7 +23,9 @@ import jax
 from jax import lax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import grounding_batches
+from rl.conventions.h_group import grounding_cuts
 from rl.conventions.h_group import grounding_support
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
@@ -66,7 +68,7 @@ class GroundedDomains(NamedTuple):
         feasible: Flags showing whether all cards can be assigned together with
             the leading frame shape [...].
         matching: Int8 assigned identities shaped [..., N], with -1 for absent
-            cards or sets with no valid assignment.
+            cards, sets with no valid assignment, or an unrequested witness.
         duplicate_identity_masks: Optional uint32 masks shaped [..., N]
             containing ordinary support that cannot supply an additional useful
             copy. Already promised cards have zero duplicate masks; None means
@@ -77,6 +79,105 @@ class GroundedDomains(NamedTuple):
     feasible: jax.Array
     matching: jax.Array
     duplicate_identity_masks: jax.Array | None = None
+
+
+class GroundingRequest(NamedTuple):
+    """Keep a prepared numerical question and its original constraint factors.
+
+    Attributes:
+        problem: Explicit card, physical-copy and useful-copy premises.
+        feasible: Whether this question is enabled by its prior proof.
+        matching: Preferred complete assignment in these numerical coordinates.
+        occurrences: Optional packed identity-local relationships.
+        incompatibilities: Optional observer pair exclusions.
+        counters: Optional observer distinct-identity limits.
+    """
+
+    problem: GroundingProblem
+    feasible: jax.Array
+    matching: jax.Array
+    occurrences: jax.Array | None
+    incompatibilities: jax.Array | None
+    counters: occurrence_counters.Counters | None
+
+
+def repair_request(request, *, recover_matching, feasibility_only=False):
+    """Solve one already prepared question through the canonical exact kernel.
+
+    Args:
+        request: Complete numerical premises with all card axes already prepared.
+        recover_matching: Whether this question needs a complete assignment;
+            None omits assignment construction for an entire result family.
+        feasibility_only: Whether to return only complete frame feasibility.
+
+    Returns:
+        Complete feasibility alone, or exact support with any requested assignment.
+    """
+    # Ordinary and absence stages differ in premises, not in their solver.
+    problem = request.problem
+    return repair_grounding(
+        problem.domains, problem.card_valid, problem.capacities,
+        request.feasible, request.matching, promised=problem.promised,
+        promise_capacities=problem.promise_capacities,
+        promise_minimums=problem.promise_minimums,
+        publicly_useful_bits=problem.publicly_useful_bits,
+        occurrence_masks=request.occurrences, incompatibilities=request.incompatibilities,
+        counters=request.counters, recover_matching=recover_matching,
+        feasibility_only=feasibility_only,
+    )
+
+
+def compact_self_problem(problem, matching, occurrences, hand_size):
+    """Restrict numerical coordinates to the one real hand in a SELF frame.
+
+    Args:
+        problem: Original semantic frame with an empty second hand.
+        matching: Preferred assignment on those original semantic coordinates.
+        occurrences: Optional packed identity-occurrence factors for the full frame.
+        hand_size: Static number of positions in the real first hand.
+
+    Returns:
+        Compact problem, preferred assignment and cofactored occurrence words.
+
+    Raises:
+        ValueError: The supplied geometry is not a supported two-hand frame.
+    """
+    # Semantic callers keep two hands' coordinates; only the exact numerical
+    # calculation shrinks. Physical limits and observer-relative factors stay fixed.
+    if not 1 <= hand_size <= 5 or problem.domains.shape[-1] != 2 * hand_size:
+        raise ValueError("SELF grounding requires two semantic halves of at most five cards.")
+    compact = problem._replace(
+        domains=problem.domains[..., :hand_size],
+        card_valid=problem.card_valid[..., :hand_size],
+        promised=problem.promised[..., :hand_size],
+    )
+    if occurrences is not None:
+        # Only subsets drawn entirely from the first hand can occur. For H=4,
+        # retain the low sixteen bits; H=5 uses the complete first word.
+        allowed = jnp.uint32((1 << (1 << hand_size)) - 1)
+        occurrences = occurrences[..., :1] & allowed
+    return compact, matching[..., :hand_size], occurrences
+
+
+def restore_semantic_frame(result, width):
+    """Restore empty second-hand slots after a compact SELF calculation.
+
+    Args:
+        result: Exact result whose card arrays contain only the real hand.
+        width: Original semantic width shared with higher-level card coordinates.
+
+    Returns:
+        The same support and witness with zero masks and -1 absent assignments.
+    """
+    # Restoring coordinates adds no possible card or preferred identity.
+    padding = ((0, 0),) * (result.identity_masks.ndim - 1)
+    padding += ((0, width - result.identity_masks.shape[-1]),)
+    duplicates = result.duplicate_identity_masks
+    return result._replace(
+        identity_masks=jnp.pad(result.identity_masks, padding),
+        matching=jnp.pad(result.matching, padding, constant_values=-1),
+        duplicate_identity_masks=None if duplicates is None else jnp.pad(duplicates, padding),
+    )
 
 
 def literal_support_is_complete(domains, promised, minimums, valid, literal_masks):
@@ -178,14 +279,16 @@ def _flatten_inputs(
     )
 
 
-def _normalize_promises(
+def _prepare_problem(
     domains: jax.Array,
+    card_valid: jax.Array,
     capacities: jax.Array,
     promised: jax.Array | bool | None,
     promise_capacities: jax.Array | None,
     promise_minimums: jax.Array | None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Fill and repeat optional useful-copy settings to the input shapes.
+    publicly_useful_bits: jax.Array | None,
+) -> GroundingProblem:
+    """Give one numerical problem explicit physical and useful-copy settings.
 
     Default missing promise flags to false, useful-copy maximums to one, and
     minimums to zero. Convert the values to their expected types and repeat them
@@ -193,17 +296,18 @@ def _normalize_promises(
 
     Args:
         domains: Allowed identity masks supplying the [..., N] card shape.
+        card_valid: Occupied positions in the same original frame.
         capacities: Physical counts supplying the [..., 25] identity shape.
         promised: Flags broadcastable to domains; None defaults to false.
         promise_capacities: Bounds broadcastable to capacities; None defaults to
             one.
         promise_minimums: Bounds broadcastable to capacities; None defaults to
             zero.
+        publicly_useful_bits: Live identity bits broadcastable to frame axes;
+            None treats every identity as publicly useful.
 
     Returns:
-        A tuple (promised, capacities, minimums) of fully broadcast Boolean
-        flags and int8 useful-copy upper/lower bounds. Inputs retain their
-        values.
+        GroundingProblem with explicitly broadcast promises and copy limits.
     """
     # Give every frame explicit promise flags and useful-copy limits.
     promised_array = jnp.asarray(
@@ -220,7 +324,14 @@ def _normalize_promises(
     promise_minimums = jnp.broadcast_to(
         jnp.asarray(promise_minimums, dtype=jnp.int8), capacities.shape
     )
-    return promised_array, promise_capacities, promise_minimums
+    useful = jnp.broadcast_to(
+        hsm_types.FULL_IDENTITY_MASK if publicly_useful_bits is None
+        else jnp.asarray(publicly_useful_bits, dtype=jnp.uint32), domains.shape[:-1],
+    )
+    return GroundingProblem(
+        domains, card_valid, capacities, promised_array,
+        promise_capacities, promise_minimums, useful,
+    )
 
 
 def _reshape_result(
@@ -272,6 +383,7 @@ def ground_domains(
     publicly_useful_bits: jax.Array | None = None,
     occurrence_masks: jax.Array | None = None,
     project_duplicate_trash: bool = False,
+    self_hand_size: int | None = None,
 ) -> GroundedDomains:
     """Find complete assignments and possible identities for card sets.
 
@@ -297,6 +409,8 @@ def ground_domains(
             the card positions in subset s to share that identity.
         project_duplicate_trash: Whether to calculate duplicate identity masks
             as well; requires zero-or-one maximum useful copies.
+        self_hand_size: Static real-hand width for an explicitly scheduled SELF
+            family. None retains the full numerical geometry for foreign hands.
 
     Returns:
         GroundedDomains with exact supported identity masks and one
@@ -323,6 +437,7 @@ def ground_domains(
         publicly_useful_bits=publicly_useful_bits,
         occurrence_masks=occurrence_masks,
         project_duplicate_trash=project_duplicate_trash,
+        self_hand_size=self_hand_size,
     )
 
 
@@ -332,18 +447,18 @@ def _select_independent_identity(preferred, card, carry):
     Args:
         preferred: Previous matching whose supported identities take priority.
         card: Next frame position, in the fixed at-most-ten-slot construction.
-        carry: Residual problem, its support, and the matching being constructed.
+        carry: Residual problem, this card's support, and the matching being built.
 
     Returns:
-        Residual support and capacities plus the extended matching witness.
+        Residual capacities, the next card's support, and the extended witness.
     """
     # Every supported edge has a complete extension. Prefer an old edge where
     # possible, then choose the lowest supported identity without a trial.
     problem, support, matching = carry
     old = jnp.clip(preferred[card].astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1)
     keep = (preferred[card] >= 0) & (preferred[card] < hsm_types.NUM_IDENTITIES)
-    keep &= (support[card] & hsm_types.IDENTITY_BITS[old]) != 0
-    identity = jnp.where(keep, old, mask_reductions.first_set_bit(support[card]))
+    keep &= (support & hsm_types.IDENTITY_BITS[old]) != 0
+    identity = jnp.where(keep, old, mask_reductions.first_set_bit(support))
     occupied = problem.card_valid[card]
     selected = jnp.where(occupied, identity, -1).astype(matching.dtype)
     matching = matching.at[card].set(selected)
@@ -361,16 +476,19 @@ def _select_independent_identity(preferred, card, carry):
         - charged.astype(problem.promise_minimums.dtype), 0
     ))
     problem = problem._replace(
-        domains=support, card_valid=problem.card_valid.at[card].set(False),
+        card_valid=problem.card_valid.at[card].set(False),
         capacities=capacities, promise_capacities=upper, promise_minimums=lower,
     )
 
-    # Remove the real copy and its identity-dependent useful charge together.
-    # The final position needs no residual support calculation.
-    support = lax.cond(
-        card + 1 < support.size,
-        lambda: grounding_support.independent_identity_support(*problem)[0],
-        lambda: support,
+    # Removing this card and its copy charges exactly conditions the remaining
+    # worlds. Their original domains remain valid premises; only the next card's
+    # supported identities will be read before another card is fixed.
+    support = grounding_batches.run_if_needed(
+        card + 1 < problem.domains.size,
+        lambda: grounding_cuts.independent_identity_support(
+            *problem, target_positions=jnp.reshape(card + 1, (1,)),
+        )[0][0],
+        support,
     )
     return problem, support, matching
 
@@ -413,22 +531,52 @@ def matching_is_valid(problem, matching):
     )
 
 
-def _ground_independent_frame(arguments, *, project_duplicate_trash):
+def _recover_independent_matching(problem, support, base_matching, feasible):
+    """Keep a valid preferred assignment or construct its deterministic replacement.
+
+    Args:
+        problem: Complete original independent card and copy premises.
+        support: Already calculated exact identity support.
+        base_matching: Preferred assignment in the same card coordinates.
+        feasible: Whether the original complete question has an answer.
+
+    Returns:
+        Preferred or canonical assignment, with absent cards marked -1.
+    """
+    # A valid old assignment needs no reconstruction. Otherwise each supported
+    # identity leaves a complete extension for the next card in the fixed order.
+    complete = matching_is_valid(problem, base_matching)
+    retained = jnp.where(feasible & problem.card_valid, base_matching, -1)
+    retained = retained.astype(jnp.result_type(base_matching, jnp.int8))
+    residual = problem._replace(domains=support, card_valid=problem.card_valid & feasible)
+    select = functools.partial(_select_independent_identity, base_matching)
+    count = jnp.where(feasible & ~complete, problem.domains.size, 0)
+    return lax.fori_loop(0, count, select, (residual, support[0], retained))[-1]
+
+
+def _ground_independent_frame(arguments, *, project_duplicate_trash, recover_matching,
+                              feasibility_only):
     """Ground one independent frame and retain or construct a valid witness.
 
     Args:
         arguments: GroundingProblem, prior feasibility, and prior matching [N].
         project_duplicate_trash: Whether to include useful-duplication support.
+        recover_matching: Whether this request needs a complete assignment.
+        feasibility_only: Whether only the Boolean complete-cut result is needed.
 
     Returns:
-        Exact GroundedDomains preserving prior failure and matching integer type.
+        Boolean feasibility or GroundedDomains preserving prior failure.
     """
     # One cut preparation publishes all ordinary and optional duplicate support.
     # Prior failure cannot recover merely because the new constraints loosened.
     problem, base_feasible, base_matching = arguments
-    support, feasible, duplicates = grounding_support.independent_identity_support(
-        *problem, project_duplicate_trash=project_duplicate_trash
+    result = grounding_cuts.independent_identity_support(
+        *problem, project_duplicate_trash=project_duplicate_trash,
+        feasibility_only=feasibility_only,
     )
+    if feasibility_only:
+        return result & base_feasible
+    support, feasible, duplicates = result
     feasible &= base_feasible
     support = jnp.where(feasible, support, jnp.uint32(0))
     if duplicates is not None:
@@ -437,20 +585,12 @@ def _ground_independent_frame(arguments, *, project_duplicate_trash):
         empty_matching = jnp.zeros_like(base_matching, dtype=jnp.int8)
         return GroundedDomains(support, feasible, empty_matching, duplicates)
 
-    # A complete valid old witness needs no reconstruction. Under the outer
-    # game vmap both branches may execute, so the worst-case bound remains N.
-    complete = matching_is_valid(problem, base_matching)
-    retained = jnp.where(feasible & problem.card_valid, base_matching, -1)
-    retained = retained.astype(jnp.result_type(base_matching, jnp.int8))
-    residual = problem._replace(
-        domains=support, card_valid=problem.card_valid & feasible
-    )
-    select = functools.partial(_select_independent_identity, base_matching)
-    matching = lax.cond(
-        ~feasible | complete, lambda: retained,
-        lambda: lax.fori_loop(
-            0, problem.domains.size, select, (residual, support, retained)
-        )[-1],
+    # Support-only stages also skip validation and preparation of an assignment
+    # they will not use. The ordinary stage retains the same preferred witness.
+    matching = grounding_batches.run_if_needed(
+        recover_matching,
+        lambda: _recover_independent_matching(problem, support, base_matching, feasible),
+        jnp.full(base_matching.shape, -1, jnp.result_type(base_matching, jnp.int8)),
     )
     return GroundedDomains(support, feasible, matching, duplicates)
 
@@ -476,7 +616,32 @@ def _matching_occurrences_are_allowed(matching, valid, occurrence_masks):
     return jnp.all((words & (jnp.uint32(1) << (subsets % 32))) != 0)
 
 
-def _ground_occurrence_frame(arguments, occurrence_masks, incompatibilities, counters, *, project_duplicate_trash):
+def _retain_preferred_matching(problem, previous, matching, occurrences, pairs, counters):
+    """Prefer the saved assignment only after checking every current constraint.
+
+    Args:
+        problem: Current numerical card, physical-copy and useful-copy premises.
+        previous: Saved preferred complete assignment.
+        matching: Canonical assignment from the exact occurrence calculation.
+        occurrences: Complete allowed identity occurrence factors.
+        pairs: Optional observer pair exclusions.
+        counters: Optional observer distinct-identity limits.
+
+    Returns:
+        The saved assignment if valid, otherwise the exact calculated assignment.
+    """
+    # A saved assignment cannot bypass a newly retained joint relationship.
+    retain = matching_is_valid(problem, previous)
+    retain &= _matching_occurrences_are_allowed(previous, problem.card_valid, occurrences)
+    if pairs is not None:
+        retain &= _matching_pairs_are_allowed(previous, problem.card_valid, pairs)
+    if counters is not None:
+        retain &= occurrence_counters.matching_allowed(counters, previous, problem.card_valid)
+    return jnp.where(retain, previous, matching)
+
+
+def _ground_occurrence_frame(arguments, occurrence_masks, incompatibilities, counters, *,
+                             project_duplicate_trash, recover_matching, feasibility_only):
     """Compose a frame's occurrence factors before publishing any marginals.
 
     Args:
@@ -485,28 +650,33 @@ def _ground_occurrence_frame(arguments, occurrence_masks, incompatibilities, cou
         incompatibilities: Optional observer pair restrictions [H, H, 25].
         counters: Optional distinct-identity limits on observer card subsets.
         project_duplicate_trash: Whether to return additional useful support.
+        recover_matching: Whether this request needs a complete assignment.
+        feasibility_only: Whether complete feasibility is the only requested result.
 
     Returns:
-        GroundedDomains preserving prior failure and compatible saved witnesses.
+        Boolean feasibility or GroundedDomains preserving prior failure.
     """
     # Every factor participates in the same complete assignment calculation.
     problem, base_feasible, previous = arguments
-    support, feasible, duplicates, matching = grounding_support.occurrence_identity_support(
+    result = grounding_support.occurrence_identity_support(
         *problem, occurrence_masks,
         project_duplicate_trash=project_duplicate_trash,
         incompatibilities=incompatibilities,
         counters=counters,
+        recover_matching=recover_matching,
+        feasibility_only=feasibility_only,
     )
+    if feasibility_only:
+        return result & base_feasible
+    support, feasible, duplicates, matching = result
     feasible &= base_feasible
-    retain = matching_is_valid(problem, previous)
-    retain &= _matching_occurrences_are_allowed(
-        previous, problem.card_valid, occurrence_masks
+    matching = grounding_batches.run_if_needed(
+        recover_matching,
+        lambda: _retain_preferred_matching(
+            problem, previous, matching, occurrence_masks, incompatibilities, counters,
+        ),
+        jnp.full_like(previous, -1),
     )
-    if incompatibilities is not None:
-        retain &= _matching_pairs_are_allowed(previous, problem.card_valid, incompatibilities)
-    if counters is not None:
-        retain &= occurrence_counters.matching_allowed(counters, previous, problem.card_valid)
-    matching = jnp.where(retain, previous, matching)
     matching = jnp.where(feasible & problem.card_valid, matching, -1)
     dtype = jnp.result_type(previous, jnp.int8) if previous.size else jnp.int8
     return GroundedDomains(
@@ -535,7 +705,9 @@ def _matching_pairs_are_allowed(matching, valid, incompatibilities):
     return ~jnp.any(forbidden & valid[:count, None] & valid[None, :count])
 
 
-def _ground_frame(arguments, occurrence_masks, incompatibilities, counters, *, project_duplicate_trash):
+@functools.partial(jax.jit, static_argnames=("project_duplicate_trash", "feasibility_only"))
+def _ground_frame(arguments, occurrence_masks, incompatibilities, counters, *,
+                  project_duplicate_trash, recover_matching, feasibility_only):
     """Select the exact specialization justified by the frame's constraints.
 
     Args:
@@ -544,14 +716,18 @@ def _ground_frame(arguments, occurrence_masks, incompatibilities, counters, *, p
         incompatibilities: Optional observer pair restrictions [H, H, 25].
         counters: Optional distinct-identity limits on observer card subsets.
         project_duplicate_trash: Whether to return additional useful support.
+        recover_matching: Whether this request needs a complete assignment.
+        feasibility_only: Whether the solver returns only complete feasibility.
 
     Returns:
-        Complete support using cuts when no occurrence factor excludes a subset.
+        Feasibility or support using cuts when no occurrence factor excludes a subset.
     """
     # An unrestricted occurrence bank adds no relationship to independent cards.
     ordinary = functools.partial(
         _ground_independent_frame, arguments,
         project_duplicate_trash=project_duplicate_trash,
+        recover_matching=recover_matching,
+        feasibility_only=feasibility_only,
     )
     if occurrence_masks is None and incompatibilities is None and counters is None:
         return ordinary()
@@ -571,22 +747,26 @@ def _ground_frame(arguments, occurrence_masks, incompatibilities, counters, *, p
         empty_masks, jnp.bool_(False), jnp.full(problem.domains.shape, -1, dtype),
         empty_masks if project_duplicate_trash else None,
     )
-    # Preserve scalar dispatch while keeping the unused solver dormant under vmap.
-    return lax.cond(
-        unrestricted, ordinary,
-        lambda: grounding_batches.run_if_needed(
-            ~unrestricted,
-            lambda: _ground_occurrence_frame(
-                arguments, occurrence_masks, incompatibilities, counters,
-                project_duplicate_trash=project_duplicate_trash,
-            ),
-            empty,
+    if feasibility_only:
+        empty = jnp.bool_(False)
+    # Each family stays dormant unless at least one parallel game needs it.
+    # Mixed games still receive their own exact family, including its witness.
+    independent = grounding_batches.run_if_needed(unrestricted, ordinary, empty)
+    return grounding_batches.run_if_needed(
+        ~unrestricted,
+        lambda: _ground_occurrence_frame(
+            arguments, occurrence_masks, incompatibilities, counters,
+            project_duplicate_trash=project_duplicate_trash,
+            recover_matching=recover_matching,
+            feasibility_only=feasibility_only,
         ),
+        independent,
     )
 
 
 def _ground_frames(
-    problems, feasible, matching, occurrence_masks, incompatibilities, counters, *, project_duplicate_trash,
+    problems, feasible, matching, occurrence_masks, incompatibilities, counters, *,
+    project_duplicate_trash, recover_matching, feasibility_only,
 ):
     """Stream frame calculations through one bounded subset workspace.
 
@@ -598,9 +778,11 @@ def _ground_frames(
         incompatibilities: Optional pair matrices with the same frame axis.
         counters: Optional distinct-identity limits with the same frame axis.
         project_duplicate_trash: Whether to calculate useful duplication.
+        recover_matching: Whether this request needs complete assignments.
+        feasibility_only: Whether the frame schedule collects only Boolean answers.
 
     Returns:
-        Exact GroundedDomains on the original flat frame coordinates.
+        Boolean feasibility or GroundedDomains on the original flat frame coordinates.
     """
     # Only within-game frames are streamed; the HSM's outer vmap keeps games
     # parallel. No frame-by-subset history survives the scalar calculation.
@@ -613,6 +795,8 @@ def _ground_frames(
         jnp.full(matching.shape, -1, dtype=witness_dtype),
         jnp.zeros_like(problems.domains) if project_duplicate_trash else None,
     )
+    if feasibility_only:
+        failed = jnp.zeros_like(feasible)
 
     def calculate(row):
         """Ground one previously feasible row in the bounded frame schedule.
@@ -627,11 +811,18 @@ def _ground_frames(
         arguments = jax.tree.map(
             lambda value: value[row], (problems, feasible, matching)
         )
-        return _ground_frame(
+        # Identical scalar solver families share one compiled boundary even when
+        # different callers supplied some constraints as unmapped constants.
+        inputs = batching.local_loop_carry((
             arguments, None if occurrence_masks is None else occurrence_masks[row],
             None if incompatibilities is None else incompatibilities[row],
             None if counters is None else jax.tree.map(lambda value: value[row], counters),
+        ), jnp.any(arguments[0].domains != 0))
+        return _ground_frame(
+            *inputs,
             project_duplicate_trash=project_duplicate_trash,
+            recover_matching=recover_matching,
+            feasibility_only=feasibility_only,
         )
 
     return grounding_batches.map_active_rows(calculate, feasible, failed)
@@ -659,7 +850,83 @@ def _broadcast_constraint(value, leading, trailing, dtype=None):
     )
 
 
-@functools.partial(jax.jit, static_argnames=("project_duplicate_trash",))
+@jax.jit
+def repair_hand_frames(problem, base_feasible, base_matching, *, self_frames):
+    """Repair independent hand questions through fixed SELF and foreign families.
+
+    Args:
+        problem: Physical and useful-copy premises in semantic two-hand layout.
+        base_feasible: Original feasibility on the leading query coordinates.
+        base_matching: Preferred assignments on the same semantic frame layout.
+        self_frames: Leading flags identifying one-hand questions.
+
+    Returns:
+        Complete support and exact witnesses in the unchanged original layout.
+        Like other frame schedulers, this runs inside the outer parallel game map.
+    """
+    # Normalize once before scheduling. The numerical call sees one independent
+    # row at a time, with a fixed hand width chosen by its family stage.
+    normalized = _prepare_problem(*problem)
+    leading, cards, *arrays = _flatten_inputs(*normalized)
+    flat = GroundingProblem(*arrays)
+    feasible = base_feasible.reshape(-1)
+    matching = base_matching.reshape((-1, cards))
+    own = jnp.broadcast_to(self_frames, leading).reshape(-1)
+    empty = GroundedDomains(
+        jnp.zeros_like(flat.domains), jnp.zeros_like(feasible), jnp.full_like(matching, -1),
+    )
+
+    def calculate(row, *, self_hand_size):
+        """Complete one original row without retaining its temporary workspace.
+
+        Args:
+            row: Original flattened local question index.
+            self_hand_size: Fixed real-hand width for SELF, or None for foreign.
+
+        Returns:
+            One complete result restored to the original semantic card width.
+        """
+        # Every constraint belongs to the same original row and preferred witness.
+        current = jax.tree.map(lambda value: value[row], flat)
+        return repair_grounding(
+            current.domains, current.card_valid, current.capacities, feasible[row], matching[row],
+            promised=current.promised, promise_capacities=current.promise_capacities,
+            promise_minimums=current.promise_minimums, publicly_useful_bits=current.publicly_useful_bits,
+            self_hand_size=self_hand_size,
+        )
+
+    result = grounding_batches.map_hand_families(
+        calculate, feasible, own, empty, hand_size=cards // 2,
+    )
+    return _reshape_result(result, leading, cards)
+
+
+def _broadcast_grounding_constraints(occurrences, pairs, counters, leading, width):
+    """Align all retained constraints with the flattened numerical frames.
+
+    Args:
+        occurrences: Optional allowed identity-occurrence subsets.
+        pairs: Optional observer pair exclusions with their original hand geometry.
+        counters: Optional complete distinct-identity counter descriptors.
+        leading: Original frame axes, without card or constraint coordinates.
+        width: Static numerical card width after any own-hand compaction.
+
+    Returns:
+        Occurrence, pair and counter banks with matching flat frame axes.
+    """
+    # Every constraint must follow its own frame when the numerical work streams.
+    words = max(1, (1 << width) // 32)
+    occurrences = _broadcast_constraint(
+        occurrences, leading, (hsm_types.NUM_IDENTITIES, words), jnp.uint32,
+    )
+    if pairs is not None:
+        pairs = _broadcast_constraint(pairs, leading, pairs.shape[-3:], jnp.uint32)
+    return occurrences, pairs, _broadcast_constraint(counters, leading, (4,))
+
+
+@functools.partial(
+    jax.jit, static_argnames=("project_duplicate_trash", "self_hand_size", "feasibility_only"),
+)
 def repair_grounding(
     domains: jax.Array,
     card_valid: jax.Array,
@@ -675,7 +942,10 @@ def repair_grounding(
     incompatibilities: jax.Array | None = None,
     counters: occurrence_counters.Counters | None = None,
     project_duplicate_trash: bool = False,
-) -> GroundedDomains:
+    self_hand_size: int | None = None,
+    recover_matching: bool | jax.Array | None = True,
+    feasibility_only: bool = False,
+) -> GroundedDomains | jax.Array:
     """Recheck saved assignments after card masks or copy limits change.
 
     Fill the promise settings and flatten constraints and old assignments.
@@ -705,48 +975,56 @@ def repair_grounding(
             leaves broadcastable to [..., 4]; requires pair-bank geometry.
         project_duplicate_trash: Whether to derive duplicate masks; requires
             zero-or-one maximum useful copies.
+        self_hand_size: Static real-hand width when the second semantic half is
+            known to be empty. Results still use the original two-hand layout.
+        recover_matching: Scalar request for a deterministic complete assignment.
+            False retains exact support and feasibility but returns -1 assignments.
+            It may vary between stages in a shared local question schedule.
+            None declares that this consumer never uses assignments, removing
+            their construction before compilation while retaining -1 outputs.
+        feasibility_only: Static request for only Boolean frame feasibility;
+            no identity masks, assignment, or duplicate result is published.
 
     Returns:
         GroundedDomains with exact support for the complete constraints. False prior
         feasibility never becomes true, even if constraints are relaxed; use
         fresh grounding for that case. Matching inputs remain unchanged, and
         duplicate masks are None unless requested.
+        With feasibility_only, return Boolean feasibility on the original frame
+        axes instead. An unrequested card answer never masquerades as empty support.
 
     Raises:
         ValueError: An independent frame contains more than ten slots.
             Every production frame contains at most two five-card hands.
     """
     # Preserve old witnesses while repairing only previously possible frames.
-    promised, promise_capacities, promise_minimums = _normalize_promises(
-        domains, capacities, promised, promise_capacities, promise_minimums
-    )
-    publicly_useful_bits = jnp.broadcast_to(
-        hsm_types.FULL_IDENTITY_MASK if publicly_useful_bits is None
-        else jnp.asarray(publicly_useful_bits, dtype=jnp.uint32),
-        domains.shape[:-1],
-    )
-    flattened = _flatten_inputs(
+    semantic_width = domains.shape[-1]
+    problem = _prepare_problem(
         domains, card_valid, capacities, promised,
         promise_capacities, promise_minimums, publicly_useful_bits,
     )
+    if self_hand_size is not None:
+        problem, base_matching, occurrence_masks = compact_self_problem(
+            problem, base_matching, occurrence_masks, self_hand_size,
+        )
+    flattened = _flatten_inputs(*problem)
     leading, card_count, *arrays = flattened
     frame_count = math.prod(leading)
     flat_feasible = base_feasible.reshape((frame_count,))
     flat_matching = base_matching.reshape((frame_count, card_count))
     problems = GroundingProblem(*arrays)
-    words = max(1, (1 << card_count) // 32)
-    occurrence_masks = _broadcast_constraint(
-        occurrence_masks, leading, (hsm_types.NUM_IDENTITIES, words), jnp.uint32
+    occurrence_masks, incompatibilities, counters = _broadcast_grounding_constraints(
+        occurrence_masks, incompatibilities, counters, leading, card_count,
     )
-    if incompatibilities is not None:
-        incompatibilities = _broadcast_constraint(
-            incompatibilities, leading, incompatibilities.shape[-3:], jnp.uint32
-        )
-    counters = _broadcast_constraint(counters, leading, (4,))
     # Every active frame receives the same complete calculation. No internal
     # attempt limit can turn a valid explanation into false infeasibility.
     result = _ground_frames(
         problems, flat_feasible, flat_matching, occurrence_masks, incompatibilities, counters,
         project_duplicate_trash=project_duplicate_trash,
+        recover_matching=None if feasibility_only else recover_matching,
+        feasibility_only=feasibility_only,
     )
-    return _reshape_result(result, leading, card_count)
+    if feasibility_only:
+        return result.reshape(leading)
+    result = _reshape_result(result, leading, card_count)
+    return result if self_hand_size is None else restore_semantic_frame(result, semantic_width)

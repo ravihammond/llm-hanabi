@@ -354,7 +354,7 @@ def inspect_boundary(
             or the prefix continues after terminal.
     """
     # A real prefix needs both operations. Share interactive preparation so
-    # their compilers overlap before replay and the single catalogue call.
+    # both builds finish before replay and the single catalogue call.
     runtime = runtime_lib.BoundaryRuntime(config)
     if config.preset_actions:
         runtime.warmup()

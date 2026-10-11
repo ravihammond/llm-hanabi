@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import wandb
 
+from rl.game.game_seed import keys_from_game_seed_range
 from rl.training.training_setup import initialize_update_state
 from rl.training.training_evaluation import (
     DeviceProjection,
@@ -137,8 +138,16 @@ def run_training(context: TrainingContext, rng: jax.Array) -> dict[str, Any]:
     initialize = jax.pmap(
         partial(initialize_update_state, context), axis_name="devices"
     )
+    # Choose games on the host; compiled initialization receives only dynamic keys.
+    game_keys = keys_from_game_seed_range(
+        context.config["SEED"], context.config["NUM_ENVS"]
+    )
+    device_game_keys = jnp.broadcast_to(
+        game_keys, (context.config["NUM_GPUS"], context.config["NUM_ENVS"])
+    )
     update_states = initialize(
-        init_keys, context.actor_critic_params, context.belief_model_params
+        init_keys, context.actor_critic_params, context.belief_model_params,
+        device_game_keys,
     )
     pmapped_update = jax.pmap(partial(update_agents, context), axis_name="devices")
     if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:

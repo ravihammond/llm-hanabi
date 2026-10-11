@@ -7,15 +7,14 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
-from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as cases
 from tests.src.rl.conventions.h_group.finesse_connection_test_support import complete_deck
+from tests.src.rl.conventions.h_group.discard_test_support import finesse_saved_two_boundary
 from tests.src.rl.conventions.h_group.test_discard_inference import (
     _bob_supported_identities,
-    _saved_two_boundary,
 )
 
 
@@ -94,35 +93,7 @@ def test_finesse_blocked_duplicate_discard_does_not_teach_a_hidden_supplier():
     """Preserve hidden Save ambiguity when a required Finesse vetoes discard."""
     # Alice's R2 remains independently duplicated, but she first owes the Y1
     # connecting Bob's Y2. Her refused response cannot identify Bob's saved two.
-    machine, authority, state = _saved_two_boundary()
-    authority = authority.replace(
-        player_hands=authority.player_hands.at[0, 1, 2].set(cases.card(6))
-    )
-    authority = complete_deck(authority, {
-        0: (5, 1, 12, 18, 24), 1: (0, 1, 6, 16, 22),
-    })
-    state = candidate_storage.update(
-        state,
-        route_variant_bits=state.route_variant_bits.at[0, 1].set(3),
-        route_group_id=state.route_group_id.at[0, 1].set(1),
-        route_focus_card_id=state.route_focus_card_id.at[0, 1].set(
-            state.hand_card_ids[0, 1, 2]
-        ),
-        route_identity_mask=state.route_identity_mask.at[0, 1].set(1 << 6),
-        route_final_kind=state.route_final_kind.at[0, 1].set(int(hsm_types.RouteKind.PLAY)),
-        route_candidate_card_ids=state.route_candidate_card_ids.at[0, 1, 0, 0].set(
-            state.hand_card_ids[0, 0, 0]
-        ),
-        route_candidate_counts=state.route_candidate_counts.at[0, 1, 0].set(1),
-        route_prerequisite_identity_masks=state.route_prerequisite_identity_masks.at[
-            0, 1, 0
-        ].set(1 << 5),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 1, 0].set(
-            int(hsm_types.RouteKind.FINESSE)
-        ),
-        route_prerequisite_owners=state.route_prerequisite_owners.at[0, 1, 0].set(0),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, 1].set(1),
-    )
+    machine, authority, state = finesse_saved_two_boundary()
     either_two = (1 << 1) | (1 << 11)
     assert _bob_supported_identities(machine, authority, state, 1) == either_two
 

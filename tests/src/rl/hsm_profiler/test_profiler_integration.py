@@ -711,7 +711,7 @@ def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
     """
 
     # Time the two-game rollout and compare recorded turns with synchronized HSM calls.
-    document = rollout_timing.time_rollout(
+    measured = rollout_timing.time_rollout(
         configuration.ProfilerConfig(
             inspect_boundary=False,
             num_games=2,
@@ -724,6 +724,7 @@ def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
             json_output=None,
         )
     )
+    document = measured["document"]
     result = document["result"]
 
     assert document["schema"] == "hsm-profiler-selected-rollout-v2"

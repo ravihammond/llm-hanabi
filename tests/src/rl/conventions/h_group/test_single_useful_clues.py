@@ -230,12 +230,12 @@ def test_promised_copy_stays_playable_beside_a_clued_duplicate() -> None:
 
 
 @pytest.mark.jax
-def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
+def test_rank_two_clue_reserves_green_two_and_marks_its_side_discardable() -> None:
     """Check a recorded rank-two clue and its redundant side card.
 
     Replay the preset history and give action 29, then compare the green-two
     focus and fully redundant side-card notes. Check the follow and violation
-    actions, rendered Trash text, state size, and clear overflow flags.
+    actions, distinct Trash/Duplicated text, state size, and clear overflow flags.
     """
 
     # Accept the rank-two clue and inspect its useful reservation and redundant side
@@ -264,22 +264,29 @@ def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
         profiler_cases.note(cards[2], "Grounded")["possibilities"]
         == "R2,Y2,G2,W2"
     )
-    assert (
-        profiler_cases.note(cards[2], "Trash")["possibilities"] == "R2,Y2,G2,W2"
-    )
+    # R2, Y2 and W2 are already played. G2 is still useful, but the focus
+    # reserves its independent copy, making the side card's G2 Duplicated.
+    assert profiler_cases.note(cards[2], "Trash")["possibilities"] == "R2,Y2,W2"
+    assert profiler_cases.note(cards[2], "Duplicated")["possibilities"] == "G2"
     assert {note["label"] for note in cards[2]["notes"]} == {
         "Grounded",
         "Trash",
+        "Duplicated",
     }
     actions = {row["action_id"]: row for row in after.actions}
     assert actions[7]["follows"] and actions[6]["violations"]
     assert actions[2]["follows"] and actions[2]["known_trash"]
     assert after.hsm_call_count == 1
     assert not after.existing_capacity_overflow
-    assert after.hsm_state_bytes == 5046
+    # Count the documented compact layout: hands, 32 observers and their guards,
+    # two flags, 64 touch records, relationship words, and 64 four-stage Routes.
+    players, hand = after.num_players, after.hand_size
+    expected_bytes = (players * hand + 32 * (1 + 4 * hand) + 2 + 64 * 10
+                      + 50 * (players - 1) * 4 * 4 + 64 * (51 + 4 * hand))
+    assert after.hsm_state_bytes == expected_bytes
     assert (
-        "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,G2,W2\n"
-        "  Clued ✓\nCard 3"
+        "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,W2\n"
+        "  Duplicated: G2\n  Clued ✓\nCard 3"
         in report_text.render_boundary(after)
     )
 

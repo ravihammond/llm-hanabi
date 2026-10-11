@@ -22,6 +22,7 @@ from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_completion
 from rl.conventions.h_group import clue_meaning_groups
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import prospective_groups
@@ -243,20 +244,18 @@ def _repair_prospective_promises(
         grounding.recipient_capacities[:, None],
         (rows, groups, hsm_types.NUM_IDENTITIES),
     )
-    repaired = copy_grounding.repair_grounding(
-        domains,
-        valid,
-        capacities,
-        jnp.broadcast_to(recipient.feasible[:, None], (rows, groups)),
-        jnp.broadcast_to(recipient.matching[:, None], local.shape),
-        promised=promised,
-        promise_capacities=promise_capacities,
-        promise_minimums=minimums,
-        publicly_useful_bits=query_frames.publicly_useful_bits(
+    problem = copy_grounding.GroundingProblem(
+        domains, valid, capacities, promised, promise_capacities, minimums,
+        query_frames.publicly_useful_bits(
             grounding.program, grounding.query_coordinates
         )[:, None],
     )
-    return repaired
+    # An empty second hand needs only the first hand's numerical coordinates.
+    return copy_grounding.repair_hand_frames(
+        problem, jnp.broadcast_to(recipient.feasible[:, None], (rows, groups)),
+        jnp.broadcast_to(recipient.matching[:, None], local.shape),
+        self_frames=~jnp.any(valid[..., card_count // 2:], axis=-1),
+    )
 
 
 def _ordinary_meaning_support(
@@ -319,8 +318,8 @@ def _ordinary_meaning_support(
     changed = jnp.any(recipient.feasible & (unconditional != 0)) | jnp.any(
         recipient.feasible[:, None] & (touches != 0)
     )
-    return jax.lax.cond(
-        changed, repair, lambda: (jnp.zeros_like(unconditional), recipient.feasible)
+    return grounding_batches.run_if_needed(
+        changed, repair, (jnp.zeros_like(unconditional), recipient.feasible)
     )
 
 

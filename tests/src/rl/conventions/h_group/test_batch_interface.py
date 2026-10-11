@@ -23,6 +23,7 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import compilation
+from tests.src.rl.conventions.h_group.discard_test_support import saved_two_boundary
 from tests.src.rl.conventions.h_group import test_discard_inference as discard_cases
 
 
@@ -155,7 +156,7 @@ def test_heterogeneous_selected_learning_matches_individual_and_reordered_games(
     machine, first_authority, first_state = (
         discard_cases._positive_earlier_witness_boundary(False)
     )
-    _, second_authority, second_state = discard_cases._saved_two_boundary()
+    _, second_authority, second_state = saved_two_boundary()
     state, before = jax.tree.map(
         lambda left, right: jnp.concatenate((left, right)),
         (first_state, first_authority), (second_state, second_authority),

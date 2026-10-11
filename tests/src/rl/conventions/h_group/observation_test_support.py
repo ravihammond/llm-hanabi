@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import test_redundancy_projection as cases
 
@@ -50,7 +51,7 @@ def observed_query(inputs):
     """
     # The same matcher supplies ordinary meanings and the separate observation.
     return grouped_grounding.repair_query_frame(
-        *inputs, jnp.int32(0), project_observer_finesses=True,
+        *inputs, jnp.int32(0), demand=QueryDemand.REPORT,
     )
 
 

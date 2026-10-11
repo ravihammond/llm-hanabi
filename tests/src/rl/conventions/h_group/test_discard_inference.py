@@ -14,6 +14,9 @@ from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import semantic_model
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as cases
+from tests.src.rl.conventions.h_group.discard_test_support import (
+    finesse_saved_two_boundary, saved_two_boundary,
+)
 from tests.src.rl.conventions.h_group.finesse_connection_test_support import (
     complete_deck,
 )
@@ -22,50 +25,6 @@ from tests.src.rl.conventions.h_group.finesse_connection_test_support import (
 _profile = jax.jit(
     semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
 )
-
-
-def _saved_two_boundary():
-    """Arrange a saved R2/G2 beside Alice's independently known R2.
-
-    Returns:
-        Machine, physically consistent authority, and retained convention state.
-    """
-    # Both physical R2 copies are in hands. Bob can still imagine G2 because
-    # Alice's visible R2 leaves one physical copy available in either case.
-    hands = {0: (5, 1, 12, 18, 24), 1: (0, 1, 7, 16, 22)}
-    authority = complete_deck(cases.authority_boundary(
-        2, hands, fireworks=(0, 0, 0, 0, 0)
-    ), hands)
-    red_two, either_two = 1 << 1, (1 << 1) | (1 << 11)
-    masks = jnp.asarray([red_two, either_two], jnp.uint32)
-    authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, :, 1].set(
-            (masks[:, None] & hsm_types.IDENTITY_BITS) != 0
-        ),
-        ranks_revealed=authority.ranks_revealed.at[0, :, 1, 1].set(1),
-        info_tokens=jnp.zeros_like(authority.info_tokens).at[0, :5].set(1),
-    )
-    machine = h_group.HSM(game_topology.Topology.standard(2))
-    state = machine.initialize(authority).replace(early_game_active=jnp.asarray([False]))
-
-    # A clue stores its positive touch separately from its Save meaning. Keep
-    # both original masks intact without demanding two distinct useful copies.
-    for owner, mask in enumerate((red_two, either_two)):
-        state = observer_state.insert_good_touch_facts(
-            state, valid=jnp.asarray([True]), card_id=state.hand_card_ids[:, owner, 1],
-            identity_mask=jnp.asarray([mask], jnp.uint32),
-            variant_bits=jnp.asarray([3], jnp.uint32), requires_useful_copy=False,
-        )
-    state = state.replace(
-        route_variant_bits=state.route_variant_bits.at[0, 0].set(3),
-        route_group_id=state.route_group_id.at[0, 0].set(0),
-        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(state.hand_card_ids[0, 1, 1]),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set(either_two),
-        route_final_kind=state.route_final_kind.at[0, 0].set(
-            int(hsm_types.RouteKind.SAVE) | hsm_types.SAVE_TWO_FLAG
-        ),
-    )
-    return machine, authority, state
 
 
 def _bob_evidence(machine, authority, state):
@@ -97,7 +56,7 @@ def _two_supplier_boundary():
         Machine, physically consistent authority, and original saved meanings.
     """
     # Keep the original saved-two setup, adding a weak second possible supplier.
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     either_two = jnp.uint32((1 << 1) | (1 << 11))
     hands = {0: (5, 1, 2, 18, 24), 1: (0, 1, 11, 16, 22)}
     authority = authority.replace(
@@ -129,7 +88,7 @@ def _two_supplier_boundary():
 @pytest.mark.jax
 def test_trusted_discard_identifies_saved_two_without_creating_prompt():
     """Learn R2 from Alice's trusted discard and restore Bob's useful Save."""
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     before = _bob_evidence(machine, authority, state)
     notes = before.card_note_masks[0, 1, 1]
 
@@ -168,7 +127,7 @@ def test_discard_relationship_allocation_failure_preserves_evidence_and_lifecycl
     Args:
         capacity: Synthetic relationship capacity below target ID one's slot.
     """
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     state = state.replace(relation_words=state.relation_words[:, :capacity])
     original_target = int(state.hand_card_ids[0, 0, 1])
     saved_card = int(state.hand_card_ids[0, 1, 1])
@@ -218,7 +177,7 @@ def test_discard_relationship_allocation_failure_preserves_evidence_and_lifecycl
 @pytest.mark.jax
 def test_failed_discard_allocation_preserves_prior_relationship_and_complete_lifecycle_state():
     """Keep prior evidence and the trusted verdict when a new record cannot fit."""
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     # Make the preexisting identity record redundant with public literal facts.
     # This controlled record boundary does not assert a replay-reachable history.
     authority = authority.replace(
@@ -267,15 +226,16 @@ def test_failed_discard_allocation_preserves_prior_relationship_and_complete_lif
 @pytest.mark.jax
 def test_empty_relationship_bank_allows_violating_discard_without_overflow():
     """Avoid allocating evidence for a violation while advancing its real discard."""
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = finesse_saved_two_boundary()
     state = state.replace(relation_words=state.relation_words[:, :0])
     original_target = int(state.hand_card_ids[0, 0, 0])
-    original_known_trash = int(state.hand_card_ids[0, 0, 1])
+    original_duplicate = int(state.hand_card_ids[0, 0, 1])
     inspected = _profile(
         state, authority, jnp.asarray([[0]], jnp.int32),
         jnp.asarray([[True]]), machine.topology,
     )
-    # Alice must discard her known duplicated R2 in slot one before Chop.
+    # Alice owes the Y1 Finesse. Discarding it is a real violation even though
+    # the accepted duplicate-discard rule itself does not block ordinary Chop.
     assert inspected.result.follows.tolist() == [[False]]
     assert inspected.result.violations.tolist() == [[True]]
     assert inspected.result.capacity_overflow.tolist() == [[False]]
@@ -286,7 +246,7 @@ def test_empty_relationship_bank_allows_violating_discard_without_overflow():
     assert update.next_state.relation_words.shape[:2] == (1, 0)
     assert jnp.array_equal(update.next_state.relation_words, state.relation_words)
     assert original_target not in update.next_state.hand_card_ids[0, 0].tolist()
-    assert int(update.next_state.hand_card_ids[0, 0, 0]) == original_known_trash
+    assert int(update.next_state.hand_card_ids[0, 0, 0]) == original_duplicate
     assert int(update.next_state.hand_card_ids[0, 0, 4]) == int(authority.num_cards_dealt[0])
     assert int(after.num_cards_dealt[0]) == int(authority.num_cards_dealt[0]) + 1
     assert jnp.array_equal(after.player_hands[0, 0, 4], authority.deck[0, authority.num_cards_dealt[0]])
@@ -498,7 +458,7 @@ def _chop_two_boundary(bob_identity):
     Returns:
         Machine, physically complete authority, and matching direct records.
     """
-    machine, authority, state = _saved_two_boundary()
+    machine, authority, state = saved_two_boundary()
     order = jnp.asarray([1, 0, 2, 3, 4])
     original_target = state.hand_card_ids[0, 0, 1]
     authority = authority.replace(

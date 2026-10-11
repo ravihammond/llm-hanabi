@@ -228,6 +228,7 @@ def _feasible_children(
         publicly_useful_bits=query_frames.publicly_useful_bits(
             views.grounding.program, query.coordinates
         ),
+        self_hand_size=guards.shape[-1],
     )
     # Every retained relationship must also fit the new observer-hand guard.
     feasible, overflow = semantic_queries.repair_queries(

@@ -3,6 +3,7 @@
 
 """Prove identity coverage using exclusions in the shared assignment solver."""
 
+import functools
 import math
 from typing import NamedTuple
 
@@ -256,7 +257,7 @@ def _coexisting_live_sources(problem, matching, feasible, target, sources):
 
 def independent_source_coverage(
     support, valid, target, capacities, *, self_frame=True, established_positive=False,
-    public_trash=0, source_domains=0, problem, matching, feasible,
+    public_trash=0, source_domains=0, problem, matching, feasible, self_hand_size=None,
 ):
     """Collect other cards independently identified in the omitted-target query.
 
@@ -272,6 +273,7 @@ def independent_source_coverage(
         problem: Original independent domains and physical/useful bounds.
         matching: Existing complete ordinary assignment on frame-card axes.
         feasible: Whether that original matching is feasible.
+        self_hand_size: Static real-hand width for a scheduled SELF family.
 
     Returns:
         Packed identities supplied by other independently known cards.
@@ -286,8 +288,14 @@ def independent_source_coverage(
         support, established_positive, public_trash,
     ), 0)
     live |= card_knowledge.identity_witnesses(source_domains, established_positive, public_trash)
-    covered = _coexisting_live_sources(problem, matching, feasible, target, live & ~strict)
-    covered |= mask_reductions.union(jnp.where(valid & ~target, strict, 0), -1)
+    covered = mask_reductions.union(jnp.where(valid & ~target, strict, 0), -1)
+    sources = live & ~strict
+    if self_hand_size is not None:
+        problem, matching, _ = copy_grounding.compact_self_problem(
+            problem, matching, None, self_hand_size,
+        )
+        target, sources = target[..., :self_hand_size], sources[..., :self_hand_size]
+    covered |= _coexisting_live_sources(problem, matching, feasible, target, sources)
     # A hidden donor and the target need distinct remaining physical copies.
     shared = mask_reductions.union(jnp.where(capacities >= 2, hsm_types.IDENTITY_BITS, 0), -1)
     return covered & shared
@@ -459,32 +467,54 @@ def _flatten_absence_frames(frame):
     )
 
 
-def _absence_frame_support(frame):
-    """Build and consume one frame's exact supplier-exclusion factors.
+def _prepare_absence_request(frame, *, self_hand_size=None):
+    """Prepare one absence question in its exact numerical hand geometry.
 
     Args:
         frame: Original domains, complete constraints and independent suppliers.
+        self_hand_size: Static real-hand width for a scheduled SELF family.
 
     Returns:
-        Target support with a complete explanation lacking another positive copy.
+        Complete numerical request retaining the original physical and useful bounds.
     """
     # Build the factor bank only where it is immediately consumed by the solver.
-    problem = frame.problem
+    problem, matching, occurrences = frame.problem, frame.matching, frame.occurrence_masks
+    target, weak = frame.target, frame.weak_masks
+    if self_hand_size is not None:
+        problem, matching, occurrences = copy_grounding.compact_self_problem(
+            problem, matching, occurrences, self_hand_size,
+        )
+        target = target[..., :self_hand_size]
+        weak = None if weak is None else weak[..., :self_hand_size]
     restricted, factors = prepare_absence(
         problem.domains, problem.card_valid, problem.promised, problem.promise_capacities,
-        frame.target, frame.eligible, frame.weak_masks, frame.visible_weak,
-        problem.publicly_useful_bits, occurrence_masks=frame.occurrence_masks,
+        target, frame.eligible, weak, frame.visible_weak,
+        problem.publicly_useful_bits, occurrence_masks=occurrences,
         independent_coverage=frame.independent_coverage,
     )
-    enabled = frame.feasible & jnp.any(frame.target & problem.card_valid, axis=-1)
-    grounded = copy_grounding.repair_grounding(
-        restricted, problem.card_valid, problem.capacities, enabled, frame.matching,
-        promised=problem.promised, promise_capacities=problem.promise_capacities,
-        promise_minimums=problem.promise_minimums, publicly_useful_bits=problem.publicly_useful_bits,
-        occurrence_masks=factors, incompatibilities=frame.incompatibilities, counters=frame.counters,
+    enabled = frame.feasible & jnp.any(target & problem.card_valid, axis=-1)
+    return copy_grounding.GroundingRequest(
+        problem._replace(domains=restricted), enabled, matching,
+        factors, frame.incompatibilities, frame.counters,
     )
+
+
+def _project_absence_frame(frame, *, self_hand_size=None):
+    """Consume one prepared absence question without constructing an assignment.
+
+    Args:
+        frame: Original premises, target and independent supplier evidence.
+        self_hand_size: Static real-hand width for a scheduled SELF family.
+
+    Returns:
+        Exact target identity support on this frame's original leading axes.
+    """
+    # The same prepared-request kernel also serves complete-choice stage loops.
+    request = _prepare_absence_request(frame, self_hand_size=self_hand_size)
+    grounded = copy_grounding.repair_request(request, recover_matching=None)
+    target = frame.target[..., :request.problem.domains.shape[-1]]
     return mask_reductions.union(jnp.where(
-        frame.target & problem.card_valid, grounded.identity_masks, 0,
+        target & request.problem.card_valid, grounded.identity_masks, 0,
     ), -1)
 
 
@@ -492,7 +522,7 @@ def absence_support(
     domains, valid, capacities, promised, promise_capacities, minimums,
     feasible, matching, target, eligible, weak_masks, visible_weak,
     publicly_useful_bits, *, occurrence_masks=None, incompatibilities=None, counters=None,
-    independent_coverage=0,
+    independent_coverage=0, self_hand_size=None,
 ):
     """Project one raw target-absence mode through the shared grounding engine.
 
@@ -517,6 +547,7 @@ def absence_support(
             absence query, including the target's original relationships.
         counters: Optional observer distinct-identity limits kept by every query.
         independent_coverage: Other cards' owner-safe, target-independent identities.
+        self_hand_size: Static real-hand width for a scheduled SELF family.
 
     Returns:
         Identity support with a complete explanation lacking another positive copy.
@@ -532,7 +563,7 @@ def absence_support(
     )
     leading = domains.shape[:-1]
     if math.prod(leading) <= 1:
-        return _absence_frame_support(frame)
+        return _project_absence_frame(frame, self_hand_size=self_hand_size)
 
     # The outer HSM vmap keeps games parallel; this schedules the same within-game
     # frames as repair_grounding, without retaining their large factor banks.
@@ -549,7 +580,9 @@ def absence_support(
             The exact target support word for this row.
         """
         # Each enabled row invokes the same solver once with the same constraints.
-        return _absence_frame_support(jax.tree.map(lambda value: value[row], flat))
+        return _project_absence_frame(
+            jax.tree.map(lambda value: value[row], flat), self_hand_size=self_hand_size,
+        )
 
     result = grounding_batches.map_active_rows(
         calculate, active, jnp.zeros_like(flat.feasible, dtype=jnp.uint32),
@@ -557,70 +590,326 @@ def absence_support(
     return result.reshape(leading)
 
 
-def project_choice_absence(
-    choice, grid, physical, owner, repaired, eligible,
-):
-    """Project raw absence modes inside one choice before alternative unions.
+def _choice_problem(choice, grid):
+    """Read the original numerical premises of one complete semantic choice.
 
     Args:
-        choice: Complete constraints and original positive-evidence provenance.
-        grid: Original joint-frame geometry with singleton leading axes.
-        physical: Visible physical hand identities [1, P, H].
-        owner: Absolute modeled-owner seat.
-        repaired: Complete ordinary support and its matching seed.
-        eligible: Raw target eligibility [C], before any support projection.
+        choice: Complete prepared constraints before any support union.
+        grid: Original joint-frame geometry and physical copy limits.
 
     Returns:
-        Absence support [C] accounting for weak and strong positive sources.
+        The existing GroundingProblem on unchanged semantic card coordinates.
     """
-    weak, visible, independent, roles = weak_sources(
-        choice.state, grid, choice.raw, physical, owner,
-        public_trash=~choice.live[:, 0, 0],
-        owner_domains=grid.owner_domains,
-        selected_prerequisites=True,
-        # Coupled factors can make a donor live only while the target is absent.
-        # Strict identities still qualify; conditional roles use the joint proof.
-        allow_live_sources=(
-            jnp.all(choice.occurrences == jnp.uint32(0xFFFFFFFF))
-            & jnp.all(choice.incompatibilities == 0) & jnp.all(choice.counters.positions == 0)
-        ),
+    # Every related question starts from these premises, never narrowed marginals.
+    return copy_grounding.GroundingProblem(
+        choice.domains, grid.valid, grid.capacities, choice.promised,
+        choice.upper, choice.minimums, choice.live,
     )
-    positions = jnp.arange(eligible.shape[0])
 
-    def refine(card, result):
-        """Check one target against this complete explanation's other sources.
 
-        Args:
-            card: Frame-card index whose absence support is requested.
-            result: Accumulated absence masks on frame-card coordinates.
+def _prepare_choice_grounding(choice, grid, literal):
+    """Prepare the ordinary question and prove exact literal-result reuse.
 
-        Returns:
-            Masks with the current target's exact weak-positive comparison.
-        """
-        # Hold this target apart while testing whether the other cards cover it.
-        target = (positions == card) & grid.valid
-        absent = absence_support(
-            choice.domains, grid.valid, grid.capacities, choice.promised,
-            choice.upper, choice.minimums,
-            repaired.feasible, repaired.matching, target,
-            jnp.broadcast_to(eligible[card], repaired.feasible.shape), weak, visible,
-            choice.live, occurrence_masks=choice.occurrences,
-            incompatibilities=choice.incompatibilities, counters=choice.counters,
-            independent_coverage=independent_source_coverage(
-                repaired.identity_masks, grid.valid, target, grid.capacities,
-                self_frame=choice.state.variant_outer[:, :, None] == owner,
-                established_positive=roles,
-                public_trash=~choice.live[..., None], source_domains=independent,
-                problem=copy_grounding.GroundingProblem(
-                    choice.domains, grid.valid, grid.capacities, choice.promised,
-                    choice.upper, choice.minimums, choice.live,
-                ),
-                matching=repaired.matching, feasible=repaired.feasible,
+    Args:
+        choice: Complete constraints with original positive-evidence provenance.
+        grid: Singleton semantic frame and physical copy limits.
+        literal: Exact original literal support and preferred assignment.
+
+    Returns:
+        Original semantic request, literal baseline and exact reuse proof.
+    """
+    # Unary equality alone cannot certify new relationships or useful-copy floors.
+    feasible = literal.feasible & choice.visible
+    reused = feasible & copy_grounding.literal_support_is_complete(
+        choice.domains, choice.promised, choice.minimums, grid.valid, literal.identity_masks,
+    )
+    reused &= jnp.all(choice.occurrences == jnp.uint32(0xFFFFFFFF))
+    reused &= ~jnp.any(choice.incompatibilities != 0)
+    reused &= ~jnp.any((choice.counters.positions != 0) | (choice.counters.budgets < 0))
+    problem, matching, occurrences = _choice_problem(choice, grid), literal.matching, choice.occurrences
+    occurrences = jnp.broadcast_to(
+        occurrences, problem.domains.shape[:-1] + occurrences.shape[-2:],
+    )
+    request = copy_grounding.GroundingRequest(
+        problem, feasible, matching, occurrences, choice.incompatibilities, choice.counters,
+    )
+    baseline = copy_grounding.GroundedDomains(
+        literal.identity_masks, feasible, matching,
+    )
+    return request, baseline, jnp.all(reused)
+
+
+def _choice_request_geometry(request, self_hand_size):
+    """Keep only real own-hand positions at the numerical preparation boundary.
+
+    Args:
+        request: Complete original request on semantic card coordinates.
+        self_hand_size: Static real-hand width, or None for a foreign question.
+
+    Returns:
+        The same constraints on the selected numerical geometry.
+    """
+    # Pair restrictions and counters keep their original observer coordinates;
+    # only the hand arrays and packed occurrence positions require compaction.
+    if self_hand_size is None:
+        return request
+    problem, matching, occurrences = copy_grounding.compact_self_problem(
+        request.problem, request.matching, request.occurrences, self_hand_size,
+    )
+    return request._replace(problem=problem, matching=matching, occurrences=occurrences)
+
+
+def _choice_feasibility(request, baseline, reused, self_hand_size):
+    """Solve one numerical geometry without asking for card-level answers.
+
+    Args:
+        request: Complete original semantic constraints and witness.
+        baseline: Original Boolean feasibility retained by exact literal reuse.
+        reused: Whether the original literal proof covers every current premise.
+        self_hand_size: Static real-hand width, or None for foreign geometry.
+
+    Returns:
+        Complete Boolean feasibility on the original frame axes.
+    """
+    # Keep compact SELF factors next to their consumer; the existence query
+    # never builds support masks or reconstructs a complete assignment.
+    request = _choice_request_geometry(request, self_hand_size)
+    return grounding_batches.run_if_needed(
+        ~reused,
+        lambda: copy_grounding.repair_request(
+            request, recover_matching=None, feasibility_only=True,
+        ),
+        baseline,
+    )
+
+
+def choice_is_feasible(choice, grid, literal, self_hand_size, *, self_question=None):
+    """Check one complete choice without requesting card-level answers.
+
+    Args:
+        choice: Complete restrictions of this exact explanation.
+        grid: Original literal frame geometry and physical copy limits.
+        literal: Original literal support and preferred assignment.
+        self_hand_size: Static real-hand width, or None for a foreign frame.
+        self_question: Optional shared owner phase, independent of game contents.
+
+    Returns:
+        Boolean feasibility on the original singleton frame axes.
+    """
+    # Reuse only an unchanged complete literal proof; new relationships still
+    # enter the same exact solver used by detailed questions.
+    request, baseline, reused = _prepare_choice_grounding(choice, grid, literal)
+    solve = functools.partial(_choice_feasibility, request, baseline.feasible, reused)
+    return (solve(self_hand_size) if self_question is None else jax.lax.cond(
+        self_question, lambda: solve(self_hand_size), lambda: solve(None),
+    ))
+
+
+def _solve_choice_stage(
+    stage, ordinary, *, request, baseline, reused, choice, grid, owner,
+    eligible, sources, targets, needs_matching, self_hand_size,
+):
+    """Prepare and solve one ordinary or absence question at its exact width.
+
+    Args:
+        stage: Shared local index, with the ordinary question first.
+        ordinary: Completed ordinary support used to certify absence suppliers.
+        request: Original numerical premises before hand compaction.
+        baseline: Complete literal support and preferred assignment.
+        reused: Whether every original numerical premise matches the literal proof.
+        choice: Complete original explanation and its retained constraints.
+        grid: Original semantic hand coordinates.
+        owner: Modeled owner's absolute seat.
+        eligible: Original useful-card eligibility shared by target questions.
+        sources: Original weak, visible, independent and role suppliers.
+        targets: Requested semantic positions, empty when no targets are needed.
+        needs_matching: Whether the ordinary stage needs an exact assignment.
+        self_hand_size: Static real-hand width, or None for foreign geometry.
+
+    Returns:
+        Complete grounding restored to the original semantic card layout.
+    """
+    # Every factor is built at its actual numerical width, including SELF
+    # absence factors. Preparation never pads SELF factors to foreign capacity.
+    current = _choice_request_geometry(request, self_hand_size)
+    width = current.problem.domains.shape[-1]
+    prior = copy_grounding.GroundedDomains(
+        baseline.identity_masks[..., :width], baseline.feasible, current.matching,
+    )
+    if targets.shape[0]:
+        current = jax.lax.cond(
+            stage == 0, lambda: current,
+            lambda: _choice_absence_request(
+                choice, grid, owner, ordinary, eligible, sources,
+                targets[stage - 1], self_hand_size,
             ),
         )
-        return result.at[card].set(absent[0, 0, 0])
-
-    # Strong-only queries use the same raw mode; no projected baseline is needed.
-    return jax.lax.fori_loop(
-        0, eligible.shape[0], refine, jnp.zeros_like(eligible),
+    solved = grounding_batches.run_if_needed(
+        ~((stage == 0) & reused),
+        lambda: copy_grounding.repair_request(
+            current, recover_matching=(None if needs_matching is False else
+                                       (stage == 0) & needs_matching),
+        ),
+        prior,
     )
+    return copy_grounding.restore_semantic_frame(solved, grid.valid.shape[-1])
+
+
+def _choice_absence_inputs(choice, grid, physical, owner, enabled):
+    """Prepare supplier facts once, only when this choice has target questions.
+
+    Args:
+        choice: Original complete choice, including evidence provenance.
+        grid: Semantic frame with original literal owner domains.
+        physical: Visible physical hand identities.
+        owner: Absolute modeled-owner seat.
+        enabled: Whether the current question requests any absence answers.
+
+    Returns:
+        Raw target eligibility and weak, visible, independent and role suppliers.
+    """
+    def prepare():
+        """Keep target eligibility and independent suppliers on original cards.
+
+        Returns:
+            Facts shared unchanged by this complete choice's requested targets.
+        """
+        # Stable IDs recover raw eligibility before any support is narrowed.
+        cards = jnp.concatenate((grid.outer_cards, grid.owner_cards), axis=-1)[0, 0, 0]
+        eligible = jnp.where(
+            cards[:, None, None] == choice.state.hand_card_ids[0, None],
+            choice.raw.prompt_eligible_masks[0, 0, None], 0,
+        )
+        eligible = mask_reductions.union(eligible.reshape(cards.shape[0], -1), axis=-1)
+        eligible &= choice.live[0, 0, 0]
+        eligible = jnp.where(grid.valid[0, 0, 0], eligible, jnp.uint32(0))
+        # Coupled facts require joint certificates; strict known cards still count.
+        sources = weak_sources(
+            choice.state, grid, choice.raw, physical, owner,
+            public_trash=~choice.live[:, 0, 0],
+            owner_domains=grid.owner_domains, selected_prerequisites=True,
+            allow_live_sources=(
+                jnp.all(choice.occurrences == jnp.uint32(0xFFFFFFFF))
+                & jnp.all(choice.incompatibilities == 0) & jnp.all(choice.counters.positions == 0)
+            ),
+        )
+        return eligible, sources
+
+    # A support-only phase has padded target storage but no target consumer.
+    empty = (
+        jnp.zeros(grid.valid.shape[-1], jnp.uint32),
+        (jnp.zeros_like(grid.domains), jnp.zeros(grid.valid.shape[:-1], jnp.uint32),
+         jnp.zeros_like(grid.domains), jnp.zeros_like(grid.valid)),
+    )
+    return grounding_batches.run_if_needed(enabled, prepare, empty)
+
+
+def _choice_absence_request(choice, grid, owner, repaired, eligible, sources, position,
+                            self_hand_size):
+    """Prepare one target question using the ordinary stage's exact assignment.
+
+    Args:
+        choice: Original complete choice, before projecting any target.
+        grid: Unchanged semantic frame and physical limits.
+        owner: Absolute modeled-owner seat.
+        repaired: Complete ordinary support and canonical preferred assignment.
+        eligible: Original useful-card eligibility by semantic position.
+        sources: Shared weak, visible, independent, and established-role facts.
+        position: Requested semantic position; invalid or absent means no target.
+        self_hand_size: Static real-hand width, or None for foreign frames.
+
+    Returns:
+        Fully conditioned absence request on the same numerical geometry.
+    """
+    # Invalid positions match no card. Clipping protects only the eligibility read.
+    target = (jnp.arange(grid.valid.shape[-1]) == position) & grid.valid
+    card = jnp.clip(position, 0, eligible.shape[0] - 1)
+    weak, visible, independent, roles = sources
+    problem = _choice_problem(choice, grid)
+    coverage = independent_source_coverage(
+        repaired.identity_masks, grid.valid, target, grid.capacities,
+        self_frame=choice.state.variant_outer[:, :, None] == owner,
+        established_positive=roles, public_trash=~choice.live[..., None],
+        source_domains=independent, problem=problem, matching=repaired.matching,
+        feasible=repaired.feasible, self_hand_size=self_hand_size,
+    )
+    frame = _AbsenceFrame(
+        problem, repaired.feasible, repaired.matching, target,
+        jnp.broadcast_to(eligible[card], repaired.feasible.shape), weak, visible,
+        choice.occurrences, choice.incompatibilities, choice.counters, coverage,
+    )
+    return _prepare_absence_request(frame, self_hand_size=self_hand_size)
+
+
+def project_choice_support(
+    choice, grid, physical, owner, literal, *, target_positions, recover_matching,
+    self_hand_size=None, target_count=None, self_question=None,
+):
+    """Share one solver body across ordinary and requested absence questions.
+
+    Args:
+        choice: Complete original constraints and positive-evidence provenance.
+        grid: Original singleton semantic frame and physical-copy limits.
+        physical: Visible physical hand identities.
+        owner: Absolute modeled-owner seat.
+        literal: Original literal support and preferred complete assignment.
+        target_positions: Requested positions in caller order, including padding.
+        recover_matching: Whether the ordinary consumer needs an assignment.
+            Absence questions always retain it internally for supplier proofs.
+        self_hand_size: Static real-hand width, or None for foreign frames.
+        target_count: Active leading target count for a fixed owner-question
+            schedule, or None to visit every supplied position. Padding is not
+            solved; this count must be between zero and the supplied width.
+        self_question: Optional shared owner phase, independent of game contents.
+
+    Returns:
+        Complete ordinary support and requested absence masks, or None if unasked.
+    """
+    request, baseline, reused = _prepare_choice_grounding(choice, grid, literal)
+    count = target_positions.shape[0]
+    active_count = count if target_count is None else target_count
+    eligible, sources = (_choice_absence_inputs(choice, grid, physical, owner, active_count > 0)
+                         if count else (None, None))
+    needs_matching = recover_matching | (active_count > 0)
+    positions = jnp.arange(grid.valid.shape[-1])
+
+    def visit(stage, carry):
+        """Prepare, solve, and consume one question without retaining its scratch.
+
+        Args:
+            stage: Fixed local index, shared by games but independent of their data.
+            carry: Completed ordinary proof and the short requested-target answers.
+
+        Returns:
+            Proof and target answers with this stage completed.
+        """
+        # Notes and supplier certificates need a witness; SELF premises do not.
+        ordinary, answers = carry
+        solve = functools.partial(
+            _solve_choice_stage, stage, ordinary, request=request, baseline=baseline,
+            reused=reused, choice=choice, grid=grid, owner=owner,
+            eligible=eligible, sources=sources, targets=target_positions,
+            needs_matching=needs_matching,
+        )
+        # Owner geometry is a shared phase. Keep the surrounding target loop,
+        # supplier preparation and answer storage common to both hand widths.
+        solved = (solve(self_hand_size=self_hand_size) if self_question is None else
+            jax.lax.cond(self_question, lambda: solve(self_hand_size=self_hand_size),
+                         lambda: solve(self_hand_size=None)))
+        if not count:
+            return solved, answers
+        mask = mask_reductions.union(jnp.where(
+            positions == target_positions[stage - 1], solved.identity_masks[0, 0, 0], 0,
+        ))
+        return jax.lax.cond(
+            stage == 0, lambda: (solved, answers),
+            lambda: (ordinary, answers.at[stage - 1].set(mask)),
+        )
+
+    # The loop never includes a game coordinate. One bounded solver workspace
+    # serves each parallel game, and only ordinary proof plus short answers survive.
+    ordinary, answers = jax.lax.fori_loop(
+        0, 1 + active_count, visit,
+        (literal, jnp.zeros(target_positions.shape, jnp.uint32)),
+    )
+    return ordinary, answers if count else None

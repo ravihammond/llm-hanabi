@@ -19,6 +19,21 @@ and removes one only when observer-safe facts prove it impossible. It does not
 rank variants, intersect alternatives, or reserve an identity in one variant
 on behalf of another.
 
+The stored explanation family is distinct from its currently active SELF
+projection. An explanation that is inactive in SELF remains available when a
+complete, observer-safe owner frame still supports it. Before removing such a
+row, the selected transition checks its original meanings against the new public
+evidence. A revealed card conditions that original relation before useful roles
+expire; making a supplier Trash must not revive an identity the reveal ruled
+out. A final literal guard check precedes hand movement and also covers newly
+allocated response children. Current action classification continues to use
+active projected support, rather than treating every retained raw row as live.
+The public Route lifecycle preserves the complete constraints of a dormant
+interpretation. Inactive SELF support alone cannot remove its Route membership:
+keeping the hand guard while deleting its foreign focus condition would make an
+impossible interpretation appear possible. Public contradiction checks and exact
+owner support still reclaim disproved explanations and Route memberships.
+
 Positive identity information and a useful-copy commitment are separate.
 Every applicable retained record restricts its card's supported identities;
 its one-byte evidence kind distinguishes identity-only, weak positive, and

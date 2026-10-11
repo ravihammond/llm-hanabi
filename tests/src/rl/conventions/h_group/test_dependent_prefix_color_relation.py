@@ -228,7 +228,7 @@ def test_dependent_prefix_counter_survives_weak_positive_absence_query():
     assert not bool(state.capacity_overflow[0])
     assert bool(inputs[1].feasible[0, 0, 0])
     result = grouped_grounding.repair_query_frame(
-        state, *inputs, project_duplicate_trash=True,
+        state, *inputs, target_positions=jnp.arange(2 * state.hand_card_ids.shape[-1]),
     )
     yellow, green, white = 1 << 5, 1 << 10, 1 << 15
     expected = [yellow, yellow | green, yellow | white]

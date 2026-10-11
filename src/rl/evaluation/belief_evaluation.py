@@ -16,7 +16,6 @@ from rl.conventions.base import BaseConventionRewardWrapper
 from rl.conventions.utils import get_verifier
 from rl.models.networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
 from rl.game.game_seed import (
-    key_from_game_seed,
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
@@ -329,13 +328,14 @@ def _belief_env_step(context, belief_model_params, agent_params, carry, unused):
     ), metrics
 
 
-def _belief_rollout(context, belief_model_params, agent_params):
-    """Retain the original fixed-seed, fixed-length belief rollout.
+def _belief_rollout(context, belief_model_params, agent_params, game_seed_keys):
+    """Run the fixed-length belief rollout with game identities supplied as inputs.
 
     Args:
         context: Existing environment, policy, verifier, belief state, and configuration.
         belief_model_params: Belief parameters selected by the existing outer vmap.
         agent_params: Policy parameters selected by the existing outer vmap.
+        game_seed_keys: Dynamic reset keys shared by the evaluated model pairs.
 
     Returns:
         Final belief accuracy and mean convention-played metric.
@@ -344,11 +344,8 @@ def _belief_rollout(context, belief_model_params, agent_params):
     # Initialize the same keys and carries before scanning 240 steps and averaging the results.
     env, agent, verifier, bm_train_state, conv_idx, config = context
 
-    rng = jax.random.PRNGKey(42)
-    reset_seed_key = key_from_game_seed(42)
-    rng = runtime_key_from_game_seed_key(reset_seed_key)
-    rng_E_ = keys_from_game_seed_range(42, config["NUM_ENVS"])
-    obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
+    rng = runtime_key_from_game_seed_key(game_seed_keys[0])
+    obs_EO_, env_state_E_ = jax.vmap(env.reset)(game_seed_keys)
     hidden_state_LBW_ = agent.initialize_hidden_state(
         config["RNN"],
         config["NUM_RNN_LAYERS"],
@@ -377,7 +374,9 @@ def _belief_rollout(context, belief_model_params, agent_params):
     return final_bm_acc, final_conv_played_mean
 
 
-def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
+def evaluate_belief_models(
+    bm_train_state, agent_params, conv_idx, config, *, game_seed_keys=None
+):
     """Retain the legacy batched belief-evaluation interface.
 
     Args:
@@ -385,6 +384,8 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
         agent_params: Policy parameters selected by the existing outer vmap.
         conv_idx: Selected legacy convention index, or -1 for aggregate convention checks.
         config: Existing legacy belief-evaluation and policy configuration.
+        game_seed_keys: Optional runtime game keys. The host defaults to the
+            established seed-42 batch without specializing the compiled rollout.
 
     Returns:
         Legacy belief-evaluation metrics with the existing model batch axes.
@@ -399,23 +400,30 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
 
     context = _BeliefEvalContext(env, agent, verifier, bm_train_state, conv_idx, config)
     rollout = partial(_belief_rollout, context)
+    if game_seed_keys is None:
+        game_seed_keys = keys_from_game_seed_range(42, config["NUM_ENVS"])
 
     @jax.jit
-    def evaluate_belief_models_batch(belief_model_params, agent_params):
+    def evaluate_belief_models_batch(belief_model_params, agent_params, reset_keys):
         """Retain the existing compiled belief/model batch mapping.
 
         Args:
             belief_model_params: Belief parameters selected by the existing outer vmap.
             agent_params: Policy parameters selected by the existing outer vmap.
+            reset_keys: Dynamic game-key batch shared across model pairs.
 
         Returns:
             Rollout metrics batched over matching belief and actor parameters.
         """
 
         # Map matching belief and actor parameter batches with the original axes.
-        return jax.vmap(rollout, (0, 0))(belief_model_params, agent_params)
+        return jax.vmap(rollout, (0, 0, None))(
+            belief_model_params, agent_params, reset_keys
+        )
 
-    bm_eval_results = evaluate_belief_models_batch(bm_train_state.params, agent_params)
+    bm_eval_results = evaluate_belief_models_batch(
+        bm_train_state.params, agent_params, game_seed_keys
+    )
 
     return bm_eval_results
 

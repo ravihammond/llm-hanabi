@@ -25,6 +25,7 @@ from rl.conventions.h_group import deferred_finesse
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import constraint_propagation
 from rl.conventions.h_group import game_topology
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_relationships
 from rl.conventions.h_group import observer_state
@@ -35,6 +36,7 @@ from rl.conventions.h_group import response_resolution
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_support
 from rl.conventions.h_group import trash_semantics
+from rl.conventions.h_group import variant_retention
 
 if TYPE_CHECKING:
     from rl.conventions.h_group import semantic_model
@@ -149,7 +151,7 @@ def _apply_following_views(
         selected_accepted[flat_batch] & valid_outer & flat_pre.active & retained
     )
     return clue_storage.insert_clue(
-        state, flat_pre, work.variants.analysis, work.variants.clue_projection,
+        state, flat_pre, work.variants.clue_projection, work.variants.insertion,
         flat_accepted, flat_follows,
     )
 
@@ -166,6 +168,13 @@ def _advance_public_registry(state, transition, actor):
         State with current stable cards, retained identities, and live roles.
     """
     # Both successful updates and rollbacks retain the same real card movement.
+    # Newly allocated response children also keep their raw guards until this
+    # reveal has been checked; shifting first would lose the removed restriction.
+    state = observer_state.condition_revealed_variants(
+        state, actor=actor, removed_slot=transition.removed_slot,
+        revealed_identity=transition.revealed_identity, accepted=transition.accepted,
+        variant_limit=state.variant_outer.shape[1],
+    )
     state = identity_relationships.condition_revealed(state, transition)
     advanced = observer_state.advance_variant_hands(
         state,
@@ -282,7 +291,7 @@ def _retain_current_routes(advanced, semantic, lifecycle, transition, actor,
         The original supported bank, or its public-only rollback on overflow.
         This existing exact cleanup is separate from bounded new inference.
     """
-    prepared = authority.prepare_action_boundary(
+    prepared = authority._prepare_action_boundary_one_game(
         advanced, authority_after, jnp.zeros((actor.shape[0], 1), jnp.int32), topology,
     )
     advanced = route_support.retain_supported_routes(advanced, prepared)
@@ -298,49 +307,25 @@ def _retain_current_routes(advanced, semantic, lifecycle, transition, actor,
     )
 
 
-def _retain_live_variants(
-    state: hsm_types.HSMState, work: semantic_model.ClassificationWork
-) -> hsm_types.HSMState:
-    """Remove observer interpretations that the action check ruled out.
-
-    Identify which stored interpretation slots are in use. Keep unused slots and
-    interpretations still marked possible by the current projection, then clear
-    the active interpretations that no longer have a valid meaning.
-
-    Args:
-        state: Batched state containing the classified observer variants.
-        work: Selected-action classification with [B, V] variant_live flags.
-
-    Returns:
-        A new state with occupied but non-live variants and their memberships
-        removed. Unoccupied slots and variants beyond work.shape[2] are kept.
-    """
-    # Remove interpretations whose current owner grounding is infeasible.
-    live = state.variant_outer[:, : work.shape[2]] >= 0
-    return observer_state.retain_variants(
-        state, ~live | work.views.variant_live, work.shape[2]
-    )
-
-
 def prepare_selected_clue_state(
     state: hsm_types.HSMState,
     work: semantic_model.ClassificationWork,
     accepted: jax.Array,
 ) -> hsm_types.HSMState:
-    """Keep accepted literal clue information after removing bad views.
+    """Keep accepted literal clues in the retained original explanations.
 
-    Remove observer interpretations already shown to be impossible. Select the
-    active rows for accepted clue actions and retain their literal clue
-    information, even when no convention meaning is added.
+    Start with the caller's already checked explanation bank. Select active rows
+    for accepted clues and retain their literal information, even when no
+    convention meaning is added.
 
     Args:
-        state: Batched state at the classified selected-action boundary.
+        state: Classified boundary after retaining possible raw explanations.
         work: Selected-action classification with shape [B, 1, V].
         accepted: Boolean authority acceptance flags shaped [B].
 
     Returns:
-        A new state with infeasible existing observers reclaimed and literal
-        clue guards applied through retain_literal_clue_knowledge. Accepted,
+        A new state with literal clue guards applied through
+        retain_literal_clue_knowledge. Accepted,
         active clue rows control retraction; no semantic child is allocated.
     """
     # Check selected clue storage before retaining any partial meaning.
@@ -354,7 +339,7 @@ def prepare_selected_clue_state(
     applies = jnp.any(clues.reshape(work.views.variant_active.shape), axis=1)
     original = batching.select_lanes(applies, passed, state)
     prepared, _ = clue_update.retain_literal_clue_knowledge(
-        _retain_live_variants(original, work),
+        original,
         pre,
         work.variants.clue_projection,
         clues,
@@ -410,18 +395,18 @@ def selected_lifecycle(
     transition: object,
     *,
     resolve_response: bool = True,
-) -> tuple[hsm_types.HSMState, hsm_types.PreAction, jax.Array]:
+) -> tuple[hsm_types.HSMState, hsm_types.PreAction]:
     """Advance existing Routes and Early Game for the selected action.
 
     Read the common actor and action fields from the first interpretation in
-    each game. Remove impossible interpretations, update Routes using each
-    view's selected candidates, and end Early Game when the public transition
+    each game. Advance the retained interpretations' Routes using each view's
+    selected candidates, and end Early Game when the public transition
     calls for it. Return the updated state and the selected action fields.
     Establish deferred same-owner obligations from their original complete proof
     before returning the surviving connections.
 
     Args:
-        state: Batched state at the selected-action boundary.
+        state: Selected boundary after retaining possible raw explanations.
         work: Selected-action classification with shape [B, 1, V], including
             effective candidates and feasible variant flags.
         transition: Public consequences of that selected authority step.
@@ -429,11 +414,10 @@ def selected_lifecycle(
             False advances an already prepared clue bank without proving again.
 
     Returns:
-        A tuple (lifecycle_state, selected_pre, parents). lifecycle_state removes
-        infeasible variants and updates Route lifecycle and Early Game.
+        A tuple (lifecycle_state, selected_pre). lifecycle_state updates
+        the retained bank's Route lifecycle and Early Game.
         selected_pre is a PreAction with [B] rows gathered from variant zero
         for its variant-independent action fields; its view need not be active.
-        parents maps response children to their original evidence rows.
     """
     # Reuse classification's observer facts for the real transition.
     batch_size = state.hand_card_ids.shape[0]
@@ -443,7 +427,7 @@ def selected_lifecycle(
         batch_size,
         work.shape[2],
     )
-    working = _retain_live_variants(state, work)
+    working = state
     parents = jnp.broadcast_to(
         jnp.arange(work.shape[2]), (batch_size, work.shape[2])
     )
@@ -473,7 +457,7 @@ def selected_lifecycle(
             state, lifecycle, parents, evidence, overflow, transition
         )
     lifecycle = advance_early_game(lifecycle, transition)
-    return lifecycle, selected_pre, parents
+    return lifecycle, selected_pre
 
 
 def _response_parent_values(values, parents):
@@ -490,7 +474,7 @@ def _response_parent_values(values, parents):
     return values[jnp.arange(parents.shape[0])[:, None], parents]
 
 
-def _meaning_lifecycle(state, work, transition, original_lifecycle, original_parents):
+def _meaning_lifecycle(state, work, transition, original_lifecycle):
     """Reuse original card responses while preserving prepared clue guards.
 
     Args:
@@ -498,23 +482,40 @@ def _meaning_lifecycle(state, work, transition, original_lifecycle, original_par
         work: Current selected-action evidence on this bank's observer rows.
         transition: Accepted public action and revealed identity.
         original_lifecycle: Original response and lifecycle result, or None.
-        original_parents: Original response-child mapping when reusing lifecycle.
 
     Returns:
-        Lifecycle state, selected action, and corresponding evidence-parent rows.
+        Lifecycle state and the selected action's original public facts.
     """
     # Standalone callers still resolve their original response here.
     if original_lifecycle is None:
+        state = variant_retention.retain_possible_variants(state, work, transition)
         return selected_lifecycle(state, work, transition)
 
-    # Clues retain their freshly prepared guards and need only public progress.
-    lifecycle, selected_pre, parents = selected_lifecycle(
-        state, work, transition, resolve_response=False
+    # Card actions keep the exact response and retention already established
+    # before planning. Only a clue can bring freshly prepared interpretation rows.
+    selected_pre = clue_storage.select_parent(
+        work.variants.pre, jnp.zeros((work.shape[0],), jnp.int32),
+        work.shape[0], work.shape[2],
     )
     cards = selected_pre.action_kind < int(hsm_types.ActionKind.REVEAL_COLOR)
+
+    def advance_clues():
+        """Check fresh clue rows and advance their existing public obligations.
+
+        Returns:
+            Lifecycle state on the current clue bank's exact interpretations.
+        """
+        # A changed clue bank cannot borrow the old bank's retention proof.
+        retained = variant_retention.retain_possible_variants(state, work, transition)
+        return selected_lifecycle(
+            retained, work, transition, resolve_response=False
+        )[0]
+
+    lifecycle = grounding_batches.run_if_needed(
+        jnp.any(~cards), advance_clues, original_lifecycle,
+    )
     lifecycle = batching.select_lanes(cards, original_lifecycle, lifecycle)
-    parents = jnp.where(cards[:, None], original_parents, parents)
-    return lifecycle, selected_pre, parents
+    return lifecycle, selected_pre
 
 
 def advance_selected_meanings(
@@ -522,10 +523,8 @@ def advance_selected_meanings(
     work: semantic_model.ClassificationWork,
     transition: object,
     topology: game_topology.Topology,
-    variant_limit: int,
     *,
     original_lifecycle: hsm_types.HSMState | None = None,
-    original_parents: jax.Array | None = None,
 ) -> tuple[hsm_types.HSMState, jax.Array, jax.Array]:
     """Apply selected-action meanings and record any capacity failure.
 
@@ -539,12 +538,9 @@ def advance_selected_meanings(
         work: Selected-action classification with shape [B, 1, V].
         transition: Public consequences of the actual selected action.
         topology: Static game geometry matching work and state.
-        variant_limit: Number V of observer frames in the reveal projection.
         original_lifecycle: Optional original response result to reuse for card
             actions; clue banks already passed the original response before
             their literal guards were prepared.
-        original_parents: Original response-child mapping, required when
-            original_lifecycle is supplied.
 
     Returns:
         A tuple (semantic_state, actor, allocation_failed). actor is int32 [B]
@@ -555,8 +551,8 @@ def advance_selected_meanings(
         overflow. Hand registry advancement and resets are handled separately.
     """
     # Retain trusted meanings and roll back incomplete allocations.
-    lifecycle, selected_pre, parents = _meaning_lifecycle(
-        state, work, transition, original_lifecycle, original_parents
+    lifecycle, selected_pre = _meaning_lifecycle(
+        state, work, transition, original_lifecycle
     )
     actor = selected_pre.actor.astype(jnp.int32)
     outer_overflow = _overflow_by_outer(work, topology.num_players)
@@ -576,17 +572,6 @@ def advance_selected_meanings(
         relation_words=jnp.where(
             inference_failed[:, None, None], state.relation_words, inferred.relation_words
         ),
-    )
-    semantic = observer_state.condition_revealed_variants(
-        semantic,
-        actor=actor,
-        removed_slot=transition.removed_slot,
-        revealed_identity=transition.revealed_identity,
-        accepted=transition.accepted,
-        observer_domains=_response_parent_values(
-            work.views.grounding.observer_domains, parents
-        ),
-        variant_limit=variant_limit,
     )
     allocation_failed = (
         (semantic.capacity_overflow & ~state.capacity_overflow)

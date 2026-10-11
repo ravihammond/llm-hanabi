@@ -325,9 +325,10 @@ def advance_route_lifecycle(
     """Apply the public action to each observer's Route meanings.
 
     Find the member views whose Route owner acted and check their chosen
-    candidates. Remove Route memberships where the meaning ended or the acting
-    owner's view could not be used. Keep candidate progress from surviving
-    checks, update the public steps, and clear unused Routes.
+    candidates. Remove Route memberships where the meaning ended. Keep an
+    inactive interpretation's complete constraints until public evidence or
+    exact owner support disproves them. Update public progress and clear unused
+    Routes.
 
     Args:
         state: Batched state with Routes and pre-transition hand IDs.
@@ -341,10 +342,10 @@ def advance_route_lifecycle(
         response: Shared response priority for advancing conditional waiting.
 
     Returns:
-        A new state with ended and unprojectable owner-acted memberships
-        removed, shared candidate indices advanced to the furthest supported
-        successor, and cursors advanced from public fireworks. Empty Routes
-        are reclaimed; unrelated memberships remain.
+        A new state with ended memberships removed, shared candidate indices
+        advanced to the furthest supported successor, and cursors advanced from
+        public fireworks. Dormant interpretations retain their original focus
+        conditions. Empty Routes are reclaimed.
     """
     # Advance conditional waiting without releasing established duties.
     if response is not None:
@@ -375,9 +376,11 @@ def advance_route_lifecycle(
         transition,
         effective_indices,
     )
-    unprojectable = owner_acted & ~variant_active[..., None]
+    # SELF can be inactive while another owner still supports the explanation.
+    # Deleting only its Route would leave its guard without the focus condition
+    # that justified it, allowing an impossible interpretation to become live.
     removed_bits = mask_reductions.union(
-        jnp.where(ended | unprojectable, bits[None, :, None], jnp.uint32(0)),
+        jnp.where(ended, bits[None, :, None], jnp.uint32(0)),
         axis=1,
     )
     route_bits = state.route_variant_bits & ~removed_bits

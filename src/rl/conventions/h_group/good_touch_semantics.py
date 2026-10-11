@@ -488,18 +488,17 @@ def _required_actor_identities(
         expand(grounding.card_valid) & (query_domains == 0), axis=-1
     )
     needs_grounding = enabled & ~impossible
-    repaired = copy_grounding.repair_grounding(
-        query_domains,
-        expand(grounding.card_valid),
-        expand(grounding.copy_capacities),
-        needs_grounding,
-        expand(grounding.matching),
-        promised=expand(grounding.promised),
-        promise_capacities=expand(grounding.promise_capacities),
-        promise_minimums=expand(grounding.promise_minimums),
-        publicly_useful_bits=query_frames.publicly_useful_bits(
+    problem = copy_grounding.GroundingProblem(
+        query_domains, expand(grounding.card_valid), expand(grounding.copy_capacities),
+        expand(grounding.promised), expand(grounding.promise_capacities),
+        expand(grounding.promise_minimums), query_frames.publicly_useful_bits(
             view.grounding.program, view.grounding.query_coordinates
         )[:, None],
+    )
+    # Actor-first frames keep their semantic order while SELF questions shrink.
+    repaired = copy_grounding.repair_hand_frames(
+        problem, needs_grounding, expand(grounding.matching),
+        self_frames=(pre.actor == view.outer_observer)[:, None],
     )
     feasible, overflow = semantic_queries.actor_exclusions(
         view.grounding, pre.actor, view.outer_observer,

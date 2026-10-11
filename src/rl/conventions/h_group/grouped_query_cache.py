@@ -9,6 +9,7 @@ hands and public copy limits must remain unchanged for its entire lifetime.
 
 from __future__ import annotations
 
+from enum import Enum, IntEnum, auto
 from typing import NamedTuple
 
 import jax
@@ -16,6 +17,116 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import hsm_types
+
+
+class OwnerQuestionKind(IntEnum):
+    """Select the consumer of one question in a fixed owner-family schedule."""
+
+    NOTES = 0
+    OMITTED_TARGET = 1
+    SELF_SUPPORT = 2
+
+
+class QueryDemand(Enum):
+    """Choose a fixed result family without mixing arbitrary output switches.
+
+    Report requests retain certificate-sensitive capacity admission. A shared
+    owner schedule constructs report notes only for its normal-note question.
+    """
+
+    SELF_SUPPORT = auto()
+    OWNER_NOTES = auto()
+    OMITTED_TARGET = auto()
+    MEANINGS = auto()
+    RESPONSE = auto()
+    EXISTS = auto()
+    REPORT = auto()
+    OWNER_QUESTIONS = auto()
+    REPORT_OWNER_QUESTIONS = auto()
+
+    @property
+    def keeps_notes(self):
+        """Indicate whether the caller consumes Route evidence.
+
+        Returns:
+            A static Boolean controlling construction of optional notes.
+        """
+        # Meanings and responses keep Route support; intermediate proofs do not.
+        return self in (self.OWNER_NOTES, self.MEANINGS, self.RESPONSE, self.REPORT,
+                       self.OWNER_QUESTIONS, self.REPORT_OWNER_QUESTIONS)
+
+    @property
+    def only_route_evidence(self):
+        """Identify consumers that need Routes without owner-card results.
+
+        Returns:
+            Whether card assignments, accumulated identities and owner notes
+            have no consumer in this request.
+        """
+        # Both clue validation and response proof consume the same short evidence.
+        return self in (self.MEANINGS, self.RESPONSE)
+
+    @property
+    def is_owner_family(self):
+        """Identify a schedule sharing notes, target answers and SELF evidence.
+
+        Returns:
+            Whether the result keeps separate normal and omitted accumulators.
+        """
+        # The owner consumes exactly one result kind at each scheduled question.
+        return self in (self.OWNER_QUESTIONS, self.REPORT_OWNER_QUESTIONS)
+
+    @property
+    def is_omitted(self):
+        """Indicate whether the published answer contains just one target.
+
+        Returns:
+            A static Boolean selecting the compact omitted-card result.
+        """
+        # Shared owner families select their target consumer within the schedule.
+        return self == self.OMITTED_TARGET
+
+    @property
+    def checks_certificates(self):
+        """Retain the original report's restrictions on merging explanations.
+
+        Returns:
+            Whether prefix folding must preserve observer certificates.
+        """
+        # Narrowing the output must not silently change which complete plans fit.
+        return self in (self.REPORT, self.REPORT_OWNER_QUESTIONS)
+
+
+class OmittedSupport(NamedTuple):
+    """Keep only one omitted card's comparison and completeness status.
+
+    Attributes:
+        possible: Identities possible after removing this card's own meanings.
+        useful: Possible identities without another independently supported copy.
+        overflow: Whether the complete original query exceeded its capacity.
+    """
+
+    possible: jax.Array
+    useful: jax.Array
+    overflow: jax.Array
+
+
+class RouteSupport(NamedTuple):
+    """Retain clue or response evidence without unused owner-card notes.
+
+    Attributes:
+        feasible: Whether at least one complete explanation supports the request.
+        focus_masks: Supported original Route identities [R].
+        deferred_candidates: Optional supplier bits [R] agreed across explanations.
+        overflow: Whether the complete original query exceeded its capacity.
+        complete: Whether every admitted explanation was considered.
+    """
+
+    feasible: jax.Array
+    focus_masks: jax.Array
+    deferred_candidates: jax.Array | None
+    overflow: jax.Array
+    complete: jax.Array
 
 
 class GroupedSupport(NamedTuple):
@@ -28,7 +139,9 @@ class GroupedSupport(NamedTuple):
         candidate_bits: Original candidate support [R, K] for a scalar repair,
             or [B, V, R, K] retaining each candidate owner's result.
         overflow: Incomplete traversal flags on the matching frame coordinates.
-        useful_masks: Additional useful-copy support on frame-card coordinates,
+        complete: Whether every requested explanation was considered. An early
+            witness and an overflow are both incomplete, even when feasible.
+        useful_masks: Additional useful-copy support in requested card order,
             or None when not requested. Union each complete choice's useful
             support separately; an identity useful in one choice remains useful.
         observation_masks: Optional observer-established finesse masks [P, H]
@@ -40,13 +153,27 @@ class GroupedSupport(NamedTuple):
     """
 
     grounding: copy_grounding.GroundedDomains
-    focus_masks: jax.Array
-    candidate_bits: jax.Array
+    focus_masks: jax.Array | None
+    candidate_bits: jax.Array | None
     overflow: jax.Array
+    complete: jax.Array
     useful_masks: jax.Array | None = None
     observation_masks: jax.Array | None = None
     deferred_candidates: jax.Array | None = None
     established_live: jax.Array | None = None
+
+
+class OwnerQuestionSupport(NamedTuple):
+    """Keep different answer shapes behind one owner-question traversal.
+
+    Attributes:
+        normal: Complete owner notes or a prerequisite's identity/feasibility
+            evidence. SELF prerequisites leave notes and matching unpopulated.
+        omitted: Two target masks and overflow, updated only by an omission.
+    """
+
+    normal: GroupedSupport
+    omitted: OmittedSupport
 
 
 class GroupedQueryCache(NamedTuple):
@@ -89,38 +216,58 @@ def compatible_cache(cache, project_observer_finesses):
 
 
 def empty_support(
-    literal, state, project_duplicate_trash, project_observer_finesses,
-    deferred_play=None,
+    literal, state, demand=QueryDemand.OWNER_NOTES, deferred_play=None, *, target_count=0,
 ):
     """Allocate empty accumulators for one complete frame traversal.
 
     Args:
         literal: One-frame matching witness with leading [1, 1, 1] axes.
         state: One-game Route bank supplying fixed record dimensions.
-        project_duplicate_trash: Whether to retain additional useful support.
-        project_observer_finesses: Whether to retain compact observer certainty.
+        demand: Static result family consumed by this traversal's caller.
         deferred_play: Optional same-owner prerequisite evidence request.
+        target_count: Number of explicitly requested useful-card results.
 
     Returns:
-        A scalar-frame GroupedSupport with no claimed identities or meanings.
+        Empty support in the demand's result shape, with no claimed identities
+        or meanings. Owner families keep distinct normal and omitted results.
     """
     # No partial choice may contribute before its whole matching succeeds.
     cards = literal.identity_masks.shape[-1]
+    if demand.is_owner_family:
+        normal_demand = (QueryDemand.REPORT if demand.checks_certificates
+                         else QueryDemand.OWNER_NOTES)
+        return OwnerQuestionSupport(
+            empty_support(literal, state, normal_demand, target_count=target_count),
+            OmittedSupport(jnp.uint32(0), jnp.uint32(0), jnp.asarray(False)),
+        )
+    if demand.is_omitted:
+        return OmittedSupport(jnp.uint32(0), jnp.uint32(0), jnp.asarray(False))
+    if demand.only_route_evidence:
+        # Clue and response callers keep Route evidence without owner-card banks.
+        return RouteSupport(
+            jnp.asarray(False), jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint32),
+            None if deferred_play is None else jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint8),
+            jnp.asarray(False), jnp.asarray(False),
+        )
     return GroupedSupport(
         copy_grounding.GroundedDomains(
             jnp.zeros((cards,), dtype=jnp.uint32),
             jnp.asarray(False),
             jnp.full((cards,), -1, dtype=jnp.int8),
         ),
-        jnp.zeros(state.route_identity_mask.shape[1:], dtype=jnp.uint32),
-        jnp.zeros(state.route_candidate_counts.shape[1:], dtype=jnp.uint8),
+        jnp.zeros(state.route_identity_mask.shape[1:], dtype=jnp.uint32)
+        if demand.keeps_notes else None,
+        jnp.zeros(state.route_candidate_counts.shape[1:], dtype=jnp.uint8)
+        if demand.keeps_notes else None,
         jnp.asarray(False),
-        jnp.zeros((cards,), jnp.uint32) if project_duplicate_trash else None,
+        jnp.asarray(False),
+        jnp.zeros((target_count,), jnp.uint32) if target_count else None,
         jnp.zeros(state.hand_card_ids.shape[1:], jnp.uint32)
-        if project_observer_finesses else None,
+        if demand == QueryDemand.REPORT else None,
         jnp.zeros(state.route_identity_mask.shape[1:], jnp.uint8)
         if deferred_play is not None else None,
-        established_live=jnp.zeros(state.hand_card_ids.shape[-1:], jnp.bool_),
+        established_live=jnp.zeros(state.hand_card_ids.shape[-1:], jnp.bool_)
+        if demand.keeps_notes else None,
     )
 
 
@@ -147,6 +294,7 @@ def empty_cache(state):
         jnp.zeros(shape[:2] + state.route_identity_mask.shape[1:], jnp.uint32),
         jnp.zeros(shape[:2] + state.route_candidate_counts.shape[1:], jnp.uint8),
         jnp.zeros(shape, jnp.bool_),
+        jnp.zeros(shape, jnp.bool_),
         established_live=jnp.zeros(shape + (hand_size,), jnp.bool_),
     )
     return GroupedQueryCache(
@@ -166,9 +314,14 @@ def capture(state, support, comparisons):
     Returns:
         A valid scratch cache restricted to the current prepared literal boundary.
     """
-    # A failed matching remains a complete result and retains its overflow evidence.
+    # Only a full owner result can populate this cache. A finished capacity failure
+    # is reusable too, but an early witness cannot stand in for exhaustive support.
+    if support.focus_masks is None or support.candidate_bits is None:
+        raise ValueError("The owner cache requires complete owner-note results.")
+    resolved = support.complete | support.overflow
+    valid = jnp.all(resolved, axis=tuple(range(1, resolved.ndim)))
     return GroupedQueryCache(
-        state, support, comparisons, jnp.ones(state.variant_outer.shape[:1], jnp.bool_)
+        state, support, comparisons, valid,
     )
 
 
@@ -303,6 +456,7 @@ def owner_result(cache, game, variant, owner):
         cache.support.focus_masks[game, variant],
         cache.support.candidate_bits[game, variant],
         cache.support.overflow[coordinates],
+        cache.support.complete[coordinates],
         observation_masks=None if cache.support.observation_masks is None else (
             cache.support.observation_masks[game, variant]
         ),

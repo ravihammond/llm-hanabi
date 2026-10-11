@@ -47,3 +47,22 @@ def boundary_result(report: report_lib.BoundaryReport) -> dict[str, Any]:
     if report.performance is not None:
         result["performance"] = report.performance
     return result
+
+
+def rollout_result(report: report_lib.RolloutReport) -> dict[str, Any]:
+    """Present synchronized rollout timings beside their operational evidence.
+
+    Args:
+        report: Completed rollout with its original per-turn measurements.
+
+    Returns:
+        Text, the canonical saved document, and optional performance diagnostics.
+    """
+    # Operational sizes and cache observations remain outside saved semantic data.
+    result = {
+        "text": report_text.render_rollout(report),
+        "document": report_lib.structured_rollout(report),
+    }
+    if report.performance is not None:
+        result["performance"] = report.performance
+    return result

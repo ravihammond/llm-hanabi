@@ -10,6 +10,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
 from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import query_frames
@@ -91,7 +92,7 @@ def _write_meanings(bank, retained_routes, focus, unconditional, plan):
 
 def _repair_incoming(
     program, query, cards, touches, filters, focus, unconditional, plan, touch_baseline,
-    retained_conditional, strengths,
+    retained_conditional, strengths, *, self_hand_size, self_question,
 ):
     """Require each new meaning to fit a complete retained explanation.
 
@@ -107,6 +108,8 @@ def _repair_incoming(
         touch_baseline: Independent touch feasibility from ordinary matching.
         retained_conditional: Whether retained groups need complete-choice repair.
         strengths: Useful-copy guarantees matching touches [G+1, H].
+        self_hand_size: Static real-hand width shared by both query phases.
+        self_question: Shared phase selecting compact SELF numerical geometry.
 
     Returns:
         Unconditional support, per-plan support, independent touch feasibility,
@@ -125,12 +128,14 @@ def _repair_incoming(
         incoming, prepared.frame, prepared.witness, program.physical[game][None],
         program.unreachable[game][None], query.owner, retained_routes, forced,
         touch_baseline, retained_conditional, cards, touches, filters, focus, strengths,
+        self_hand_size=self_hand_size, self_question=self_question,
     )
 
 
 def _repair_incoming_queries(
     bank, frame, literal, physical, unreachable, owner, retained_routes, forced,
     touch_baseline, retained_conditional, cards, touches, filters, focus, strengths,
+    *, self_hand_size, self_question=None,
 ):
     """Check independent touches and incoming meanings through one repair loop.
 
@@ -150,6 +155,8 @@ def _repair_incoming_queries(
         filters: Focus identity groups [G].
         focus: Incoming stable focus card ID.
         strengths: Useful-copy guarantees matching touches [G+1, H].
+        self_hand_size: Static real-hand width, or None for a standalone foreign query.
+        self_question: Shared hand phase, or None for a standalone static geometry.
 
     Returns:
         Immediate/Save support, per-connection support, independent touch
@@ -191,8 +198,10 @@ def _repair_incoming_queries(
         )
         result = grouped_grounding.repair_query_frame(
             selected, frame, literal, physical, unreachable, owner,
+            demand=QueryDemand.MEANINGS,
             forced_routes=forced & checking_meanings,
             stop_after_first=~checking_meanings,
+            self_hand_size=self_hand_size, self_question=self_question,
         )
         # Touches need only existence; meanings still collect complete support.
         # Never use touch support as the witness or prerequisite for meanings.
@@ -202,7 +211,7 @@ def _repair_incoming_queries(
             connections | jnp.where(checking_meanings, incoming[1:], 0),
             jnp.where(checking_meanings,
                       touch_feasible | (distinct & jnp.any(incoming != 0)),
-                      result.grounding.feasible),
+                      result.feasible),
             overflow | result.overflow,
         )
 
@@ -286,11 +295,13 @@ def accepted_meanings(
         conditional | jnp.any(analysis.connection_plan.valid, axis=-1)
     )
 
-    def repair(row):
+    def repair(row, *, self_hand_size, self_question):
         """Validate one incoming group without expanding the shared bank.
 
         Args:
             row: Flattened action and observer row.
+            self_hand_size: Static real-hand width shared by both query phases.
+            self_question: Hand phase shared by all mapped games.
 
         Returns:
             Separate accepted meanings, touch feasibility, and overflow.
@@ -302,6 +313,7 @@ def accepted_meanings(
         return _repair_incoming(
             program, query, cards[row], touches[row], filters[row], pre.focus_card_id[row],
             unconditional[row], plan, baseline[1][row], conditional[row], strengths[row],
+            self_hand_size=self_hand_size, self_question=self_question,
         )
 
     # Unchanged rows retain exact ordinary support, touch feasibility and overflow.
@@ -309,4 +321,7 @@ def accepted_meanings(
         baseline[0], jnp.zeros_like(analysis.connection_plan.identity_mask),
         baseline[1], jnp.zeros_like(pre.active),
     )
-    return grounding_batches.map_active_rows(repair, required, unchanged)
+    return grounding_batches.map_query_families(
+        repair, required, owners == pre.view.outer_observer, unchanged,
+        hand_size=pre.view.hand_card_ids.shape[-1],
+    )

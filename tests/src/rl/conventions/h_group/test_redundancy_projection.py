@@ -24,7 +24,7 @@ from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import convention_trash
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
-from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import owner_grounding
 from rl.conventions.h_group import hsm_types
 
 
@@ -378,7 +378,7 @@ def _install_records(
     return state
 
 
-def _projection_inputs(case: _Case) -> tuple[object, ...]:
+def _projection_inputs(case: _Case, *, literal=None) -> tuple[object, ...]:
     """Build production state and literal assignments for one case.
 
     Construct the literal and physical hands, initialize eight Route slots, and
@@ -389,6 +389,8 @@ def _projection_inputs(case: _Case) -> tuple[object, ...]:
     Args:
         case: Named three-card scenario defining literal choices, saved
             meanings, hand restrictions, and copy limits.
+        literal: Optional independently known literal support and assignment on
+            both owner frames. Otherwise calculate it with the exact solver.
 
     Returns:
         A tuple (state, grid, literal, physical, unreachable) accepted by
@@ -415,9 +417,10 @@ def _projection_inputs(case: _Case) -> tuple[object, ...]:
         state, owner, physical, capacities
     )
     grid = belief_projection._variant_frames(frames, state.variant_outer[:, :1])
-    literal = copy_grounding.ground_domains(
-        grid.domains, grid.valid, grid.capacities
-    )
+    if literal is None:
+        literal = copy_grounding.ground_domains(
+            grid.domains, grid.valid, grid.capacities
+        )
     return state, grid, literal, physical, jnp.zeros((1,), dtype=jnp.uint32)
 
 
@@ -438,7 +441,7 @@ def _project_target_comparisons(state, grid, literal, physical, unreachable):
     comparisons = convention_trash.prepare_redundancy_baseline(
         state, grid, literal, physical, unreachable
     )
-    grouped, comparisons = grouped_grounding.repair_owner_queries(
+    grouped, comparisons = owner_grounding.repair_owner_queries(
         state, grid, literal, physical, unreachable, literal, comparisons
     )
     return comparisons[..., 0], comparisons[..., 1], grouped.overflow

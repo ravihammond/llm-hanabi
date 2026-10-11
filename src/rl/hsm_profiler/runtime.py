@@ -108,8 +108,14 @@ class BoundaryRuntime:
         batched = boundary_inspection.batch(authority)
         # Initialization shares the same compiled shape across every later seed.
         if self._initialize is None:
-            self._initialize = jax.jit(self.machine.initialize).lower(batched).compile()
-        self.state = jax.block_until_ready(self._initialize(batched))
+            self._initialize = self._compile(
+                "initialize", lambda: compilation.compile_initialize(self.machine, batched),
+            )
+        self.state = (
+            self._performance.run_initialization(self._initialize, batched)
+            if self._performance is not None
+            else jax.block_until_ready(self._initialize(batched))
+        )
         self.authority = authority
         self.first_seat = int(jnp.argmax(authority.cur_player_idx))
         self.rng = seed_contract.runtime_key_from_game_seed(game_seed)
@@ -207,7 +213,7 @@ class BoundaryRuntime:
         """Collect setup diagnostics around an already required compilation.
 
         Args:
-            stage: Selected, catalogue, or combined compilation identity.
+            stage: Initializer, selected, catalogue, or combined compilation identity.
             build: Zero-argument operation preparing the real executable.
             measure: Whether this call permits operational measurements.
 
@@ -264,7 +270,7 @@ class BoundaryRuntime:
                 name and its running/done status. Already prepared operations
                 emit no progress events.
         """
-        # A new worker overlaps its two independent backend compilations.
+        # A new worker prepares both required operations before their first use.
         if self._selected_step is None and self._catalogue is None:
             self._prepare_boundary(progress)
         # Partially prepared and reset runtimes retain their existing operations.

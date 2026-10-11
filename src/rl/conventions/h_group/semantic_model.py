@@ -23,9 +23,11 @@ from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
+from rl.conventions.h_group import clue_update
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import game_topology
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import profiler_evidence
@@ -70,6 +72,7 @@ class _VariantWork(NamedTuple):
             evidence.
         play_reasons: Existing independent PlayReasons for each selected card;
             action eligibility is applied by the rule and evidence consumers.
+        insertion: Immutable clue meanings used for both admission and advancement.
     """
 
     pre: hsm_types.PreAction
@@ -78,6 +81,7 @@ class _VariantWork(NamedTuple):
     rule_follows: jax.Array
     rule_violations: jax.Array
     play_reasons: play_semantics.PlayReasons
+    insertion: clue_update.ClueInsertion
 
 
 class ClassificationWork(NamedTuple):
@@ -382,7 +386,6 @@ def _classify_projected_actions(
     context: _BoundaryFacts,
     *,
     actor_only: bool = False,
-    check_capacity: bool = True,
 ) -> ClassificationWork:
     """Classify prepared actions before the Early Game discard check.
 
@@ -401,7 +404,6 @@ def _classify_projected_actions(
         actor_only: Whether only actor classifications are needed. When true,
             deactivate non-actor observers and keep one unsplit clue group; this
             work cannot supply receiver children during advancement.
-        check_capacity: Whether the candidate needs complete storage admission.
 
     Returns:
         ClassificationWork with boolean result masks [B, A], flattened variant
@@ -409,7 +411,7 @@ def _classify_projected_actions(
         been applied, and no stored H-group state is changed.
     """
     # Prepare each action once, then combine its observer-safe rule evidence.
-    pre, analysis, clue_projection, value = action_projection.prepare_action_clues(
+    evidence = action_projection.prepare_action_clues(
         views,
         actions,
         legal_mask,
@@ -417,10 +419,9 @@ def _classify_projected_actions(
         context.clue_context,
         actor_only,
         semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
-        check_capacity=check_capacity,
     )
     return _complete_action_classification(
-        views, pre, analysis, clue_projection, value, action_ids, legal_mask, context
+        views, *evidence, action_ids, legal_mask, context,
     )
 
 
@@ -430,6 +431,7 @@ def _complete_action_classification(
     analysis,
     clue_projection,
     value,
+    insertion,
     action_ids,
     legal_mask,
     context,
@@ -442,6 +444,7 @@ def _complete_action_classification(
         analysis: Conditioned clue meanings for these exact restrictions.
         clue_projection: Supported prospective meanings and literal support.
         value: Raw Minimum Value before promise conditioning.
+        insertion: Immutable validated clue meanings shared with advancement.
         action_ids: Canonical requested IDs.
         legal_mask: Authority legality and request enablement.
         context: Shared Good Touch, trash, and response facts.
@@ -470,6 +473,7 @@ def _complete_action_classification(
         rule_follow,
         rule_violation,
         play_reasons,
+        insertion,
     )
     return ClassificationWork(
         views,
@@ -497,31 +501,31 @@ def _qualifying_action(views, actions, ids, legal, topology, context):
     Returns:
         Per-game availability after ordinary semantics and exact admission.
     """
-    # Most candidates fail ordinary rules. Only possible witnesses need every
-    # observer's storage proof; both passes use the same convention classifier.
-    def inspect(stage, possible):
-        """Complete one proof stage for candidates still able to qualify.
+    # Keep the actor's complete proof. Only a semantic witness needs the other
+    # observers and the final storage check, which cannot repeat that actor work.
+    proof = action_projection.prepare_action_clues(
+        views, actions, legal, topology, context.clue_context, True,
+        semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS, check_capacity=False,
+    )
+    work = _complete_action_classification(views, *proof, ids, legal, context)
+    possible = early_game_semantics.actions_available(work)
 
-        Args:
-            stage: Zero for semantics, one for full storage admission.
-            possible: Games whose candidate survived the preceding stage.
+    def admit():
+        """Finish the promising candidate against all required storage evidence.
 
         Returns:
-            Games whose candidate also passes this stage.
+            Per-game availability after complete observer proof and admission.
         """
-        # An empty first result skips the more expensive second classification.
-        return jax.lax.cond(
-            jnp.any(possible),
-            lambda: early_game_semantics.actions_available(
-                _classify_projected_actions(
-                    views, actions, ids, legal & possible[:, None], topology,
-                    context, actor_only=True, check_capacity=stage != 0,
-                )
-            ),
-            lambda: possible,
+        # A failed speculative admission affects only this candidate's availability.
+        enabled = legal & possible[:, None]
+        complete = action_projection.complete_action_admission(
+            views, actions, enabled, topology, context.clue_context, True, proof,
+            semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
         )
+        classified = _complete_action_classification(views, *complete, ids, enabled, context)
+        return early_game_semantics.actions_available(classified)
 
-    return jax.lax.fori_loop(0, 2, inspect, jnp.any(legal, axis=1))
+    return grounding_batches.run_if_needed(jnp.any(possible), admit, possible)
 
 
 def _scan_actions_available(
@@ -593,13 +597,13 @@ def _scan_actions_available(
         tile_ids, tile_actions, tile_legal = candidate
         # A found witness completes this game's availability check.
         outstanding = enabled & ~available
-        found = jax.lax.cond(
+        found = grounding_batches.run_if_needed(
             jnp.any(tile_legal & outstanding[:, None]),
             lambda: _qualifying_action(
                 views, tile_actions, tile_ids, tile_legal & outstanding[:, None],
                 topology, context,
             ),
-            lambda: jnp.zeros_like(available),
+            jnp.zeros_like(available),
         )
         return available | found, None
 
@@ -694,12 +698,12 @@ def _actions_available(
     needs_discard_check = _needs_discard_alternatives(work.views, work.discard)
     needs_complete = report_actions_available | needs_discard_check
     scan = needs_complete & ~_complete_catalogue(action_ids, topology)
-    inspected = jax.lax.cond(
+    inspected = grounding_batches.run_if_needed(
         jnp.any(scan),
         lambda: _scan_actions_available(
             state, authority, topology, work.views, context, scan
         ),
-        lambda: jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
+        jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
     )
     return jnp.where(scan, inspected, existing)
 
@@ -792,10 +796,10 @@ def _classify_action_matrix(
     """
     # Solve this boundary once so candidate and selected paths share facts.
     if prepared_boundary is None:
-        prepared_boundary = authority_lib.prepare_action_boundary(
+        prepared_boundary = authority_lib._prepare_action_boundary_one_game(
             state, authority_state, action_ids, topology
         )
-    _, (views, clue_views, actions) = action_projection.project_response_boundary(
+    _, (views, clue_views, actions) = action_projection._project_response_boundary_one_game(
         state, prepared_boundary, all_outer=all_outer,
         variant_limit=variant_limit,
         project_observer_finesses=project_observer_finesses,
@@ -897,6 +901,57 @@ def evaluate_actions_profiled(
         inspect all alternatives for factual action availability. Stored H-group
         state is unchanged.
     """
+    # Arbitrary columns retain complete alternative checks even at catalogue width.
+    operation = functools.partial(
+        _profile_action_matrix_one_game, topology=topology, complete_catalogue=False,
+    )
+    return batching.map_games(operation, state, authority_state, action_ids, legal_mask)
+
+
+def evaluate_catalogue_profiled(state, authority_state, legal_mask, *, topology):
+    """Own a complete canonical catalogue and its evidence on the shared game map.
+
+    Args:
+        state: Current convention memory with leading game dimension.
+        authority_state: Matching batched engine boundary.
+        legal_mask: Complete unfiltered authority legality [B, action_count].
+        topology: Static player, hand, and action geometry.
+
+    Returns:
+        Every action's classification and evidence from the same calculation.
+
+    Raises:
+        ValueError: The legality array does not cover the complete catalogue.
+    """
+    # Constructing every ID here establishes completeness independently of width.
+    shape = (state.hand_card_ids.shape[0], topology.action_count)
+    if legal_mask.shape != shape:
+        raise ValueError("the profiler catalogue requires full authority legality")
+    action_ids = jnp.broadcast_to(
+        jnp.arange(topology.action_count, dtype=jnp.int32), shape,
+    )
+    operation = functools.partial(
+        _profile_action_matrix_one_game, topology=topology, complete_catalogue=True,
+    )
+    return batching.map_games(operation, state, authority_state, action_ids, legal_mask)
+
+
+def _profile_action_matrix_one_game(
+    state, authority_state, action_ids, legal_mask, *, topology, complete_catalogue,
+):
+    """Classify and explain one game inside the owning public game map.
+
+    Args:
+        state: Convention memory with its singleton game axis.
+        authority_state: Matching engine boundary.
+        action_ids: Canonical requested actions [1, A].
+        legal_mask: Authority and caller-enabled legality [1, A].
+        topology: Static player, hand, and action geometry.
+        complete_catalogue: Whether the caller owns every canonical action ID.
+
+    Returns:
+        Classifications and rich evidence from this same observer-safe proof.
+    """
     # Build profiler explanations from the work that classified the actions.
     work = _classify_action_matrix(
         state,
@@ -905,6 +960,7 @@ def evaluate_actions_profiled(
         legal_mask,
         topology,
         report_actions_available=True,
+        complete_catalogue=complete_catalogue,
         project_observer_finesses=True,
     )
     return profiler_evidence.ProfiledClassification(

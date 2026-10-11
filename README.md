@@ -43,17 +43,22 @@ these checks opt-in.
 
 ## H-Group
 
-The production H-Group Semantic Model is a bounded forward classifier shared
-by training and `uv run hsm-profiler`. It stores current convention state and
-advances only from real transitions; it has no replay history, solver, search,
-verification machinery, or MCVP mode.
+The production H-Group Semantic Model is shared by training and
+`uv run hsm-profiler`. It stores current convention evidence and advances it
+after real actions. Within a turn, exact assignment calculations and searches
+check which explanations remain possible. Persistent storage is bounded;
+the number of rejected interpretations visited by guard search is not bounded
+by the number of stored interpretations.
 
-- [Current architecture](docs/reference/h-group-architecture.md)
-- [ADR 0025](docs/adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md)
-- [Runtime contract](docs/reference/h-group-runtime-contract.md)
-- [`hsm-profiler` CLI](docs/reference/hsm-profiler-cli.md)
-- [Selected Rollout Timing](docs/reference/hsm-profiler-selected-rollout-timing.md)
-- [Preset Game Corpus and Hanabi.live seed parity](docs/reference/hsm-profiler-preset-game-corpus.md)
+- [Forward state and update lifecycle](docs/adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md)
+- [Observer interpretations and action reasoning](docs/adr/0027-hsm-retains-bounded-observer-variants.md)
+- [Identity support, duplication, and retained relationships](docs/adr/0029-hsm-keeps-convention-support-internal.md)
+- [Current refactor and measurement contract](docs/research/hsm-performance-contract.md)
+
+Run `uv run hsm-profiler --help` for current options. For example,
+`uv run hsm-profiler --num-players 5 --num-games 1 --seed 0` replays one saved
+game and times each complete HSM call. Larger batches repeat the packaged
+histories. Reported batch latency is the whole synchronized call.
 
 ## Embedded terminal setup
 

@@ -92,14 +92,14 @@ def _insert_group(index, state, *, insertion, memberships,
     )
 
 
-def insert_clue(state, pre, analysis, projection, accepted, follows):
+def insert_clue(state, pre, projection, insertion, accepted, follows):
     """Allocate and insert a clue's complete set of validated explanations.
 
     Args:
         state: Original bounded convention storage.
         pre: Flattened clue facts for all observers of one action per game.
-        analysis: Validated focus and connection meanings on those same rows.
         projection: Exact validated groups and their useful-card promises.
+        insertion: Immutable validated meanings prepared with this projection.
         accepted: Flattened authority acceptance flags.
         follows: Flattened following flags established by the giver.
 
@@ -122,7 +122,7 @@ def insert_clue(state, pre, analysis, projection, accepted, follows):
     working = route_store.extend_routes(prepared, hsm_types.MAX_CONNECTION_LANES + 4)
     insert = functools.partial(
         _insert_group,
-        insertion=clue_update.prepare_insertion(pre, analysis, projection),
+        insertion=insertion,
         memberships=memberships, ordered=ordered,
         follows=follows.reshape(batch_size, -1),
         group_id=route_store.available_group_id(prepared),
@@ -131,14 +131,14 @@ def insert_clue(state, pre, analysis, projection, accepted, follows):
     return route_store.fit_routes(updated, state.route_variant_bits.shape[1])
 
 
-def capacity_available(state, pre, analysis, projection, action_shape):
+def capacity_available(state, pre, projection, insertion, action_shape):
     """Check tight storage using precisely the insertion that advancement uses.
 
     Args:
         state: Original shared bank, never replicated across candidate actions.
         pre: Flattened action facts with all observers enabled on tight games.
-        analysis: Validated meanings on those same rows.
         projection: Exact validated groups and useful-card masks.
+        insertion: Immutable validated insertion facts on those same rows.
         action_shape: Static game and action counts preceding the observer axis.
 
     Returns:
@@ -163,9 +163,9 @@ def capacity_available(state, pre, analysis, projection, action_shape):
             lambda value: value.reshape(
                 action_shape + (variants,) + value.shape[1:]
             )[:, action].reshape((batch_size * variants,) + value.shape[1:]),
-            (pre, analysis, projection),
+            (pre, projection, insertion),
         )
-        selected_pre, selected_analysis, selected_projection = selected
+        selected_pre, selected_projection, selected_insertion = selected
         enabled = selected_pre.active & (selected_pre.action_kind >= 2)
         enabled &= jnp.repeat(tight, variants)
         # Match advancement's cleanup before measuring the remaining slots.
@@ -176,7 +176,7 @@ def capacity_available(state, pre, analysis, projection, action_shape):
         return jax.lax.cond(
             jnp.any(enabled),
             lambda: ~insert_clue(
-                original, selected_pre, selected_analysis, selected_projection,
+                original, selected_pre, selected_projection, selected_insertion,
                 enabled, enabled,
             ).capacity_overflow,
             lambda: ~state.capacity_overflow,
@@ -193,7 +193,7 @@ def capacity_available(state, pre, analysis, projection, action_shape):
     return jnp.broadcast_to(fits[..., None], action_shape + (variants,)).reshape(-1)
 
 
-def condition_capacity(state, pre, analysis, projection, action_shape, enabled=True):
+def condition_capacity(state, pre, analysis, projection, insertion, action_shape, enabled=True):
     """Apply complete storage admission after semantic validation has finished.
 
     Args:
@@ -201,6 +201,7 @@ def condition_capacity(state, pre, analysis, projection, action_shape, enabled=T
         pre: Flattened candidate and observer facts.
         analysis: Conditioned meanings retaining semantic proof failures.
         projection: Validated groups and their exact masks.
+        insertion: The same immutable meanings later used for committed insertion.
         action_shape: Static game and candidate counts.
         enabled: Whether this candidate needs its final storage admission proof.
 
@@ -210,7 +211,7 @@ def condition_capacity(state, pre, analysis, projection, action_shape, enabled=T
     # A storage check cannot rescue an incomplete semantic proof.
     fits = jax.lax.cond(
         enabled,
-        lambda: capacity_available(state, pre, analysis, projection, action_shape),
+        lambda: capacity_available(state, pre, projection, insertion, action_shape),
         lambda: jnp.ones_like(analysis.capacity_ok),
     )
     return analysis.replace(capacity_ok=analysis.capacity_ok & fits)

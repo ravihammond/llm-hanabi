@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import owner_grounding
 from tests.src.rl.conventions.h_group import semantic_test_fixtures as cases
 from tests.src.rl.conventions.h_group.test_selected_boundary_context import (
     _uncertain_one_boundary,
@@ -35,7 +35,7 @@ def test_selected_query_cache_does_not_cross_play_and_draw(monkeypatch):
     assert not np.array_equal(actual[0][1].next_state.hand_card_ids, initial.hand_card_ids)
 
     # The reference repairs every owner query, including within each same action.
-    complete = grouped_grounding.repair_owner_queries
+    complete = owner_grounding.repair_owner_queries
 
     def without_cache(*args, **kwargs):
         """Evaluate the unchanged public owner query without previous results.
@@ -51,7 +51,7 @@ def test_selected_query_cache_does_not_cross_play_and_draw(monkeypatch):
         kwargs.pop("cache", None)
         return complete(*args, **kwargs)
 
-    monkeypatch.setattr(grouped_grounding, "repair_owner_queries", without_cache)
+    monkeypatch.setattr(owner_grounding, "repair_owner_queries", without_cache)
     jax.clear_caches()
     cases._selected_turn_evaluator.cache_clear()
     try:

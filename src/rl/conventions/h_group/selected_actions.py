@@ -22,11 +22,13 @@ from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_evidence
 from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import clue_partitions
+from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import selected_evaluation
 from rl.conventions.h_group import selected_update
 from rl.conventions.h_group import semantic_model
+from rl.conventions.h_group import variant_retention
 
 INITIAL, PHYSICAL, STREAMED, PACKED, FINAL, DONE = range(6)
 
@@ -65,7 +67,6 @@ class SelectedCarry(NamedTuple):
     query_knowledge: object
     semantic: object
     lifecycle: object
-    response_parents: object
     baseline_failed: object
     failed: object
     actor: object
@@ -191,7 +192,8 @@ def _selected_work(evidence, result, response):
         lambda value: value[jnp.arange(batch)[:, None], observers], response
     )
     variant = semantic_model._VariantWork(
-        evidence.pre, evidence.analysis, evidence.projection, None, None, None
+        evidence.pre, evidence.analysis, evidence.projection, None, None, None,
+        evidence.insertion,
     )
     return semantic_model.ClassificationWork(
         evidence.views,
@@ -255,9 +257,8 @@ def _initialize_carry(
     """
     # Classification and giver trust are established once, before any restriction.
     work = selected_evaluation.complete_initial(evaluation, action_ids, legal)
-    prepared = selected_update.prepare_selected_clue_state(
-        state, work, transition.accepted
-    )
+    retained = variant_retention.retain_possible_variants(state, work, transition)
+    prepared = selected_update.prepare_selected_clue_state(retained, work, transition.accepted)
     inputs = _planning_inputs(prepared, work, transition.accepted)
     selected = inputs.selected
     changed = jnp.any(selected, axis=-1)
@@ -267,8 +268,8 @@ def _initialize_carry(
         jnp.full_like(current.plan.parents, -1),
         jnp.zeros_like(current.plan.guards), current.plan.overflow,
     )
-    lifecycle, selected_pre, response_parents = selected_update.selected_lifecycle(
-        state, work, transition
+    lifecycle, selected_pre = selected_update.selected_lifecycle(
+        retained, work, transition
     )
     literal_failed = prepared.capacity_overflow & ~state.capacity_overflow
     baseline = batching.select_lanes(~literal_failed, prepared, state)
@@ -295,7 +296,6 @@ def _initialize_carry(
         knowledge,
         baseline,
         lifecycle,
-        response_parents,
         baseline_failed,
         baseline_failed,
         actor,
@@ -567,7 +567,12 @@ def _consume_evaluation(
         lambda: _finish_final(carry, evidence, state, transition, topology),
     )
     first, final = carry.phase == INITIAL, carry.phase == FINAL
-    consumed = jax.lax.switch(carry.phase, handlers)
+    # Keep the original phase order and shared evaluator. Guarding each handler
+    # prevents the outer game map from executing every phase's update together.
+    consumed = carry
+    phase = jnp.clip(carry.phase, 0, len(handlers) - 1)
+    for position, handle in enumerate(handlers):
+        consumed = grounding_batches.run_if_needed(phase == position, handle, consumed)
     consumed, reused = _finish_unchanged_packed(
         carry, consumed, evidence, state, transition, topology
     )
@@ -623,15 +628,14 @@ def _advance_meanings_if_needed(carry, evidence, transition, topology, first, fi
         query = jax.lax.cond(first, lambda: carry.semantic, lambda: carry.query_state)
         work = _selected_work(evidence, carry.result, carry.response)
         return selected_update.advance_selected_meanings(
-            query, work, transition, topology, work.shape[2],
+            query, work, transition, topology,
             original_lifecycle=carry.lifecycle,
-            original_parents=carry.response_parents,
         )
 
-    semantic, actor, failed = jax.lax.cond(
+    semantic, actor, failed = grounding_batches.run_if_needed(
         enabled,
         advance,
-        lambda: (carry.semantic, carry.actor, jnp.zeros_like(carry.failed)),
+        (carry.semantic, carry.actor, jnp.zeros_like(carry.failed)),
     )
     return carry._replace(
         semantic=semantic,
@@ -758,9 +762,12 @@ def _visit_schedule(current, inputs, topology):
         meaning = hsm_types.ClueMeaningValidity(valid, jnp.zeros_like(valid))
         return _resume(current, meaning)
 
-    updated = jax.lax.cond(
-        current.phase == PHYSICAL, physical,
+    is_physical = current.phase == PHYSICAL
+    updated = grounding_batches.run_if_needed(is_physical, physical, current)
+    updated = grounding_batches.run_if_needed(
+        ~is_physical,
         lambda: _evaluate_visit(current, inputs, topology),
+        updated,
     )
     # Continue only with the bounded planning progress retained by this visit.
     return _seek_query(updated, inputs.state)
@@ -799,7 +806,9 @@ def _run_selected(
         candidate_legal,
     )
     # Each semantic visit projects once and handles its own action alternatives.
-    initial = _initial_schedule(inputs, topology)
+    initial = batching.local_loop_carry(
+        _initial_schedule(inputs, topology), transition.accepted,
+    )
     return jax.lax.while_loop(
         lambda current: current.phase != DONE,
         lambda current: _visit_schedule(current, inputs, topology),
@@ -832,7 +841,7 @@ def step_selected(
     """
     # Authority preparation and final registry/reset handling retain their owners.
     actions = selected_action_ids[:, None]
-    prepared = authority_lib.prepare_action_boundary(
+    prepared = authority_lib._prepare_action_boundary_one_game(
         state, authority_before, actions, self.topology
     )
     transition = authority_lib.project_public_transition(

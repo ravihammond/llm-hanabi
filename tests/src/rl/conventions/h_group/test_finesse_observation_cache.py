@@ -14,7 +14,7 @@ import pytest
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import batching
-from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group import owner_grounding
 from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import response_resolution
@@ -29,6 +29,38 @@ from tests.src.rl.conventions.h_group.test_grouped_query_cache import (
     _two_observer_inputs,
 )
 from tests.src.rl.hsm_profiler import profiler_test_support
+
+
+def _response_boundary(state, prepared, query_cache=None, **options):
+    """Exercise the same per-game response projection used by HSM operations.
+
+    Args:
+        state: Independent convention banks.
+        prepared: Matching immutable literal boundaries.
+        query_cache: Optional complete proofs for each corresponding game.
+        **options: Static projection options shared by the batch.
+
+    Returns:
+        Mapped response proofs with game-local internal query coordinates.
+    """
+    def project(current, boundary, prior):
+        """Project one game using the production response calculation.
+
+        Args:
+            current: One game's convention records.
+            boundary: Its unchanged literal and physical facts.
+            prior: Optional complete owner proofs for the same game.
+
+        Returns:
+            Current response proofs and their updated query cache.
+        """
+        # Use the same local calculation as selected action and catalogue work.
+        return action_projection._project_response_boundary_one_game(
+            current, boundary, query_cache=prior, **options,
+        )
+
+    # Keep each game's cache aligned with its own records through the outer map.
+    return batching.map_games(project, state, prepared, query_cache)
 
 
 def _mixed_response_boundary():
@@ -76,7 +108,7 @@ def test_response_boundary_preserves_changed_prospective_conditions():
     state, authority, topology = _mixed_response_boundary()
     mapped_prepared = jax.jit(functools.partial(
         batching.map_games,
-        functools.partial(authority_lib.prepare_action_boundary, topology=topology),
+        functools.partial(authority_lib._prepare_action_boundary_one_game, topology=topology),
     ))(state, authority, jnp.asarray([[35], [8]], jnp.int32))
     prepared = jax.jit(
         authority_lib.prepare_action_boundary, static_argnames=("topology",),
@@ -100,7 +132,11 @@ def test_response_boundary_preserves_changed_prospective_conditions():
     # Direct public projections never split or restore the conditional payload.
     # They provide the complete reference for both exposed boundary views.
     _, (planned, _) = project(retained, prepared, all_outer=True, query_cache=cache)
-    expected = original, planned, actions
+    # Internal response projections retain local coordinates: their consumers
+    # also run inside the same game map, unlike public authority projections.
+    expected = tuple(view.replace(grounding=view.grounding.replace(
+        query_coordinates=view.grounding.query_coordinates.at[..., 0].set(0),
+    )) for view in (original, planned)) + (actions,)
     for views in (original, planned):
         conditions = views.conditional_finesses
         for card in (11, 15):
@@ -109,7 +145,7 @@ def test_response_boundary_preserves_changed_prospective_conditions():
                 & (conditions.blocker_card_ids[1] == 20)
                 & (conditions.identity_masks[1] == (1 << 15))
             ))
-    _, actual = jax.jit(action_projection.project_response_boundary)(state, prepared)
+    _, actual = jax.jit(_response_boundary)(state, prepared)
 
     # Check every public array, including absent sentinels, ordinary notes,
     # readiness, cache-backed support, and both sets of conditional records.
@@ -148,17 +184,17 @@ def test_observation_cache_matches_fresh_owner_queries(
     """
     # A cache comes from a completed query at the same literal boundary.
     original = _two_observer_inputs()
-    support, comparisons = grouped_grounding.repair_owner_queries(
+    support, comparisons = owner_grounding.repair_owner_queries(
         *original, project_observer_finesses=cached_observations,
     )
     cache = grouped_query_cache.capture(original[0], support, comparisons)
     current = _changed_inputs(original, scenario)
 
     # Switching optional evidence must not reuse an incompatible result shape.
-    expected = grouped_grounding.repair_owner_queries(
+    expected = owner_grounding.repair_owner_queries(
         *current, project_observer_finesses=requested_observations,
     )
-    actual = grouped_grounding.repair_owner_queries(
+    actual = owner_grounding.repair_owner_queries(
         *current, cache=cache, project_observer_finesses=requested_observations,
     )
     assert (actual[0].observation_masks is not None) is requested_observations
@@ -187,7 +223,7 @@ def test_response_boundary_normalizes_cache_before_building_loop(cached_observat
         state, authority,
     )
     previous = jax.eval_shape(
-        lambda current, boundary: action_projection.project_response_boundary(
+        lambda current, boundary: _response_boundary(
             current, boundary, project_observer_finesses=cached_observations,
         ),
         state, prepared,
@@ -196,7 +232,7 @@ def test_response_boundary_normalizes_cache_before_building_loop(cached_observat
     # The requested result and initial carry must agree before the loop is traced.
     requested = not cached_observations
     cache, (original, planned, _) = jax.eval_shape(
-        lambda current, boundary, prior: action_projection.project_response_boundary(
+        lambda current, boundary, prior: _response_boundary(
             current, boundary, query_cache=prior, project_observer_finesses=requested,
         ),
         state, prepared, previous,

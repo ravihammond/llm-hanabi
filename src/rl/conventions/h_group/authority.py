@@ -15,6 +15,7 @@ uint32 masks. Return new values without changing the game engine state.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -470,6 +471,25 @@ def prepare_action_boundary(
         actions must remain unchanged. Pass this record back to projection;
         its physical facts are not convention-visible evidence.
     """
+    # Literal solving is local to each game, including a singleton batch.
+    return batching.map_games(
+        functools.partial(_prepare_action_boundary_one_game, topology=topology),
+        state, authority_state, action_ids,
+    )
+
+
+def _prepare_action_boundary_one_game(state, authority_state, action_ids, topology):
+    """Prepare literal facts inside the caller's existing independent-game map.
+
+    Args:
+        state: One game's convention memory with its singleton game axis.
+        authority_state: Matching engine boundary with the same game axis.
+        action_ids: Requested canonical actions shaped [1, A].
+        topology: Static player, hand, and action geometry.
+
+    Returns:
+        Opaque literal and physical facts for this unchanged game boundary.
+    """
     # Pack boundary facts once, before considering any convention interpretation.
     owner_domains, owner_gotten, physical, chop = _current_hand_facts(
         state, authority_state
@@ -554,12 +574,40 @@ def project_prepared_actions_with_cache(
     Returns:
         Updated owner-query cache and the existing (views, action facts) pair.
     """
-    # Use the same independent-game contract as public HSM execution.
-    if state.hand_card_ids.shape[0] > 1:
-        return _project_independent_games(
-            state, prepared, all_outer, variant_limit, prepared_promises,
-            query_cache, project_observer_finesses,
-        )
+    # Observer selection and cache evidence belong to their own mapped game.
+    observers = jnp.broadcast_to(
+        all_outer, state.variant_outer[:, :variant_limit].shape
+    )
+    operation = functools.partial(
+        _project_prepared_actions_one_game_with_cache,
+        variant_limit=variant_limit,
+        project_observer_finesses=project_observer_finesses,
+    )
+    cache, (views, actions) = batching.map_games(
+        operation, state, prepared, observers, prepared_promises, query_cache,
+    )
+    return cache, (_restore_query_coordinates(views), actions)
+
+
+def _project_prepared_actions_one_game_with_cache(
+    state, prepared, all_outer=False, prepared_promises=None, query_cache=None,
+    *, variant_limit=hsm_types.MAX_OBSERVER_VARIANTS,
+    project_observer_finesses=False,
+):
+    """Project one game's current meanings inside its owning outer map.
+
+    Args:
+        state: One game's current convention bank.
+        prepared: Matching unchanged literal and physical boundary.
+        all_outer: Scalar or [1, V] observer selection flags.
+        prepared_promises: Optional matching guard-independent promise bank.
+        query_cache: Optional complete owner proofs for this game.
+        variant_limit: Static number of observer rows to project.
+        project_observer_finesses: Whether the report needs observer certainty.
+
+    Returns:
+        Updated cache and observer-safe views with their decoded actions.
+    """
     # Literal assignments are reusable, but semantic support belongs to state.
     query_cache, beliefs = belief_projection.project_prepared_beliefs_with_cache(
         state, prepared.literal, prepared.physical, prepared.subject,
@@ -590,60 +638,22 @@ def project_prepared_actions_with_cache(
     return query_cache, (views, prepared.actions)
 
 
-def _project_independent_games(
-    state, prepared, all_outer, variant_limit, prepared_promises, query_cache,
-    project_observer_finesses,
-):
-    """Apply the original singleton projection to each independent game.
+def _restore_query_coordinates(views):
+    """Restore global game indices after independently mapping each projection.
 
     Args:
-        state: Batched convention memory with unchanged game ordering.
-        prepared: Matching literal action boundaries.
-        all_outer: Shared or per-game observer selection flags.
-        variant_limit: Number of original observer rows to project.
-        prepared_promises: Optional matching promise records for every game.
-        query_cache: Optional complete owner results at this literal boundary.
-        project_observer_finesses: Whether projections retain observer certainty.
+        views: Combined observer-safe projections from the outer game map.
 
     Returns:
-        Batched owner caches and complete views using original game coordinates.
+        Views whose later restricted queries index the original combined bank.
     """
-    # Give every mapped call its own selection flags, promises, and cached proof.
-    selected = jnp.broadcast_to(
-        all_outer, state.variant_outer[:, :variant_limit].shape
-    )
-
-    def project_game(current, boundary, observers, promises, cache):
-        """Reuse the existing projection with a singleton game axis.
-
-        Args:
-            current: One game's unchanged convention state.
-            boundary: Matching literal boundary and action geometry.
-            observers: Observer selection flags for this game.
-            promises: Optional unchanged promise records for this game.
-            cache: Optional complete owner results for this game.
-
-        Returns:
-            This game's updated cache, complete views, and decoded actions.
-        """
-        # The singleton branch keeps the original calculation and cache rules.
-        return project_prepared_actions_with_cache(
-            current, boundary, all_outer=observers, variant_limit=variant_limit,
-            prepared_promises=promises, query_cache=cache,
-            project_observer_finesses=project_observer_finesses,
-        )
-
-    cache, (views, actions) = batching.map_games(
-        project_game, state, prepared, selected, prepared_promises, query_cache,
-    )
     # Later restricted queries index the combined bank, not each local game zero.
     coordinates = jnp.stack(
         jnp.indices(views.variant_active.shape, dtype=jnp.int32), axis=-1
     )
-    views = views.replace(grounding=views.grounding.replace(
+    return views.replace(grounding=views.grounding.replace(
         query_coordinates=coordinates
     ))
-    return cache, (views, actions)
 
 
 def project_safe_actions(
@@ -681,14 +691,45 @@ def project_safe_actions(
         recipient selection. Neither result applies legality supplied by the
         game engine to the requested actions.
     """
-    # Keep ordinary projection on the same preparation and semantic path.
-    prepared = prepare_action_boundary(
-        state, authority_state, action_ids, topology
+    # Prepare and project complete games together so no internal loop owns B.
+    observers = jnp.broadcast_to(
+        all_outer, state.variant_outer[:, :variant_limit].shape
     )
-    return project_prepared_actions(
-        state, prepared, all_outer=all_outer, variant_limit=variant_limit,
-        prepared_promises=prepared_promises,
+    operation = functools.partial(
+        _project_safe_actions_one_game, topology=topology, variant_limit=variant_limit,
     )
+    views, actions = batching.map_games(
+        operation, state, authority_state, action_ids, observers, prepared_promises,
+    )
+    return _restore_query_coordinates(views), actions
+
+
+def _project_safe_actions_one_game(
+    state, authority_state, action_ids, all_outer, prepared_promises, *,
+    topology, variant_limit,
+):
+    """Prepare and project one game without adding another game map.
+
+    Args:
+        state: Current convention memory for one game.
+        authority_state: Matching engine boundary.
+        action_ids: Requested actions with their singleton game axis.
+        all_outer: Observer selection flags for this game.
+        prepared_promises: Optional unchanged promise bank for this game.
+        topology: Static player, hand, and action geometry.
+        variant_limit: Number of stored observer rows to project.
+
+    Returns:
+        Observer-safe current views and decoded action facts.
+    """
+    # Preparation and semantic projection share this one game's unchanged facts.
+    prepared = _prepare_action_boundary_one_game(
+        state, authority_state, action_ids, topology,
+    )
+    _, result = _project_prepared_actions_one_game_with_cache(
+        state, prepared, all_outer, prepared_promises, variant_limit=variant_limit,
+    )
+    return result
 
 
 def alternative_action_facts(

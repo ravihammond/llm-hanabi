@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import wandb
 import time
+from rl.game.game_seed import keys_from_game_seed_range
 from rl.models.checkpoint_storage import save_model_checkpoint
 from rl.evaluation.cross_play import get_cross_play_scores
 from rl.evaluation.evaluation_plots import plot_xp_matrix, generate_action_plots
@@ -227,8 +228,13 @@ def build_training_loop(
         # Split initialization keys before constructing the two original device mappings.
         rng, _rng = jax.random.split(rng)
         _rng = jax.random.split(_rng, config["NUM_GPUS"])
+        # Select game identities on the host, outside the compiled initializer.
+        game_keys = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
+        device_game_keys = jnp.broadcast_to(
+            game_keys, (config["NUM_GPUS"], config["NUM_ENVS"])
+        )
         update_states = jax.pmap(_get_init_update_state, axis_name="devices")(
-            _rng, actor_critic_params_stacked
+            _rng, actor_critic_params_stacked, device_game_keys
         )
         pmapped_update = jax.pmap(update_agents, axis_name="devices")
         wandb.log({"Avg SP": 0, "Min SP": 0, "Max SP": 0, "Avg XP": 0, "UpdateStep": 0})

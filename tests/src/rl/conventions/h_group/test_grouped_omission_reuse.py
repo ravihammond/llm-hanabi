@@ -8,13 +8,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from rl.conventions.h_group import batching
 from rl.conventions.h_group import candidate_storage
 from rl.conventions.h_group import convention_trash
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
+from rl.conventions.h_group.grouped_query_cache import QueryDemand
+from rl.conventions.h_group import owner_grounding
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import mask_reductions
 from tests.src.rl.conventions.h_group import test_redundancy_projection as cases
 
 
@@ -22,19 +24,20 @@ def _alternative_inputs(scenario):
     """Keep two mutually exclusive supplier identities beside an unrelated card.
 
     Args:
-        scenario: Alternatives, a fact, a restrictive or implied guard, or overflow.
+        scenario: Alternatives, a fact, a restrictive, implied or impossible guard,
+            or overflow.
 
     Returns:
         Original owner-query inputs with the literal witness as their baseline.
     """
     # Every target remains in the real hand, including the focus in the other hand.
     unrestricted = int(hsm_types.FULL_IDENTITY_MASK)
+    guard = 4 if scenario in ("guard", "implied_guard") else unrestricted
     case = cases._Case(
         scenario, groups=(((0, 1), 0),),
         domains=(7, 7, 4) if scenario == "implied_guard" else (7, 7, 7),
         records=((2, 4, "good_touch"),) if scenario == "fact" else (),
-        guards=(unrestricted, unrestricted,
-                4 if scenario in ("guard", "implied_guard") else unrestricted),
+        guards=(unrestricted, unrestricted, guard),
     )
     state, grid, literal, physical, unreachable = cases._projection_inputs(case)
     first = len(case.records)
@@ -51,66 +54,16 @@ def _alternative_inputs(scenario):
             state.route_prerequisite_identity_masks.at[0, second, 0].set(2)
         ),
     )
+    if scenario == "reopened":
+        # Start from a physically possible hand, then make only this retained
+        # observer explanation impossible until the target's guard is omitted.
+        state = state.replace(
+            variant_guard_masks=state.variant_guard_masks.at[0, 0, 2].set(0)
+        )
     comparisons = convention_trash.prepare_redundancy_baseline(
         state, grid, literal, physical, unreachable
     )
     return state, grid, literal, physical, unreachable, literal, comparisons
-
-
-def _complete_owner_mode(
-    mode, carry, *, bank, frame, literal, physical, unreachable, owner,
-    conditional, hand_ids, **unused,
-):
-    """Force an independent complete traversal for every present omitted target.
-
-    Args:
-        mode: Zero for ordinary support, otherwise the target hand slot plus one.
-        carry: Ordinary support, comparisons, and accumulated overflow.
-        bank: Original scalar observer bank.
-        frame: Original joint hand coordinates.
-        literal: Original literal witness.
-        physical: Visible physical identities.
-        unreachable: Publicly unusable identities.
-        owner: Modeled owner seat.
-        conditional: Whether this observer requires complete group traversal.
-        hand_ids: Stable IDs in the modeled hand.
-        **unused: Optimization hints intentionally ignored by this oracle.
-
-    Returns:
-        Original per-target traversal results with no omission reuse.
-    """
-    # Every target starts from literal facts, including targets unrelated to a group.
-    del unused
-    normal, comparisons, overflow = carry
-    is_normal = mode == 0
-    slot = jnp.maximum(mode - 1, 0)
-    target = jnp.where(is_normal, jnp.int32(-2), hand_ids[slot])
-    enabled = conditional & (
-        is_normal | (literal.feasible[0, 0, 0] & (target >= 0))
-    )
-    repaired = jax.lax.cond(
-        enabled,
-        lambda: grouped_grounding.repair_query_frame(
-            bank, frame, literal, physical, unreachable, owner,
-            omitted_card_id=target, project_duplicate_trash=True,
-        ),
-        lambda: normal,
-    )
-    normal = jax.tree.map(
-        lambda old, new: jnp.where(is_normal, new, old), normal, repaired
-    )
-    cards = jnp.concatenate((frame.outer_cards, frame.owner_cards), axis=-1)
-    target_slots = ((cards == target) & frame.valid)[0, 0, 0]
-    possible = mask_reductions.union(
-        jnp.where(target_slots, repaired.grounding.identity_masks, 0), axis=-1
-    )
-    useful = mask_reductions.union(
-        jnp.where(target_slots, repaired.useful_masks, 0), axis=-1
-    )
-    comparisons = comparisons.at[slot].set(jnp.where(
-        enabled & ~is_normal, jnp.stack((possible, useful)), comparisons[slot]
-    ))
-    return normal, comparisons, overflow | (enabled & repaired.overflow)
 
 
 @pytest.mark.jax
@@ -122,39 +75,63 @@ def test_grouped_omissions_match_independent_complete_traversals(scenario, monke
 
     Args:
         scenario: Controlled target restriction or complete-traversal limit.
-        monkeypatch: Fixture selecting the independent reference traversal.
+        monkeypatch: Fixture reducing the traversal capacity for the overflow case.
     """
     # A tiny traversal limit exercises failure without generating a large state.
     if scenario == "overflow":
         monkeypatch.setattr(group_choices, "MAX_COMBINATIONS", 1)
         grouped_grounding._repair_frame.clear_cache()
     inputs = _alternative_inputs(scenario)
-    if scenario == "implied_guard":
-        # A rank already excluded literally cannot reopen when its guard is omitted.
-        state, grid, literal = inputs[:3]
-        bank = grouped_grounding.select_query_bank(state, jnp.int32(0), jnp.int32(0))
-        reusable = grouped_grounding._unchanged_omissions(
-            bank, jnp.int32(0), state.hand_card_ids[0, 0],
-            literal.identity_masks[0, 0, 0], grid.valid[0, 0, 0],
-        )
-        assert bool(reusable[2])
     actual = jax.jit(
-        lambda *args: grouped_grounding.repair_owner_queries(*args)
+        lambda *args: owner_grounding.repair_owner_queries(*args)
     )(*inputs)
-    monkeypatch.setattr(
-        grouped_grounding, "_repair_owner_query_mode", _complete_owner_mode
+
+    # Independent public queries start from literal facts every time. They know
+    # nothing about the owner's scheduling or its shortcut for unchanged targets.
+    state, grid, literal, physical, unreachable = inputs[:5]
+    bank = grouped_grounding.select_query_bank(state, jnp.int32(0), jnp.int32(0))
+    frame, witness = jax.tree.map(lambda value: value[:, :, :1], (grid, literal))
+    query = lambda target: grouped_grounding.repair_query_frame(
+        bank, frame, witness, physical, unreachable, jnp.int32(0),
+        omitted_card_id=target, target_positions=jnp.arange(2 * bank.hand_card_ids.shape[-1]),
     )
-    expected = jax.jit(
-        lambda *args: grouped_grounding.repair_owner_queries(*args)
-    )(*inputs)
-    # Compare the complete published owner result, including deterministic matching.
-    for observed, reference in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
-        np.testing.assert_array_equal(np.asarray(observed), np.asarray(reference))
+    normal = query(jnp.int32(-2))
+    observed = jax.tree.map(lambda value: value[0, 0, 0], actual[0].grounding)
+    for result, expected in zip(jax.tree.leaves(observed), jax.tree.leaves(normal.grounding)):
+        np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(actual[0].established_live[0, 0, 0], normal.established_live)
+    for slot, target in enumerate(state.hand_card_ids[0, 0]):
+        independent = query(target)
+        np.testing.assert_array_equal(actual[1][0, 0, 0, slot], [
+            independent.grounding.identity_masks[slot], independent.useful_masks[slot],
+        ])
     assert bool(jnp.any(actual[0].overflow)) is (scenario == "overflow")
     if scenario == "alternatives":
         assert int(actual[1][0, 0, 0, 2, 1]) == 7
     if scenario == "overflow":
         grouped_grounding._repair_frame.clear_cache()
+
+
+@pytest.mark.jax
+def test_omitted_target_reopens_owner_after_normal_guard_failure():
+    """Keep a target's independent answer after ordinary owner reasoning fails."""
+    # The third card's impossible guard defeats the normal explanation and every
+    # question that retains it. Omitting that card restores all three literal
+    # identities. The alternative suppliers leave each of those identities useful.
+    inputs = jax.jit(lambda: _alternative_inputs("reopened"))()
+    support, comparisons = jax.block_until_ready(jax.jit(
+        lambda *arguments: batching.map_games(
+            owner_grounding.repair_owner_queries, *arguments,
+        )
+    )(*inputs))
+
+    # Foreign owners still depend on the failed ordinary observer proof. Only
+    # the question that removes this exact guard can reopen the explanation.
+    assert not np.any(support.grounding.feasible)
+    assert not np.any(support.overflow)
+    np.testing.assert_array_equal(comparisons[0, 0, 0, 2], (7, 7))
+    np.testing.assert_array_equal(comparisons[0, 0, 0, :2], 0)
+    np.testing.assert_array_equal(comparisons[0, 0, 1], 0)
 
 
 def _literal_choice_inputs(scenario):
@@ -223,7 +200,7 @@ def test_grouped_literal_support_matches_full_repair(scenario, monkeypatch):
     # Visible useful copies still exclude promotion even when literal reuse works.
     inputs = _literal_choice_inputs(scenario)
     actual = grouped_grounding.repair_query_frame(
-        *inputs, project_duplicate_trash=True
+        *inputs, target_positions=jnp.arange(2 * inputs[0].hand_card_ids.shape[-1])
     )
     monkeypatch.setattr(
         copy_grounding, "literal_support_is_complete", _require_full_matching
@@ -231,7 +208,7 @@ def test_grouped_literal_support_matches_full_repair(scenario, monkeypatch):
     grouped_grounding._repair_frame.clear_cache()
     try:
         expected = grouped_grounding.repair_query_frame(
-            *inputs, project_duplicate_trash=True
+            *inputs, target_positions=jnp.arange(2 * inputs[0].hand_card_ids.shape[-1])
         )
         for observed, reference in zip(
             jax.tree.leaves(actual), jax.tree.leaves(expected)
@@ -258,7 +235,7 @@ def test_additional_query_projections_preserve_complete_grounding(scenario):
     inputs = _literal_choice_inputs(scenario)
     ordinary = grouped_grounding.repair_query_frame(*inputs)
     projected = grouped_grounding.repair_query_frame(
-        *inputs, project_duplicate_trash=True, project_observer_finesses=True,
+        *inputs, target_positions=jnp.arange(2 * inputs[0].hand_card_ids.shape[-1]), demand=QueryDemand.REPORT,
     )
     for field in ("grounding", "focus_masks", "candidate_bits", "overflow"):
         actual_field = getattr(projected, field)

@@ -3,16 +3,78 @@
 
 """Compare identity and color bounds with complete small assignments."""
 
+import jax
 import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import copy_grounding, occurrence_counters
+from rl.conventions.h_group import batching, copy_grounding, occurrence_counters
 from tests.src.rl.conventions.h_group import test_occurrence_grounding as occurrence_oracle
 
 
 _A, _B, _C = 0, 20, 10
 _A_BIT, _B_BIT, _C_BIT = 1 << _A, 1 << _B, 1 << _C
 _ALL = _A_BIT | _B_BIT | _C_BIT
+
+
+@pytest.mark.jax
+def test_game_mapped_color_counts_reset_across_empty_identity_layers():
+    """Keep one-color limits exact when neighbouring games use different colors."""
+    # Three cards must share a color. Crossing an unused rank five must clear
+    # the marker while two cards remain, before the last-card shortcut applies.
+    foreign = [1 << identity for identity in (15, 16, 17, 18)]
+    domains = jnp.asarray([
+        [1, 2 | 32, 4 | 64, 1 << 20] + foreign,
+        [32, 64 | 1024, 128 | 2048, 1 << 20] + foreign,
+        [1, 32, 64, 1 << 20] + foreign,
+    ], jnp.uint32)
+    counters = occurrence_counters.Counters(
+        jnp.zeros((3, 4), jnp.uint32).at[:, 0].set(7),
+        jnp.zeros((3, 4), jnp.uint32).at[:, 0].set(
+            occurrence_counters.color_mask((1 << 25) - 1)
+        ),
+        jnp.zeros((3, 4), jnp.int32).at[:, 0].set(1),
+    )
+    arguments = (
+        domains, jnp.ones_like(domains, jnp.bool_),
+        jnp.asarray([(3, 2, 2, 2, 1) * 5] * 3, jnp.int8),
+        jnp.ones((3,), jnp.bool_), jnp.full(domains.shape, -1, jnp.int8), counters,
+    )
+
+    def repair(domains, valid, capacities, feasible, matching, counters):
+        """Apply each game's original color restriction through public repair.
+
+        Args:
+            domains: Original literal identities for both hands.
+            valid: Occupied frame positions.
+            capacities: Physical copies available for each identity.
+            feasible: Existing frame feasibility.
+            matching: Missing witness requiring exact reconstruction.
+            counters: The same game's one-color bound on its first three cards.
+
+        Returns:
+            Exact support, feasibility, and a complete assignment per game.
+        """
+        # Pair geometry identifies the four observer slots without adding a rule.
+        pairs = jnp.zeros((*domains.shape[:-1], 4, 4, 25), jnp.uint32)
+        return copy_grounding.repair_grounding(
+            domains, valid, capacities, feasible, matching,
+            incompatibilities=pairs, counters=counters,
+        )
+
+    mapped = jax.jit(lambda *values: batching.map_games(repair, *values))
+    result = mapped(*arguments)
+    assert result.identity_masks.tolist() == [
+        [1, 2, 4, 1 << 20] + foreign, [32, 64, 128, 1 << 20] + foreign, [0] * 8,
+    ]
+    assert result.matching.tolist() == [
+        [0, 1, 2, 20, 15, 16, 17, 18], [5, 6, 7, 20, 15, 16, 17, 18], [-1] * 8,
+    ]
+    assert result.feasible.tolist() == [True, True, False]
+    # Reordering games cannot borrow a neighbour's prefix or color allowance.
+    order = jnp.asarray([2, 0, 1])
+    moved = mapped(*jax.tree.map(lambda value: value[order], arguments))
+    for original, reordered in zip(jax.tree.leaves(result), jax.tree.leaves(moved)):
+        assert jnp.array_equal(reordered, original[order])
 
 
 def _frame(width, observer=None):

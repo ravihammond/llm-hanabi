@@ -1,15 +1,10 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Find supported identities under physical and useful-copy constraints.
+"""Solve identity occurrences and cross-identity restrictions exactly.
 
-Use independent_identity_support for exact fixed subset cuts on at most ten
-frame slots. Optional duplicate checks ask whether each possibility can supply
-another useful copy without satisfying an existing floor.
-
-Represent subsets of occupied positions and their identity neighborhoods as
-packed words. Useful-copy ceilings must be zero or one for duplicate checks.
-Publicly dead identities consume physical copies but no useful-copy capacity.
+Packed words retain complete occupied-card subsets until support or feasibility
+is known. Independent frames use the separate grounding_cuts calculation.
 """
 
 from __future__ import annotations
@@ -24,227 +19,6 @@ from rl.conventions.h_group import grounding_batches
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import occurrence_counters
-
-
-def _physical_subset_unions(domains, valid):
-    """Prepare every occupied-slot subset without expanding identity coordinates.
-
-    Args:
-        domains: Packed independent physical domains shaped [N], with N <= 10.
-        valid: Occupied-card flags shaped [N].
-
-    Returns:
-        Subset ordinals, packed domain unions, and occupied subset sizes.
-    """
-    # Padding contributes neither a domain nor a demand to any subset.
-    subsets = jnp.arange(1 << domains.shape[0], dtype=jnp.uint32)
-    card_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(domains.size, dtype=jnp.uint32)
-    )
-    occupied = mask_reductions.union(jnp.where(valid, card_bits, 0))
-
-    def include(card, unions):
-        """Add one card to the subsets containing its occupied position.
-
-        Args:
-            card: Slot index in the fixed, at-most-ten-card loop.
-            unions: Packed domain union for every slot subset.
-
-        Returns:
-            Subset unions including this card wherever it is present.
-        """
-        # Each pass updates one packed word per subset, never an identity table.
-        inside = valid[card] & ((subsets & card_bits[card]) != 0)
-        return unions | jnp.where(inside, domains[card], jnp.uint32(0))
-
-    unions = jnp.zeros_like(subsets)
-    if domains.size:
-        unions = lax.fori_loop(0, domains.size, include, unions)
-    sizes = lax.population_count(subsets & occupied).astype(jnp.int32)
-    return subsets, unions, sizes
-
-
-def _physical_subset_capacities(unions, capacities, card_count):
-    """Count available copies in packed subset neighborhoods.
-
-    Args:
-        unions: Packed identity union for each subset.
-        capacities: Nonnegative physical-copy ceilings shaped [25].
-        card_count: Static frame width, at most ten cards.
-
-    Returns:
-        Capacity totals per subset using at most four packed binary planes.
-    """
-    # More copies than frame positions cannot constrain an assignment. Binary
-    # planes also preserve callers with capacities above the standard deck's three.
-    counts = jnp.clip(capacities, 0, card_count).astype(jnp.uint32)
-    weights = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(max(card_count, 1).bit_length(), dtype=jnp.uint32)
-    )
-    planes = mask_reductions.union(jnp.where(
-        (counts[None, :] & weights[:, None]) != 0,
-        hsm_types.IDENTITY_BITS[None, :], jnp.uint32(0),
-    ), axis=1)
-    copies = lax.population_count(unions[:, None] & planes[None, :])
-    return jnp.sum(copies * weights[None, :], axis=1).astype(jnp.int32)
-
-
-def _tight_cut_forbidden(weak, strong, capacities, upper, minimums, slacks):
-    """Pack the weak and strong edges forbidden by each tight subset cut.
-
-    Args:
-        weak: Weak identity neighborhoods on subset coordinates.
-        strong: Strong identity neighborhoods on the same coordinates.
-        capacities: Physical capacities bounded by the frame width, [25].
-        upper: Useful upper capacities bounded by the frame width, [25].
-        minimums: Valid useful lower capacities, [25].
-        slacks: Upper and lower circulation-cut slacks on subset coordinates.
-
-    Returns:
-        Packed weak and strong forbidden identities for every subset.
-    """
-    # The four local gateway choices collapse to these identity predicates.
-    predicates = jnp.stack((
-        capacities <= upper, capacities == minimums, minimums == 0,
-        jnp.minimum(capacities, upper) == 0,
-    ))
-    fits_useful, all_reserved, no_minimum, unavailable = mask_reductions.union(
-        jnp.where(predicates, hsm_types.IDENTITY_BITS, jnp.uint32(0)), axis=1
-    )
-    unseen = ~(weak | strong)
-    weak_forbidden = weak | (strong & fits_useful) | (unseen & all_reserved)
-    strong_forbidden = strong | (weak & no_minimum) | (unseen & unavailable)
-
-    # Lower tight cuts forbid every weak edge, and strong edges whose gateway
-    # is already present or has no lower demand to discharge.
-    upper_slack, lower_slack = slacks
-    weak_forbidden = jnp.where(upper_slack == 0, weak_forbidden, jnp.uint32(0))
-    weak_forbidden |= jnp.where(lower_slack == 0, hsm_types.FULL_IDENTITY_MASK, 0)
-    strong_forbidden = jnp.where(upper_slack == 0, strong_forbidden, jnp.uint32(0))
-    strong_forbidden |= jnp.where(lower_slack == 0, strong | no_minimum, 0)
-    return weak_forbidden, strong_forbidden
-
-
-def _independent_tight_cuts(
-    domains, valid, capacities, promised, upper, minimums, live,
-):
-    """Prepare the two complete circulation-cut families for one frame.
-
-    Args:
-        domains: Independent physical identity masks [N], with N <= 10.
-        valid: Occupied positions [N].
-        capacities: Physical ceilings [25].
-        promised: Strong-evidence flags [N].
-        upper: Useful ceilings [25].
-        minimums: Useful floors [25].
-        live: Packed publicly useful identities.
-
-    Returns:
-        Subsets, strong card domains, both forbidden banks, and feasibility.
-    """
-    # Reject contradictions before clipping redundant large capacities. A floor
-    # above the total frame width can never be supplied by its occupied cards.
-    width = domains.size
-    valid_bounds = jnp.all(
-        (capacities >= 0) & (upper >= 0) & (minimums >= 0)
-        & (minimums <= capacities) & (minimums <= upper) & (minimums <= width)
-    )
-    capacities, upper, minimums = (
-        jnp.clip(value, 0, width).astype(jnp.int32)
-        for value in (capacities, upper, minimums)
-    )
-    strong_domains = jnp.where(promised, domains & live, jnp.uint32(0))
-    subsets, weak, sizes = _physical_subset_unions(domains & ~strong_domains, valid)
-    _, strong, _ = _physical_subset_unions(strong_domains, valid)
-    count = functools.partial(_physical_subset_capacities, card_count=width)
-    upper_slack = (
-        count(weak, capacities) + count(strong & ~weak, jnp.minimum(capacities, upper))
-        - count(weak & ~strong, minimums) - sizes
-    )
-    lower_slack = (
-        jnp.sum(valid, dtype=jnp.int32) - sizes - jnp.sum(minimums)
-        + count(strong, minimums)
-    )
-    forbidden = _tight_cut_forbidden(
-        weak, strong, capacities, upper, minimums, (upper_slack, lower_slack)
-    )
-    feasible = valid_bounds & jnp.all(upper_slack >= 0) & jnp.all(lower_slack >= 0)
-    return subsets, strong_domains, *forbidden, feasible
-
-
-def independent_identity_support(
-    domains, valid, capacities, promised, promise_capacities, promise_minimums,
-    publicly_useful_bits, *, project_duplicate_trash=False,
-):
-    """Project exact independent physical and useful support without traversal.
-
-    Args:
-        domains: Packed card domains [N], with N <= 10.
-        valid: Occupied flags [N].
-        capacities: Physical-copy ceilings [25].
-        promised: Strong-evidence flags [N].
-        promise_capacities: Useful-copy ceilings [25].
-        promise_minimums: Useful-copy floors [25].
-        publicly_useful_bits: Packed live identities; dead copies charge no use.
-        project_duplicate_trash: Whether to return duplication, requiring
-            zero-or-one useful ceilings.
-
-    Returns:
-        Supported masks [N], feasibility, and optional duplicate masks [N].
-        Infeasible and absent cards have zero support. All loops have at most
-        ten card positions and every subset table has at most 1,024 entries.
-
-    Raises:
-        ValueError: The independent frame has more than ten slots.
-    """
-    # Physical-only frames are the same cut calculation with no strong edges.
-    if domains.size > 10:
-        raise ValueError(
-            "Independent subset grounding supports at most ten frame slots."
-        )
-    domains = jnp.where(valid, domains, jnp.uint32(0))
-    subsets, strong, weak_block, strong_block, feasible = _independent_tight_cuts(
-        domains, valid, capacities, promised, promise_capacities, promise_minimums,
-        publicly_useful_bits,
-    )
-    promotion = mask_reductions.union(jnp.where(
-        (promise_capacities > 0) & (promise_minimums == 0),
-        hsm_types.IDENTITY_BITS, jnp.uint32(0),
-    ))
-
-    def project(card, result):
-        """Project one card from the shared tight cuts, including promotion.
-
-        Args:
-            card: Slot index in the fixed, at-most-ten-position loop.
-            result: Ordinary and duplicate masks already completed.
-
-        Returns:
-            The two mask arrays including this position's exact support.
-        """
-        # Only cuts outside this card can block its required identity edge.
-        outside = (subsets & (jnp.uint32(1) << card.astype(jnp.uint32))) == 0
-        weak_forbidden = mask_reductions.union(jnp.where(outside, weak_block, 0))
-        strong_forbidden = mask_reductions.union(jnp.where(outside, strong_block, 0))
-        ordinary = (domains[card] & ~strong[card] & ~weak_forbidden) | (
-            strong[card] & ~strong_forbidden
-        )
-        useful = domains[card] & (
-            (publicly_useful_bits & promotion & ~strong_forbidden)
-            | (~publicly_useful_bits & ~weak_forbidden)
-        )
-        supported, duplicates = result
-        supported = supported.at[card].set(jnp.where(feasible, ordinary, 0))
-        duplicates = duplicates.at[card].set(jnp.where(
-            feasible & ~promised[card], ordinary & ~useful, jnp.uint32(0)
-        ))
-        return supported, duplicates
-
-    empty = jnp.zeros_like(domains)
-    supported, duplicates = (empty, empty)
-    if domains.size:
-        supported, duplicates = lax.fori_loop(0, domains.size, project, (empty, empty))
-    return supported, feasible, duplicates if project_duplicate_trash else None
 
 
 _DISJOINT_LOW_BITS = tuple(
@@ -382,29 +156,35 @@ def _extend_occurrence_reach(reachable, allowed, card_count):
             Reachability including every allowed occurrence in this tile.
         """
         # Each tile holds at most 32 by 32 words, independent of game count.
+        # An inactive mapped neighbour may receive the word-bank end sentinel.
+        word = jnp.minimum(word, allowed.size - 1)
         subsets = word.astype(jnp.uint32) * 32 + offsets
         enabled = _occurrence_flags(allowed, subsets)
         extended = jax.vmap(_shift_disjoint_subsets, in_axes=(None, 0))(reachable, subsets)
         added = mask_reductions.union(jnp.where(enabled[:, None], extended, 0), axis=0)
         return result | added
 
-    return lax.fori_loop(0, allowed.size, include, jnp.zeros_like(reachable))
+    return grounding_batches.fold_word_tiles(
+        include, allowed, jnp.zeros_like(reachable),
+    )
 
 
-def _occurrence_reach_bank(allowed, card_count, *, reverse=False):
+def _occurrence_reach_bank(allowed, card_count, *, reverse=False, terminal_only=False):
     """Build packed prefix or suffix reachability over the fixed identity order.
 
     Args:
         allowed: Packed allowed occurrences by identity.
         card_count: Static frame width.
         reverse: Whether to store suffix rather than prefix reachability.
+        terminal_only: Whether only the completed sweep's boundary is needed.
 
     Returns:
-        Twenty-six packed boundaries, including the feasible empty boundary.
+        All twenty-six boundaries, or one row containing the final boundary.
     """
     # Every complete assignment partitions occupied slots among the 25 identities.
-    bank = jnp.zeros((hsm_types.NUM_IDENTITIES + 1, allowed.shape[1]), jnp.uint32)
-    start = hsm_types.NUM_IDENTITIES if reverse else 0
+    boundaries = 1 if terminal_only else hsm_types.NUM_IDENTITIES + 1
+    bank = jnp.zeros((boundaries, allowed.shape[1]), jnp.uint32)
+    start = hsm_types.NUM_IDENTITIES if reverse and not terminal_only else 0
     bank = bank.at[start, 0].set(jnp.uint32(1))
 
     def advance(position, result):
@@ -420,6 +200,8 @@ def _occurrence_reach_bank(allowed, card_count, *, reverse=False):
         # Forward and backward passes use the same disjoint-subset operation.
         identity = hsm_types.NUM_IDENTITIES - 1 - position if reverse else position
         source, target = (identity + 1, identity) if reverse else (identity, identity + 1)
+        if terminal_only:
+            source = target = 0
         reached = _extend_occurrence_reach(result[source], allowed[identity], card_count)
         return result.at[target].set(reached)
 
@@ -487,6 +269,8 @@ def _supported_occurrence_bank(allowed, prefixes, suffixes, occupied, card_count
                 Supported occurrences including this complete word-sized tile.
             """
             # Packed intersections replace enumeration of matching prefix paths.
+            # Keep an inactive neighbour's sentinel gather within its own bank.
+            word = jnp.minimum(word, allowed.shape[1] - 1)
             subsets = word.astype(jnp.uint32) * 32 + offsets
             reached = jax.vmap(_shift_disjoint_subsets, in_axes=(None, 0))(
                 prefixes[identity], subsets
@@ -495,7 +279,9 @@ def _supported_occurrence_bank(allowed, prefixes, suffixes, occupied, card_count
             fits &= jnp.any((reached & complement[None, :]) != 0, axis=1)
             return supported.at[word].set(_pack_occurrence_flags(fits)[0])
 
-        supported = lax.fori_loop(0, allowed.shape[1], inspect, jnp.zeros_like(allowed[identity]))
+        supported = grounding_batches.fold_word_tiles(
+            inspect, allowed[identity], jnp.zeros_like(allowed[identity]),
+        )
         return result.at[identity].set(supported)
 
     return lax.fori_loop(0, hsm_types.NUM_IDENTITIES, project, jnp.zeros_like(allowed))
@@ -509,7 +295,7 @@ def _occurrence_witness(allowed, suffixes, occupied, card_count, feasible):
         suffixes: Exact suffix reachability after each identity.
         occupied: Complete occupied-slot bitset.
         card_count: Static number of frame positions.
-        feasible: Whether a complete assignment exists.
+        feasible: Whether a complete assignment exists and is requested.
 
     Returns:
         Int8 identity per occupied card, or -1 for absent or infeasible cards.
@@ -539,7 +325,8 @@ def _occurrence_witness(allowed, suffixes, occupied, card_count, feasible):
         return used | selected, matching
 
     empty = jnp.full((card_count,), -1, dtype=jnp.int8)
-    return lax.fori_loop(0, hsm_types.NUM_IDENTITIES, choose, (jnp.uint32(0), empty))[1]
+    count = jnp.where(feasible, hsm_types.NUM_IDENTITIES, 0)
+    return lax.fori_loop(0, count, choose, (jnp.uint32(0), empty))[1]
 
 
 def _project_occurrence_cards(supported, promised, upper, live, card_count):
@@ -588,10 +375,53 @@ def _project_occurrence_cards(supported, promised, upper, live, card_count):
     return lax.fori_loop(0, hsm_types.NUM_IDENTITIES, project, (empty, empty))
 
 
+def _local_occurrence_support(allowed, occupied, width, capacities, promised, upper,
+                              minimums, live, duplicate, recover_matching, feasibility_only):
+    """Project identity-local relationships and optionally recover one assignment.
+
+    Args:
+        allowed: Complete packed occurrence restrictions for this exact frame.
+        occupied: Bitset of present card positions.
+        width: Static number of numerical card positions.
+        capacities: Physical copy limits by identity.
+        promised: Strong useful-copy flags by position.
+        upper: Useful-copy ceilings by identity.
+        minimums: Required useful copies by identity.
+        live: Publicly useful identities.
+        duplicate: Whether duplicate masks are requested.
+        recover_matching: Whether the caller needs a complete assignment.
+        feasibility_only: Whether to stop after the forward feasibility sweep.
+
+    Returns:
+        Feasibility alone, or exact support, feasibility, duplicates and assignment.
+    """
+    # A Boolean question needs only the final boundary, not the path history
+    # required to identify each card's supported identities afterward.
+    prefixes = _occurrence_reach_bank(allowed, width, terminal_only=feasibility_only)
+    bounds = jnp.all(
+        (capacities >= 0) & (upper >= 0) & (minimums >= 0)
+        & (minimums <= capacities) & (minimums <= upper)
+    )
+    feasible = bounds & _occurrence_flags(prefixes[-1], occupied)
+    if feasibility_only:
+        return feasible
+    suffixes = _occurrence_reach_bank(allowed, width, reverse=True)
+    supported = _supported_occurrence_bank(allowed, prefixes, suffixes, occupied, width)
+    supported = jnp.where(feasible, supported, jnp.uint32(0))
+    support, duplicates = _project_occurrence_cards(supported, promised, upper, live, width)
+    # A whole support-only family never needs to build the witness walk.
+    matching = jnp.full((width,), -1, jnp.int8)
+    if recover_matching is not None:
+        matching = _occurrence_witness(
+            allowed, suffixes, occupied, width, feasible & recover_matching,
+        )
+    return support, feasible, duplicates if duplicate else None, matching
+
+
 def occurrence_identity_support(
     domains, valid, capacities, promised, promise_capacities, promise_minimums,
     publicly_useful_bits, occurrence_masks, *, project_duplicate_trash=False,
-    incompatibilities=None, counters=None,
+    incompatibilities=None, counters=None, recover_matching=True, feasibility_only=False,
 ):
     """Compose occurrence factors and optional pair exclusions exactly.
 
@@ -612,10 +442,15 @@ def occurrence_identity_support(
             callers must report unsupported domains as a contract failure.
         counters: Optional four-factor observer descriptor. The pair bank must
             supply observer geometry, even when all its entries are zero.
+        recover_matching: Whether to construct an assignment alongside support.
+            Unrequested witness selection is skipped in both occurrence families.
+            None omits that machinery entirely for a support-only consumer.
+        feasibility_only: Whether to publish only complete frame feasibility.
 
     Returns:
         Ordinary masks, scalar feasibility, optional duplicate masks, and an
         int8 complete witness. Failed frames publish zero masks and -1 identities.
+        A feasibility-only request returns that Boolean without card-level results.
 
     Raises:
         ValueError: Frame, occurrence-bank, or observer/actor geometry is invalid.
@@ -631,43 +466,35 @@ def occurrence_identity_support(
         domains, valid, capacities, promised, promise_capacities, promise_minimums,
         publicly_useful_bits, occurrence_masks,
     )
-    if incompatibilities is not None:
-        counted = (False if counters is None else
-                   jnp.any((counters.positions != 0) | (counters.budgets < 0)))
-        coupled = jnp.any(incompatibilities != 0) | counted
-        empty_masks = jnp.zeros(domains.shape, jnp.uint32)
-        empty = (empty_masks, jnp.bool_(False),
-                 empty_masks if project_duplicate_trash else None,
-                 jnp.full(domains.shape, -1, jnp.int8))
-        cross = functools.partial(
-            _cross_identity_support, domains, valid, capacities, promised, promise_capacities,
-            promise_minimums, publicly_useful_bits, allowed, occupied, incompatibilities,
-            project_duplicate_trash, counters)
-        # A mapped conditional must not run the cross-identity solver for a
-        # batch whose frames have only identity-local occurrence constraints.
-        return lax.cond(
-            coupled,
-            lambda: grounding_batches.run_if_needed(coupled, cross, empty),
-            lambda: occurrence_identity_support(
-                domains, valid, capacities, promised, promise_capacities,
-                promise_minimums, publicly_useful_bits, occurrence_masks,
-                project_duplicate_trash=project_duplicate_trash,
-            ),
-        )
-    prefixes = _occurrence_reach_bank(allowed, width)
-    suffixes = _occurrence_reach_bank(allowed, width, reverse=True)
-    bounds = jnp.all(
-        (capacities >= 0) & (promise_capacities >= 0) & (promise_minimums >= 0)
-        & (promise_minimums <= capacities) & (promise_minimums <= promise_capacities)
+    local = functools.partial(
+        _local_occurrence_support, allowed, occupied, width, capacities, promised,
+        promise_capacities, promise_minimums, publicly_useful_bits,
+        project_duplicate_trash, recover_matching, feasibility_only,
     )
-    feasible = bounds & _occurrence_flags(prefixes[-1], occupied)
-    supported = _supported_occurrence_bank(allowed, prefixes, suffixes, occupied, width)
-    supported = jnp.where(feasible, supported, jnp.uint32(0))
-    support, duplicates = _project_occurrence_cards(
-        supported, promised, promise_capacities, publicly_useful_bits, width
+    if incompatibilities is None:
+        return local()
+    counted = (False if counters is None else
+               jnp.any((counters.positions != 0) | (counters.budgets < 0)))
+    coupled = jnp.any(incompatibilities != 0) | counted
+    empty_masks = jnp.zeros(domains.shape, jnp.uint32)
+    empty = (empty_masks, jnp.bool_(False),
+             empty_masks if project_duplicate_trash else None,
+             jnp.full(domains.shape, -1, jnp.int8))
+    if feasibility_only:
+        empty = jnp.bool_(False)
+    # Keep unused families out of their neighbours' active tile lists.
+    # The local solver still receives the original complete occurrence facts.
+    cross_allowed = jnp.where(
+        coupled, allowed, jnp.zeros_like(allowed).at[:, 0].set(jnp.uint32(1)),
     )
-    matching = _occurrence_witness(allowed, suffixes, occupied, width, feasible)
-    return support, feasible, duplicates if project_duplicate_trash else None, matching
+    cross = functools.partial(
+        _cross_identity_support, domains, valid, capacities, promised, promise_capacities,
+        promise_minimums, publicly_useful_bits, cross_allowed, occupied, incompatibilities,
+        project_duplicate_trash, counters, recover_matching, feasibility_only,
+    )
+    # Keep each family dormant when no parallel game needs its calculation.
+    independent = grounding_batches.run_if_needed(~coupled, local, empty)
+    return grounding_batches.run_if_needed(coupled, cross, independent)
 
 
 def useful_copy_charge(strong, identities, publicly_useful_bits):
@@ -795,21 +622,23 @@ def _cross_identity_effect(identity, values, pairs, subsets):
     coordinates = jnp.uint32(1) << jnp.arange(5, dtype=jnp.uint32)
     indexes = jnp.minimum(lax.population_count(values - jnp.uint32(1)), 24)
     bit = jnp.uint32(1) << identity.astype(jnp.uint32)
-    additions = jnp.zeros_like(subsets)
-    blocked = jnp.zeros(subsets.shape, jnp.bool_)
-    for source in range(width):
-        forward = (pairs[source, :, identity, None] & values) != 0
-        reverse_rows = jnp.take_along_axis(pairs[:, source, :], indexes, axis=1)
-        reverse = ((reverse_rows & bit) != 0) & (values != 0)
-        fields = mask_reductions.union(jnp.where(forward | reverse, coordinates, 0), -1)
-        packed = mask_reductions.union(fields << shifts)
-        included = (subsets & (1 << source)) != 0
-        additions |= jnp.where(included, packed, jnp.uint32(0))
-        forbidden = (pairs[source, :, identity] & bit) != 0
-        neighbors = mask_reductions.union(jnp.where(
-            forbidden, jnp.uint32(1) << jnp.arange(width, dtype=jnp.uint32), 0
-        ))
-        blocked |= included & ((subsets & neighbors) != 0)
+    # A source's outgoing exclusions and its neighbours' incoming exclusions
+    # describe the same pair table. Read every source together instead of
+    # compiling a separate indexed calculation for each of the five positions.
+    forward = (pairs[:, :, identity, None] & values[None]) != 0
+    reverse_rows = jnp.take_along_axis(pairs, indexes[:, None, :], axis=2)
+    reverse = ((jnp.swapaxes(reverse_rows, 0, 1) & bit) != 0) & (values[None] != 0)
+    fields = mask_reductions.union(jnp.where(forward | reverse, coordinates, 0), -1)
+    packed = mask_reductions.union(fields << shifts, -1)
+    positions = jnp.uint32(1) << jnp.arange(width, dtype=jnp.uint32)
+    included = (subsets[:, None] & positions) != 0
+    additions = mask_reductions.union(jnp.where(included, packed, jnp.uint32(0)), -1)
+
+    # A same-identity occurrence is forbidden if any included source excludes
+    # another included card. No result combines different identities or games.
+    forbidden = (pairs[:, :, identity] & bit) != 0
+    neighbors = mask_reductions.union(jnp.where(forbidden, positions, 0), -1)
+    blocked = jnp.any(included & ((subsets[:, None] & neighbors) != 0), axis=-1)
     return additions, blocked
 
 
@@ -962,6 +791,10 @@ def _cross_forward_words(reachable, selected, allowed, width, actor_width):
     Returns:
         Destination actor-subset words, unioned over every allowed occurrence.
     """
+    # With no second hand, only its empty subset exists. A Boolean records the
+    # same complete prefix without allocating a packed word for that one bit.
+    if actor_width == 0:
+        return reachable & _occurrence_flags(allowed, selected)
     masks = jnp.asarray(_DISJOINT_LOW_BITS, jnp.uint32)
 
     def include(actor, result):
@@ -972,19 +805,6 @@ def _cross_forward_words(reachable, selected, allowed, width, actor_width):
         return result | jnp.where(fits, shifted, jnp.uint32(0))
 
     return lax.fori_loop(0, 1 << actor_width, include, jnp.zeros_like(reachable))
-
-
-def _cross_segment_union(left, right):
-    """Combine adjacent equal-key runs for an associative segmented OR scan.
-
-    Args:
-        left: Earlier keys and their accumulated reach words.
-        right: Later keys and their accumulated reach words.
-
-    Returns:
-        Later keys and the union belonging to their final equal-key run.
-    """
-    return right[0], jnp.where(left[0] == right[0], left[1] | right[1], right[1])
 
 
 @functools.lru_cache(maxsize=6)
@@ -1029,16 +849,60 @@ def _cross_compact_bucket(keys, words, capacity):
     """
     # The capacity bounds apply to distinct live keys, never the candidate list.
     keys = jnp.where(words != 0, keys, jnp.uint32(_CROSS_EMPTY))
-    keys, words = lax.sort_key_val(keys, words)
-    _, words = lax.associative_scan(_cross_segment_union, (keys, words))
-    following = jnp.concatenate((keys[1:], jnp.asarray([_CROSS_EMPTY], jnp.uint32)))
-    ends = (keys != following) & (keys != jnp.uint32(_CROSS_EMPTY))
-    destination = jnp.where(ends, jnp.cumsum(ends, dtype=jnp.int32) - 1, capacity)
     # Padding also clears any old rows that this layer no longer reaches.
     compact_keys = jnp.full((capacity,), _CROSS_EMPTY, jnp.uint32)
-    compact_words = jnp.zeros((capacity,), jnp.uint32)
-    return (compact_keys.at[destination].set(keys, mode="drop"),
-            compact_words.at[destination].set(words, mode="drop"))
+    compact_words = jnp.zeros((capacity,), words.dtype)
+
+    # Four or fewer observer slots have at most 31 canonical rows per bucket.
+    # Sorting is cheaper for those small banks; this is a static geometry choice.
+    if capacity <= 31:
+        keys, words = lax.sort_key_val(keys, words)
+
+        def include(index, carry):
+            """Accumulate one sorted run in its canonical destination row.
+
+            Args:
+                index: Next live candidate in the sorted input.
+                carry: Current run, destination, and bounded output banks.
+
+            Returns:
+                Updated run and outputs, retaining the union of every equal key.
+            """
+            # One small loop body replaces the expanded prefix-scan instructions.
+            slot, previous, combined, output_keys, output_words = carry
+            fresh = keys[index] != previous
+            slot += fresh.astype(jnp.int32)
+            combined = jnp.where(fresh, words[index], combined | words[index])
+            return (slot, keys[index], combined,
+                    output_keys.at[slot].set(keys[index]),
+                    output_words.at[slot].set(combined))
+
+        initial = (jnp.int32(-1), jnp.uint32(_CROSS_EMPTY), jnp.zeros((), words.dtype),
+                   compact_keys, compact_words)
+        count = jnp.count_nonzero(keys != jnp.uint32(_CROSS_EMPTY))
+        return lax.fori_loop(0, count, include, initial)[-2:]
+
+    def merge(carry):
+        """Consume one complete equal-key group in ascending canonical order.
+
+        Args:
+            carry: Destination slot, next key and the bounded output banks.
+
+        Returns:
+            Outputs including this whole group and the next strictly larger key.
+        """
+        # Merge every candidate for this key at once. Duplicate rows never need
+        # to be sorted or visited individually in the larger five-slot bank.
+        slot, key, output_keys, output_words = carry
+        combined = mask_reductions.union(jnp.where(keys == key, words, jnp.zeros((), words.dtype)))
+        following = jnp.min(jnp.where(keys > key, keys, jnp.uint32(_CROSS_EMPTY)))
+        return (slot + 1, following, output_keys.at[slot].set(key),
+                output_words.at[slot].set(combined))
+
+    # Each step selects a strictly larger key or the sentinel. The same proved
+    # distinct-key capacity bounds this traversal; no candidate is truncated.
+    initial = (jnp.int32(0), jnp.min(keys), compact_keys, compact_words)
+    return lax.while_loop(lambda carry: carry[1] != jnp.uint32(_CROSS_EMPTY), merge, initial)[-2:]
 
 
 def _cross_bucket_tile(tile, target, *, keys, words, allowed, context, geometry,
@@ -1063,7 +927,7 @@ def _cross_bucket_tile(tile, target, *, keys, words, allowed, context, geometry,
     # Padding uses safe gather addresses but contributes no reachable source.
     owners = bucket_owners[tile * _CROSS_TILE + jnp.arange(_CROSS_TILE)]
     safe = jnp.minimum(owners, keys.size - 1)
-    source_words = jnp.where(owners < keys.size, words[safe], jnp.uint32(0))
+    source_words = jnp.where(owners < keys.size, words[safe], jnp.zeros((), words.dtype))
 
     def compose():
         """Use the original exact transition on each structurally valid source."""
@@ -1074,11 +938,15 @@ def _cross_bucket_tile(tile, target, *, keys, words, allowed, context, geometry,
                                          identity, context)
         reached = _cross_forward_words(source_words, selected, allowed,
                                        context.incident.size, actor_width)
-        return destinations, jnp.where(destinations != jnp.uint32(_CROSS_EMPTY), reached, 0)
+        return destinations, jnp.where(
+            destinations != jnp.uint32(_CROSS_EMPTY), reached, jnp.zeros((), words.dtype)
+        )
 
     empty = (jnp.full((_CROSS_TILE,), _CROSS_EMPTY, jnp.uint32),
-             jnp.zeros((_CROSS_TILE,), jnp.uint32))
-    return lax.cond(jnp.any(source_words != 0), compose, lambda: empty)
+             jnp.zeros((_CROSS_TILE,), words.dtype))
+    # Preserve a real branch across the outer game map instead of composing
+    # every empty tile and discarding its result afterward.
+    return grounding_batches.run_if_needed(jnp.any(source_words != 0), compose, empty)
 
 
 def _cross_bucket_step(position, carry, *, compose, offsets, targets, order, starts, empty):
@@ -1099,10 +967,13 @@ def _cross_bucket_step(position, carry, *, compose, offsets, targets, order, sta
     """
     # Earlier destinations are larger, so this tile never reads their replaced rows.
     banks, candidates, full_word = carry
-    tile = order[position]
+    # A mapped neighbour may have finished its list. Its sentinel reads a safe
+    # tile but cannot finish a bucket or request an unnecessary compaction.
+    active = position < order.size
+    tile = order[jnp.where(active, position, 0)]
     target = targets[tile]
     destinations, reached = compose(tile, target, keys=banks[0], words=banks[1])
-    finished = (tile + 1) * _CROSS_TILE == offsets[target + 1]
+    finished = active & ((tile + 1) * _CROSS_TILE == offsets[target + 1])
 
     def complete_full():
         """Retain the original full-subset source until its final tile is read."""
@@ -1128,10 +999,10 @@ def _cross_bucket_step(position, carry, *, compose, offsets, targets, order, sta
         boundaries = _cross_geometry((starts.size - 1).bit_length() - 1)[-1]
         capacity = max(right - left for left, right in zip(boundaries, boundaries[1:]))
         absent = (jnp.full((capacity,), _CROSS_EMPTY, jnp.uint32),
-                  jnp.zeros((capacity,), jnp.uint32))
-        compact = lax.cond(
+                  jnp.zeros((capacity,), banks[1].dtype))
+        compact = grounding_batches.run_if_needed(
             finished & jnp.any(updated[1] != 0),
-            lambda: _cross_compact_bucket(*updated, capacity), lambda: absent,
+            lambda: _cross_compact_bucket(*updated, capacity), absent,
         )
         # Keep full banks outside the completion branch. An unfinished tile has
         # only dropped writes; a finished tile replaces its entire original range.
@@ -1147,6 +1018,53 @@ def _cross_bucket_step(position, carry, *, compose, offsets, targets, order, sta
         return next_banks, next_candidates, full_word
 
     return lax.cond(target == starts.size - 2, complete_full, retain_proper)
+
+
+def _cross_active_tiles(words, allowed, width, owners, targets, order, offsets, geometry):
+    """Keep possibly useful source tiles and every destination's final cleanup.
+
+    Args:
+        words: Original source reachability before this identity is assigned.
+        allowed: Complete local occurrence restrictions for this identity.
+        width: Number of observer positions.
+        owners: Padded source rows grouped by destination subset.
+        targets: Destination observer subset for each original source tile.
+        order: Original traversal positions, completing larger subsets first.
+        offsets: Padded source offsets delimiting each destination bucket.
+        geometry: Original subset geometry, including each source's used cards.
+
+    Returns:
+        Boolean work flags in the original descending destination order.
+    """
+    # Forget actor coordinates only for scheduling. The actual transition still
+    # checks the complete occurrence, pair exclusions, counters and actor prefix.
+    word = mask_reductions.union(allowed)
+    shifts = jnp.arange(0, 32, 1 << width, dtype=jnp.uint32)
+    observer = mask_reductions.union(word >> shifts) & jnp.uint32((1 << (1 << width)) - 1)
+
+    def include(tile, active):
+        """Record whether one original source tile might extend a valid prefix.
+
+        Args:
+            tile: Original structural source-tile index.
+            active: Work flags prepared for preceding tiles.
+
+        Returns:
+            Flags including this tile's conservative reachability check.
+        """
+        # Read the same small source window used by the numerical transition.
+        selected_owners = owners[tile * _CROSS_TILE + jnp.arange(_CROSS_TILE)]
+        safe = jnp.minimum(selected_owners, words.size - 1)
+        selected = targets[tile].astype(jnp.uint32) ^ geometry[3][safe]
+        reachable = (selected_owners < words.size) & (words[safe] != 0)
+        reachable &= ((observer >> selected) & jnp.uint32(1)) != 0
+        return active.at[tile].set(jnp.any(reachable))
+
+    active = lax.fori_loop(0, targets.size, include, jnp.zeros(targets.shape, jnp.bool_))
+    # Even an empty destination must clear its previous rows before the next
+    # identity. Keeping its last tile also resets the shared staging buffers.
+    finished = (jnp.arange(targets.size) + 1) * _CROSS_TILE == offsets[targets + 1]
+    return (active | finished)[order]
 
 
 def _cross_advance(identity, keys, words, allowed, context, geometry, actor_width):
@@ -1171,7 +1089,7 @@ def _cross_advance(identity, keys, words, allowed, context, geometry, actor_widt
         identity=identity, actor_width=actor_width,
     )
     empty = (jnp.full((capacity,), _CROSS_EMPTY, jnp.uint32),
-             jnp.zeros((capacity,), jnp.uint32))
+             jnp.zeros((capacity,), words.dtype))
     # Within each bucket, preserve the original tile order and canonical sort.
     # No smaller destination needs source rows from an already completed subset.
     step = functools.partial(
@@ -1179,11 +1097,16 @@ def _cross_advance(identity, keys, words, allowed, context, geometry, actor_widt
         targets=jnp.asarray(targets, jnp.int32), order=jnp.asarray(order, jnp.int32),
         starts=geometry[-1], empty=empty,
     )
-    # An empty identity keeps the original banks through a zero-trip loop.
-    # Other identities traverse the same complete destination tile sequence.
-    steps = jnp.where(_cross_empty_identity(allowed, context, identity), 0, len(targets))
-    return lax.fori_loop(
-        0, steps, step, ((keys, words), empty, jnp.uint32(0))
+    # Skipped tiles have neither a reachable compatible source nor a bucket to
+    # finish. Their empty staging positions cannot change canonical compaction.
+    active = _cross_active_tiles(
+        words, allowed, context.incident.size, jnp.asarray(owners, jnp.int32),
+        jnp.asarray(targets, jnp.int32), jnp.asarray(order, jnp.int32),
+        jnp.asarray(offsets, jnp.int32), geometry,
+    )
+    active &= ~_cross_empty_identity(allowed, context, identity)
+    return grounding_batches.fold_active_rows(
+        step, active, ((keys, words), empty, jnp.zeros((), words.dtype)),
     )[0]
 
 
@@ -1206,24 +1129,25 @@ def _cross_if_reachable(tile, carry, *, forward, geometry, update):
     owners = geometry[0][indexes]
     sources = forward[jnp.minimum(owners, forward.size - 1)]
     active = jnp.any((owners < forward.size) & (sources != 0))
-    return lax.cond(active, lambda: update(tile, carry), lambda: carry)
+    return grounding_batches.run_if_needed(active, lambda: update(tile, carry), carry)
 
 
-def _cross_initial_boundary(count):
+def _cross_initial_boundary(count, reachability_dtype):
     """Construct the unique empty-prefix key and its empty actor subset.
 
     Args:
         count: Proven number of canonical state-bank rows.
+        reachability_dtype: Boolean for an absent second hand, uint32 otherwise.
 
     Returns:
         Exact keys and reachable actor words before the first identity.
     """
     # Before assigning identities, only the empty observer and actor subsets exist.
     return (jnp.full((count,), _CROSS_EMPTY, jnp.uint32).at[0].set(0),
-            jnp.zeros((count,), jnp.uint32).at[0].set(1))
+            jnp.zeros((count,), reachability_dtype).at[0].set(True))
 
 
-def _cross_forward_banks(allowed, context, geometry, actor_width):
+def _cross_forward_banks(allowed, context, geometry, actor_width, *, keep_checkpoints=True):
     """Retain two interior graph checkpoints and a separate final boundary.
 
     Args:
@@ -1231,16 +1155,19 @@ def _cross_forward_banks(allowed, context, geometry, actor_width):
         context: Fixed transition context.
         geometry: Structural subset geometry.
         actor_width: Actor position count.
+        keep_checkpoints: Whether detailed answers will need reverse reconstruction.
 
     Returns:
         Key and actor-word checkpoints at boundaries 5 and 15, plus
-        the boundary-25 pair needed only to initialize reverse recovery.
+        the boundary-25 pair. Unrequested checkpoint banks have zero rows.
     """
     # Boundary zero is known and boundary 25 is consumed before reverse recovery.
     # Rebuild boundaries 10 and 20 from the nearest retained pair during reverse.
     count = geometry[3].size
-    keys = jnp.full((2, count), _CROSS_EMPTY, jnp.uint32)
-    words = jnp.zeros((2, count), jnp.uint32)
+    checkpoints = 2 if keep_checkpoints else 0
+    reachability_dtype = jnp.bool_ if actor_width == 0 else jnp.uint32
+    keys = jnp.full((checkpoints, count), _CROSS_EMPTY, jnp.uint32)
+    words = jnp.zeros((checkpoints, count), reachability_dtype)
 
     def advance(block, banks):
         """Advance five exact layers and retain only their final boundary."""
@@ -1258,13 +1185,16 @@ def _cross_forward_banks(allowed, context, geometry, actor_width):
         next_keys, next_words = lax.fori_loop(
             0, 5, step, boundary
         )
+        if not keep_checkpoints:
+            return keys, words, (next_keys, next_words)
         # Only blocks zero and two save boundaries five and fifteen. Other
         # boundaries remain in the carry; their out-of-range writes are dropped.
         saved = jnp.where(block % 2 == 0, block // 2, keys.shape[0])
         return (keys.at[saved].set(next_keys, mode="drop"),
                 words.at[saved].set(next_words, mode="drop"), (next_keys, next_words))
 
-    return lax.fori_loop(0, 5, advance, (keys, words, _cross_initial_boundary(count)))
+    initial = _cross_initial_boundary(count, reachability_dtype)
+    return lax.fori_loop(0, 5, advance, (keys, words, initial))
 
 
 def _cross_forward_step(identity, boundary, *, allowed, context, geometry, actor_width):
@@ -1308,7 +1238,7 @@ def _cross_rebuild_block(first_identity, boundary, allowed, context, geometry,
     # Canonical sorting reproduces the original graph vertices without history.
     keys = jnp.full((6, boundary[0].size), _CROSS_EMPTY, jnp.uint32).at[0].set(boundary[0])
     # Reverse transitions inspect source reachability, never the final word row.
-    words = jnp.zeros((5, boundary[1].size), jnp.uint32).at[0].set(boundary[1])
+    words = jnp.zeros((5, boundary[1].size), boundary[1].dtype).at[0].set(boundary[1])
 
     def advance(position, banks):
         """Warm the starting row or save one ordinary reconstructed boundary."""
@@ -1362,23 +1292,65 @@ def _cross_lookup(keys, words, sought, starts):
     Returns:
         Exact matching words, or zero for keys absent from the forward graph.
     """
+    # All candidates share seven exact search steps. Keep one loop body instead
+    # of copying the indexed lookup and its bounds checks into every step.
     used = jnp.where(sought != jnp.uint32(_CROSS_EMPTY), sought >> 25, 0)
     start = starts[used]
     size = starts[used + 1] - start
-    low, high = jnp.zeros_like(start), size
-    for _ in range(7):
+
+    def narrow(_, bounds):
+        """Retain the half-interval that can still contain each requested key.
+
+        Args:
+            _: Fixed search-step ordinal.
+            bounds: Current lower and exclusive upper bounds for each candidate.
+
+        Returns:
+            Updated bounds, unchanged for intervals that have already closed.
+        """
+        # A closed interval stays closed; missing keys still reach the same slot.
+        low, high = bounds
         middle = (low + high) // 2
         value = keys[start + jnp.minimum(middle, size - 1)]
         before = value < sought
-        low = jnp.where((low < high) & before, middle + 1, low)
-        high = jnp.where((low < high) & ~before, middle, high)
+        return (
+            jnp.where((low < high) & before, middle + 1, low),
+            jnp.where((low < high) & ~before, middle, high),
+        )
+
+    low, _ = lax.fori_loop(0, 7, narrow, (jnp.zeros_like(start), size))
     position = start + jnp.minimum(low, size - 1)
-    found = (low < size) & (keys[position] == sought) & (sought != jnp.uint32(_CROSS_EMPTY))
-    return jnp.where(found, words[position], jnp.uint32(0))
+    found = (
+        (low < size)
+        & (keys[position] == sought)
+        & (sought != jnp.uint32(_CROSS_EMPTY))
+    )
+    return jnp.where(found, words[position], jnp.zeros((), words.dtype))
+
+
+def _cross_witness_edge(actor, destinations, edges, target):
+    """Choose the first reachable edge extending the already selected suffix.
+
+    Args:
+        actor: Current identity's occurrence in the other hidden hand.
+        destinations: Canonical destination keys for this structural tile.
+        edges: Forward and backward compatible source-subset words.
+        target: Exact destination key and actor subset for the requested witness.
+
+    Returns:
+        First compatible tile row, its actor occurrence, and whether it exists.
+    """
+    # The first true row keeps the original deterministic traversal order.
+    previous = target[1] ^ actor
+    possible = ((actor & target[1]) == actor) & (destinations == target[0])
+    possible &= (edges & (jnp.uint32(1) << previous)) != 0
+    row = jnp.argmax(possible)
+    found = possible[row]
+    return row, jnp.where(found, actor, jnp.uint32(0)), found
 
 
 def _cross_reverse_occurrences(source, selected, destinations, backward, allowed,
-                               width, actor_width, target, supported):
+                               width, actor_width, target, supported, recover_matching):
     """Recover supported edges and one incoming witness edge from a tile.
 
     Args:
@@ -1391,6 +1363,7 @@ def _cross_reverse_occurrences(source, selected, destinations, backward, allowed
         actor_width: Actor width.
         target: Exact destination key and actor subset for the single witness.
         supported: Supported occurrence words accumulated from earlier tiles.
+        recover_matching: Whether this tile still needs its first witness edge.
 
     Returns:
         Backward source words, supported occurrence words, chosen tile row,
@@ -1400,25 +1373,35 @@ def _cross_reverse_occurrences(source, selected, destinations, backward, allowed
     empty = (jnp.zeros_like(source), supported, jnp.int32(0), jnp.uint32(0), jnp.bool_(False))
 
     def include(actor, carry):
-        """Map destination subset bits back across one actor occurrence."""
+        """Map destination subset bits back across one actor occurrence.
+
+        Args:
+            actor: This identity's candidate subset in the other hidden hand.
+            carry: Accumulated support and any first selected witness edge.
+
+        Returns:
+            Support from every compatible edge and the optional witness choice.
+        """
         reached, support, chosen, chosen_actor, found = carry
         actor = actor.astype(jnp.uint32)
         occurrence = selected | (actor << width)
         fits = _occurrence_flags(allowed, occurrence)
         # Disjoint subsets satisfy U union A = U + A, so this shift maps back.
-        edges = source & masks[actor] & (backward >> actor)
-        edges = jnp.where(fits, edges, jnp.uint32(0))
+        edges = source & backward if actor_width == 0 else source & masks[actor] & (backward >> actor)
+        edges = jnp.where(fits, edges, jnp.zeros((), source.dtype))
         word = mask_reductions.union(jnp.where(edges != 0, jnp.uint32(1) << (occurrence & 31), 0))
         index = (actor << width) >> 5
         support = support.at[index].set(support[index] | word)
-        previous = target[1] ^ actor
-        # One reachable incoming edge extends the already chosen witness suffix.
-        possible = ((actor & target[1]) == actor) & (destinations == target[0])
-        possible &= (edges & (jnp.uint32(1) << previous)) != 0
-        choose = ~found & jnp.any(possible)
-        return (reached | edges, support, jnp.where(choose, jnp.argmax(possible), chosen),
-                jnp.where(choose, actor, chosen_actor), found | choose)
+        # Support needs every edge; a requested witness needs only the first.
+        choice = grounding_batches.run_if_needed(
+            None if recover_matching is None else recover_matching & ~found,
+            lambda: _cross_witness_edge(actor, destinations, edges, target),
+            (chosen, chosen_actor, found),
+        )
+        return reached | edges, support, *choice
 
+    if actor_width == 0:
+        return include(jnp.uint32(0), empty)
     return lax.fori_loop(0, 1 << actor_width, include, empty)
 
 
@@ -1433,16 +1416,27 @@ def _cross_union_sources(backward, owners, values):
     Returns:
         Updated source co-reachability without repeated-index scatter races.
     """
-    _, merged = lax.associative_scan(_cross_segment_union, (owners, values))
-    following = jnp.concatenate((owners[1:], jnp.asarray([-1], owners.dtype)))
-    ends = (owners != following) & (owners < backward.size)
-    positions = jnp.where(ends, owners, backward.size)
-    updates = backward[jnp.minimum(owners, backward.size - 1)] | merged
-    return backward.at[positions].set(updates, mode="drop")
+    def include(index, result):
+        """Merge one incoming edge into the accumulated source word.
+
+        Args:
+            index: Edge position in the bounded source tile.
+            result: Source words accumulated through the preceding edge.
+
+        Returns:
+            Source words including this edge, with padding discarded.
+        """
+        # Sequential writes see earlier values even when source rows repeat.
+        owner = owners[index]
+        previous = result[jnp.minimum(owner, result.size - 1)]
+        return result.at[owner].set(previous | values[index], mode="drop")
+
+    return lax.fori_loop(0, owners.size, include, backward)
 
 
 def _cross_reverse_tile(tile, carry, *, identity, keys, forward, next_keys,
-                        next_backward, allowed, context, geometry, actor_width, target):
+                        next_backward, allowed, context, geometry, actor_width, target,
+                        recover_matching):
     """Accumulate one reverse tile and retain its first exact witness edge.
 
     Args:
@@ -1458,6 +1452,7 @@ def _cross_reverse_tile(tile, carry, *, identity, keys, forward, next_keys,
         geometry: Structural subset geometry.
         actor_width: Actor slot count.
         target: Exact destination key and actor subset for the witness.
+        recover_matching: Whether this question requests an assignment.
 
     Returns:
         The accumulated support, backward words, and one incoming witness edge.
@@ -1465,13 +1460,16 @@ def _cross_reverse_tile(tile, carry, *, identity, keys, forward, next_keys,
     backward, supported, chosen_key, chosen_actor, chosen_occurrence, found = carry
     owners, selected, destinations = _cross_tile(keys, context, geometry, identity, tile)
     safe_owners = jnp.minimum(owners, keys.size - 1)
-    source = jnp.where(owners < keys.size, forward[safe_owners], jnp.uint32(0))
+    source = jnp.where(owners < keys.size, forward[safe_owners], jnp.zeros((), forward.dtype))
     suffix = _cross_lookup(next_keys, next_backward, destinations, geometry[-1])
     values, supported, row, actor, available = _cross_reverse_occurrences(
         source, selected, destinations, suffix, allowed, context.incident.size,
         actor_width, target, supported,
+        None if recover_matching is None else recover_matching & ~found,
     )
     backward = _cross_union_sources(backward, owners, values)
+    if recover_matching is None:
+        return backward, supported, chosen_key, chosen_actor, chosen_occurrence, found
     choose = ~found & available
     return (
         backward, supported, jnp.where(choose, keys[safe_owners[row]], chosen_key),
@@ -1482,7 +1480,7 @@ def _cross_reverse_tile(tile, carry, *, identity, keys, forward, next_keys,
 
 
 def _cross_assign_reverse_layer(identity, layer, carry, *, keys, forward, allowed, context,
-                         geometry, actor_width, card_bits):
+                         geometry, actor_width, card_bits, recover_matching):
     """Recover all occurrences and extend one witness through an identity.
 
     Args:
@@ -1496,6 +1494,7 @@ def _cross_assign_reverse_layer(identity, layer, carry, *, keys, forward, allowe
         geometry: Structural subset geometry.
         actor_width: Actor position count.
         card_bits: One positional bit for each frame card.
+        recover_matching: Whether the question requests a complete assignment.
 
     Returns:
         Reverse state advanced to the preceding identity boundary.
@@ -1509,6 +1508,7 @@ def _cross_assign_reverse_layer(identity, layer, carry, *, keys, forward, allowe
         forward=forward[layer], next_keys=keys[layer + 1],
         next_backward=next_backward, allowed=allowed[identity], context=context,
         geometry=geometry, actor_width=actor_width, target=(target_key, target_actor),
+        recover_matching=recover_matching,
     )
     include = functools.partial(
         _cross_if_reachable, forward=forward[layer], geometry=geometry, update=include,
@@ -1516,12 +1516,14 @@ def _cross_assign_reverse_layer(identity, layer, carry, *, keys, forward, allowe
     backward, row, chosen_key, chosen_actor, occurrence, found = lax.fori_loop(
         0, geometry[0].size // _CROSS_TILE, include, empty
     )
+    if recover_matching is None:
+        return backward, supported.at[identity].set(row), target_key, target_actor, matching
     matching = jnp.where(found & ((occurrence & card_bits) != 0), identity.astype(jnp.int8), matching)
     return backward, supported.at[identity].set(row), chosen_key, chosen_actor, matching
 
 
 def _cross_reverse_layer(position, carry, *, first_identity, keys, forward, allowed, context,
-                         geometry, actor_width, card_bits):
+                         geometry, actor_width, card_bits, recover_matching):
     """Reuse unchanged graph vertices when an identity has no possible cards.
 
     Args:
@@ -1535,6 +1537,7 @@ def _cross_reverse_layer(position, carry, *, first_identity, keys, forward, allo
         geometry: Fixed transition geometry.
         actor_width: Actor slot count.
         card_bits: Positional bits for witness construction.
+        recover_matching: Whether the question requests a complete assignment.
 
     Returns:
         Reverse state advanced through either the unchanged or full transition.
@@ -1545,19 +1548,21 @@ def _cross_reverse_layer(position, carry, *, first_identity, keys, forward, allo
     backward, supported, target_key, target_actor, matching = carry
     row = jnp.zeros_like(allowed[identity]).at[0].set(jnp.any(backward != 0))
     unchanged = (backward, supported.at[identity].set(row), target_key, target_actor, matching)
-    # No assigned card or residual field changes on an empty identity edge.
-    return lax.cond(
-        _cross_empty_identity(allowed[identity], context, identity),
-        lambda: unchanged,
+    # Required color resets still take the full reverse walk. Other unchanged
+    # edges keep their own game's carry without starting that calculation.
+    return grounding_batches.run_if_needed(
+        ~_cross_empty_identity(allowed[identity], context, identity),
         lambda: _cross_assign_reverse_layer(
             identity, layer, carry, keys=keys, forward=forward, allowed=allowed, context=context,
             geometry=geometry, actor_width=actor_width, card_bits=card_bits,
+            recover_matching=recover_matching,
         ),
+        unchanged,
     )
 
 
 def _cross_reverse_block(position, carry, *, keys, forward, allowed, context,
-                         geometry, actor_width, card_bits):
+                         geometry, actor_width, card_bits, recover_matching):
     """Rebuild and consume one block without retaining other local histories.
 
     Args:
@@ -1570,13 +1575,14 @@ def _cross_reverse_block(position, carry, *, keys, forward, allowed, context,
         geometry: Structural subset geometry.
         actor_width: Actor position count.
         card_bits: Positional bits used to construct the witness.
+        recover_matching: Whether the question requests a complete assignment.
 
     Returns:
         Reverse state at this block's starting checkpoint.
     """
     # Finish each block before reusing the same six-layer reconstruction buffer.
     block = 4 - position
-    initial_keys, initial_words = _cross_initial_boundary(keys.shape[1])
+    initial_keys, initial_words = _cross_initial_boundary(keys.shape[1], forward.dtype)
     checkpoint = jnp.clip((block - 1) // 2, 0, keys.shape[0] - 1)
     boundary = (jnp.where(block == 0, initial_keys, keys[checkpoint]),
                 jnp.where(block == 0, initial_words, forward[checkpoint]))
@@ -1590,13 +1596,34 @@ def _cross_reverse_block(position, carry, *, keys, forward, allowed, context,
         _cross_reverse_layer, first_identity=block * 5, keys=local_keys,
         forward=local_forward, allowed=allowed, context=context, geometry=geometry,
         actor_width=actor_width, card_bits=card_bits,
+        recover_matching=recover_matching,
     )
     return lax.fori_loop(0, 5, step, carry)
 
 
+def _cross_final_match(terminal, occupied, width):
+    """Identify complete paths after all identities and counter resets.
+
+    Args:
+        terminal: Final canonical keys and reachable actor subsets.
+        occupied: All present observer and actor positions.
+        width: Number of observer positions packed into each graph key.
+
+    Returns:
+        The complete observer key, actor subset, reverse boundary and feasibility.
+    """
+    # Only a path assigning every occupied card can answer the complete question.
+    target_key = (occupied & ((1 << width) - 1)) << jnp.uint32(25)
+    target_actor = occupied >> width
+    target_bit = (jnp.uint32(1) << target_actor).astype(terminal[1].dtype)
+    final = terminal[0] == target_key
+    feasible = jnp.any(final & ((terminal[1] & target_bit) != 0))
+    return target_key, target_actor, jnp.where(final, target_bit, jnp.zeros_like(target_bit)), feasible
+
+
 def _cross_supported_occurrences(allowed, occupied, context, geometry, keys, forward,
-                                 terminal, card_count):
-    """Recover supported complete occurrences and one reverse-built witness.
+                                 terminal, card_count, recover_matching):
+    """Recover supported complete occurrences and any requested witness.
 
     Args:
         allowed: Exact local occurrence bank.
@@ -1607,30 +1634,27 @@ def _cross_supported_occurrences(allowed, occupied, context, geometry, keys, for
         forward: Forward actor-subset words at the same checkpoints.
         terminal: Final boundary pair consumed before reverse reconstruction.
         card_count: Static total frame width.
+        recover_matching: Whether to select a complete path during the support walk.
 
     Returns:
         Supported occurrence bank, complete matching, and scalar feasibility.
     """
     width = context.incident.size
-    target_key = (occupied & ((1 << width) - 1)) << jnp.uint32(25)
-    target_actor = occupied >> width
-    target_bit = jnp.uint32(1) << target_actor
-    final = terminal[0] == target_key
-    feasible = jnp.any(final & ((terminal[1] & target_bit) != 0))
-    backward = jnp.where(final, target_bit, jnp.uint32(0))
+    target_key, target_actor, backward, feasible = _cross_final_match(terminal, occupied, width)
     card_bits = jnp.uint32(1) << jnp.arange(card_count, dtype=jnp.uint32)
     matching = jnp.full((card_count,), -1, jnp.int8)
     initial = (backward, jnp.zeros_like(allowed), target_key, target_actor, matching)
     # The witness target and backward frontier carry intact between blocks.
     step = functools.partial(_cross_reverse_block, keys=keys, forward=forward, allowed=allowed,
                              context=context, geometry=geometry, actor_width=card_count - width,
-                             card_bits=card_bits)
+                             card_bits=card_bits, recover_matching=recover_matching)
     _, supported, _, _, matching = lax.fori_loop(0, 5, step, initial)
     return supported, matching, feasible
 
 
 def _cross_identity_support(domains, valid, capacities, promised, upper, minimums,
-                            live, allowed, occupied, incompatibilities, duplicate, counters=None):
+                            live, allowed, occupied, incompatibilities, duplicate,
+                            counters=None, recover_matching=True, feasibility_only=False):
     """Compose pair exclusions with the shared exact local occurrence factors.
 
     Args:
@@ -1646,27 +1670,36 @@ def _cross_identity_support(domains, valid, capacities, promised, upper, minimum
         incompatibilities: Observer pair rows [H, H, 25].
         duplicate: Whether additional-useful-copy duplicate masks are requested.
         counters: Optional normalized distinct-identity counter factors.
+        recover_matching: Whether to select a complete assignment during the reverse walk.
+        feasibility_only: Whether the forward terminal match is the only result.
 
     Returns:
         Supported identities, feasibility, optional duplicates, and a witness.
         Unsupported domain premises publish failure, never truncated support.
+        A feasibility-only request returns that Boolean without reverse recovery.
     """
     supported_domains = incompatibility_domains_supported(domains, valid, incompatibilities)
     context = _prepare_cross_context(domains, valid, incompatibilities, counters)
     if context.counters is not None:
         supported_domains &= context.counters.supported
-    geometry = _cross_arrays(incompatibilities.shape[0])
-    keys, forward, terminal = _cross_forward_banks(
-        allowed, context, geometry, domains.size - incompatibilities.shape[0]
-    )
-    supported, matching, feasible = _cross_supported_occurrences(
-        allowed, occupied, context, geometry, keys, forward, terminal, domains.size
-    )
-    feasible &= supported_domains & jnp.all(
+    supported_domains &= jnp.all(
         (capacities >= 0) & (upper >= 0) & (minimums >= 0)
         & (minimums <= capacities) & (minimums <= upper)
     )
+    geometry = _cross_arrays(incompatibilities.shape[0])
+    keys, forward, terminal = _cross_forward_banks(
+        allowed, context, geometry, domains.size - incompatibilities.shape[0],
+        keep_checkpoints=not feasibility_only,
+    )
+    if feasibility_only:
+        return supported_domains & _cross_final_match(terminal, occupied, context.incident.size)[-1]
+    supported, matching, feasible = _cross_supported_occurrences(
+        allowed, occupied, context, geometry, keys, forward, terminal, domains.size,
+        recover_matching,
+    )
+    feasible &= supported_domains
     supported = jnp.where(feasible, supported, jnp.uint32(0))
     support, duplicates = _project_occurrence_cards(supported, promised, upper, live, domains.size)
-    matching = jnp.where(feasible & valid, matching, jnp.int8(-1))
+    if recover_matching is not None:
+        matching = jnp.where(feasible & valid & recover_matching, matching, jnp.int8(-1))
     return support, feasible, duplicates if duplicate else None, matching

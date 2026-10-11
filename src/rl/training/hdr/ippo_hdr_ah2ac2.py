@@ -20,11 +20,7 @@ from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper, load_params
 from omegaconf import OmegaConf
 from rl.models.recurrent import LstmCellWithHiddenStateReset
-from rl.game.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
+from rl.game.game_seed import keys_from_game_seed_range
 from rl.training.hdr.ippo_hdr_recurrent_setup import build_learning_rate_schedule, build_training_loop
 
 
@@ -227,7 +223,7 @@ def make_train(config):
         config: Mutable training and network configuration.
 
     Returns:
-        A callable accepting the initial training key.
+        A callable accepting the network key and training/evaluation game keys.
     """
     # Derive actor and minibatch counts before wrapping the environment.
     env = make("hanabi", num_agents=config.num_players)
@@ -269,7 +265,10 @@ def main(config):
     )
     rng = jax.random.PRNGKey(config.seed)
     train_jit = jax.jit(make_train(config))
-    _ = train_jit(rng)
+    # Select both game sets outside JIT, keeping their identities out of compiled code.
+    game_keys = keys_from_game_seed_range(config.seed, config.num_envs)
+    evaluation_game_keys = keys_from_game_seed_range(config.seed, config.num_test_envs)
+    _ = train_jit(rng, game_keys, evaluation_game_keys)
 
 
 if __name__ == "__main__":

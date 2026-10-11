@@ -10,53 +10,17 @@ array sizes; reuse it for later calls with the same shapes and dtypes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from collections.abc import Callable
 import functools
-import gc
 from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from rl.conventions.h_group import authority as authority_lib
-from rl.conventions.h_group import batching
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import compiler_configuration
-
-
-@contextmanager
-def _coalesce_compiler_collections() -> Iterator[None]:
-    """Collect compiler cycles once before the owning preparation call returns.
-
-    Preserve an already disabled collector, including a surrounding combined
-    compilation scope. Reference-count cleanup continues during preparation;
-    the owner performs one full cyclic collection before restoring automatic
-    collection. Existing preparation timers therefore include final cleanup.
-
-    Yields:
-        None while the caller prepares its required compiler operations.
-    """
-    # A caller that already disabled collection retains ownership of its policy.
-    if not gc.isenabled():
-        yield
-        return
-
-    # Avoid repeatedly scanning the compiler's growing graph while it is live.
-    gc.disable()
-    try:
-        yield
-    finally:
-        # Cleanup stays inside preparation, even after compilation fails. Restore
-        # automatic collection even when the final sweep itself raises an error.
-        try:
-            gc.collect()
-        finally:
-            gc.enable()
 
 
 def _disabled_step(
@@ -89,6 +53,23 @@ def _disabled_step(
     del authority_before, authority_after, selected, reset_mask
     empty_mask = jnp.zeros_like(selected_legal)
     return hsm_types.HSMUpdate(state, empty_mask, empty_mask, empty_mask)
+
+
+def compile_initialize(machine, authority):
+    """Compile canonical HSM initialization as an explicitly measured operation.
+
+    Args:
+        machine: Production HSM with this workload's static game geometry.
+        authority: Original batched authority supplying the initialization ABI.
+
+    Returns:
+        A reusable executable taking authority and returning fresh HSM state.
+    """
+    # Both profiler workflows own this same required build. Neither may warm an
+    # eager initializer outside its recorded HSM compilation interval.
+    return jax.jit(machine.initialize).lower(authority).compile(
+        compiler_configuration.hsm_compiler_options()
+    )
 
 
 def lower_selected_step(
@@ -142,65 +123,8 @@ def compile_selected_step(machine, state, authority, *, enabled=True):
         Executable accepting the ordinary selected-step arguments.
     """
     # Standalone callers use exactly the same preparation as worker startup.
-    with _coalesce_compiler_collections():
-        lowered = lower_selected_step(machine, state, authority, enabled=enabled)
-        return lowered.compile(compiler_configuration.hsm_compiler_options())
-
-
-def _profile_catalogue(
-    state: hsm_types.HSMState,
-    authority: Any,
-    legal_mask: jax.Array,
-    *,
-    topology: game_topology.Topology,
-) -> profiler_evidence.ProfiledClassification:
-    """Own the complete action query at the profiler's compilation boundary.
-
-    Args:
-        state: Current batched convention state.
-        authority: Matching batched game-engine state.
-        legal_mask: Complete, unfiltered authority legality [B, action_count].
-        topology: Static player and action geometry.
-
-    Returns:
-        Every canonical action's classification and its shared rich evidence.
-
-    Raises:
-        ValueError: The legality array does not cover the complete catalogue.
-    """
-    # Owning the IDs establishes completeness; query width alone never does.
-    shape = (state.hand_card_ids.shape[0], topology.action_count)
-    if legal_mask.shape != shape:
-        raise ValueError("the profiler catalogue requires full authority legality")
-    action_ids = jnp.broadcast_to(
-        jnp.arange(topology.action_count, dtype=jnp.int32), shape
-    )
-
-    def classify(current, engine, actions, legal):
-        """Build one game's catalogue and evidence from the same classification.
-
-        Args:
-            current: Convention state with its singleton game axis.
-            engine: Matching singleton engine boundary.
-            actions: Complete canonical action IDs [1, action_count].
-            legal: Unfiltered authority legality for those actions.
-
-        Returns:
-            Classification and rich evidence with leading singleton game axes.
-        """
-        # Keep published evidence attached to this game's canonical calculation.
-        work = semantic_model._classify_action_matrix(
-            current, engine, actions, legal, topology,
-            report_actions_available=True, complete_catalogue=True,
-            project_observer_finesses=True,
-        )
-        return profiler_evidence.ProfiledClassification(
-            work.result, profiler_evidence.profile_evidence(
-                work, authority_lib.literal_clued_slots(engine)
-            )
-        )
-
-    return batching.map_games(classify, state, authority, action_ids, legal_mask)
+    lowered = lower_selected_step(machine, state, authority, enabled=enabled)
+    return lowered.compile(compiler_configuration.hsm_compiler_options())
 
 
 def lower_catalogue(
@@ -226,7 +150,7 @@ def lower_catalogue(
         ProfiledClassification without changing the game.
     """
     # Only this owned catalogue opts out of arbitrary-query alternative scanning.
-    operation = functools.partial(_profile_catalogue, topology=topology)
+    operation = functools.partial(semantic_model.evaluate_catalogue_profiled, topology=topology)
     return (
         jax.jit(operation)
         .lower(state, authority, legal_mask)
@@ -246,13 +170,12 @@ def compile_catalogue(topology, state, authority, legal_mask):
         Executable returning classifications and their shared evidence.
     """
     # Keep one catalogue preparation contract across every compilation caller.
-    with _coalesce_compiler_collections():
-        lowered = lower_catalogue(topology, state, authority, legal_mask)
-        return lowered.compile(compiler_configuration.hsm_compiler_options())
+    lowered = lower_catalogue(topology, state, authority, legal_mask)
+    return lowered.compile(compiler_configuration.hsm_compiler_options())
 
 
 class BoundaryCompilation(NamedTuple):
-    """Keep both completed operations and their overlapping elapsed durations.
+    """Keep both completed operations and their individual elapsed durations.
 
     Attributes:
         selected: Compiled selected-step operation.
@@ -268,7 +191,7 @@ class BoundaryCompilation(NamedTuple):
 
 
 def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=None):
-    """Finish both boundary operations while overlapping backend compilation.
+    """Finish one boundary build before preparing the next compiler workspace.
 
     Args:
         machine: HSM with the required topology.
@@ -279,41 +202,27 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
         progress: Optional caller-thread running/done callback for each operation.
 
     Returns:
-        Both completed executables and individual overlapping durations. Their
-        sum is not the combined wall time; measure this call for that duration.
+        Both completed executables and their individual durations. Measure this
+        call for total preparation time, including progress and ownership overhead.
     """
-    # One owner collects after both native compilers finish, including failures.
-    with _coalesce_compiler_collections():
-        # Start the longer selected compilation before preparing the catalogue.
-        # Both lowerings stay on the owner; native backend work can overlap.
-        selected_started = clock()
-        if progress:
-            progress("selected", "running")
-        selected = lower_selected_step(machine, state, authority)
-
-        def compile_selected_backend():
-            """Return the finished selected operation and its completion time.
-
-            Returns:
-                Executable and completion timestamp from the supplied clock.
-            """
-            # No runtime mutation or progress callback crosses into this worker.
-            executable = selected.compile(compiler_configuration.hsm_compiler_options())
-            return executable, clock()
-
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            pending = executor.submit(compile_selected_backend)
-            catalogue_started = clock()
-            if progress:
-                progress("catalogue", "running")
-            catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
-            catalogue_finished = clock()
-            selected, selected_finished = pending.result()
-        # Joining also happens on failure; readiness can never precede either result.
-        if progress:
-            progress("selected", "done")
-            progress("catalogue", "done")
-        return BoundaryCompilation(
-            selected, catalogue, selected_finished - selected_started,
-            catalogue_finished - catalogue_started,
-        )
+    # Keep one compiler's graphs and temporary native workspace live at a time.
+    # This startup order does not change the parallel game map inside either call.
+    selected_started = clock()
+    if progress:
+        progress("selected", "running")
+    selected = compile_selected_step(machine, state, authority)
+    selected_finished = clock()
+    if progress:
+        progress("selected", "done")
+    catalogue_started = clock()
+    if progress:
+        progress("catalogue", "running")
+    catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
+    catalogue_finished = clock()
+    # Readiness still requires both completed executables, including failures.
+    if progress:
+        progress("catalogue", "done")
+    return BoundaryCompilation(
+        selected, catalogue, selected_finished - selected_started,
+        catalogue_finished - catalogue_started,
+    )

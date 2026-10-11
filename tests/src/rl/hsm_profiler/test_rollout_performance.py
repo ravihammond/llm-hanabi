@@ -23,28 +23,30 @@ def test_rollout_displays_guard_metrics_without_changing_saved_measurements():
             parse_args(["--num-players", "5", "--num-games", "1", "--seed", "6"])
         )
     text = result["text"]
+    measured = result["document"]["result"]
     assert "PERFORMANCE GUARDS" not in text
     assert "PASS" not in text and "FAIL" not in text
     assert text.count("TECHNICAL APPENDIX") == 1
     assert text.count("Arithmetic mean:") == 1
     assert "Mean turn time:" not in text
-    state_bytes = result["result"]["hsm_state_bytes_per_game"]
+    state_bytes = measured["hsm_state_bytes_per_game"]
     assert state_bytes < 10_000
     assert text.count(f"HSM state bytes per game: {state_bytes}") == 1
     assert "Persistent state memory:" not in text
     assert "Cold compilation time:" in text
     assert "Cold readiness time:" in text
-    temporary = re.search(r"Temporary buffers memory: selected ([\d,]+) bytes", text)
+    temporary = re.search(r"Temporary buffers memory:.*selected ([\d,]+) bytes", text)
     assert temporary is not None
     assert int(temporary.group(1).replace(",", "")) < 600_000
     assert "Arguments:" not in text and "generated code:" not in text
-    assert "performance" not in result["result"]
-    assert result["result"]["hsm_call_count"] == 52
-    assert result["result"]["games"][0]["score"] == 23
-    # Keep every measured call visible; the per-turn target remains approximate.
-    turns = result["result"]["timed_turns"]
+    assert "performance" not in measured
+    assert measured["hsm_call_count"] == 52
+    assert measured["games"][0]["score"] == 23
+    # Keep every sample for the report. The user waived turn-time and build-time
+    # thresholds; the memory and game-answer requirements above still apply.
+    turns = measured["timed_turns"]
     assert len(turns) == 52
     durations = [turn["duration_seconds"] for turn in turns]
     assert all(0 < duration < math.inf for duration in durations)
     print(f"Selected mean: {sum(durations) / len(durations):.6f} s; "
-          f"maximum: {max(durations):.6f} s; soft per-turn target: about 0.030 s")
+          f"maximum: {max(durations):.6f} s")

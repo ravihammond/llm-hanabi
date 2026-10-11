@@ -3,11 +3,6 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
-from rl.game.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
 
 
 def build_environment_step(Transition, batchify, config, env, network, unbatchify):
@@ -186,7 +181,9 @@ def build_greedy_environment_step(batchify, config, env, network, unbatchify):
     return _greedy_env_step
 
 
-def collect_greedy_returns(_rng, batchify, config, env, network, rng, train_state, unbatchify):
+def collect_greedy_returns(
+    _rng, batchify, config, env, network, game_seed_keys, train_state, unbatchify
+):
     """Reset test games and collect their first-episode returns.
 
     Args:
@@ -195,19 +192,16 @@ def collect_greedy_returns(_rng, batchify, config, env, network, rng, train_stat
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
         network: The initialized actor-critic module.
-        rng: JAX random key at the current phase boundary.
+        game_seed_keys: Dynamic reset keys selecting the evaluation games.
         train_state: Current parameters, optimizer state, and apply function.
         unbatchify: The original actor-array unpacking function.
 
     Returns:
         One first-episode return per test environment.
     """
-    # Keep the supplied enclosing key in the test runner despite deriving a runtime key.
+    # Keep the supplied runtime stream and reset only from dynamic game-key inputs.
     _greedy_env_step = build_greedy_environment_step(batchify, config, env, network, unbatchify)
-    test_seed_key = key_from_game_seed(config.seed)
-    rng = runtime_key_from_game_seed_key(test_seed_key)
-    test_reset_rng = keys_from_game_seed_range(config.seed, config.num_test_envs)
-    test_obsv, test_env_state = jax.vmap(env.reset, in_axes=0)(test_reset_rng)
+    test_obsv, test_env_state = jax.vmap(env.reset, in_axes=0)(game_seed_keys)
     test_init_hstate = network.initialize_carry(config.num_test_actors)
     test_runner_state = (
         train_state,
