@@ -151,16 +151,16 @@ def _actions_for_acting_agent(env, acting_agent: int, action: int):
 
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
 def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) -> None:
-    """Every topology reaches rollout, RCPO update, and actor optimization.
+    """Two real games reach rollout, RCPO update, and actor optimization.
 
     Args:
         num_players: Player topology selected by the parametrized scenario.
         monkeypatch: Pytest fixture for scoped replacement of external effects.
     """
 
-    # Run the bounded HSM configuration and inspect the completed optimizer update.
-
+    # Carry two real game states through the production rollout and optimizer.
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
+    config.update(NUM_ENVS=2, NUM_STEPS=2, TOTAL_TIMESTEPS=4)
     config["ENV_KWARGS"] = {"num_agents": num_players}
     for field in (
         "CONVENTIONS",
@@ -175,7 +175,9 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
     ):
         config.pop(field, None)
     config["VERIFIER_TYPE"] = "h-group"
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    logged = []
+    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+    monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
 
     out = train.make_train(
         config,
@@ -183,7 +185,24 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
         wandb_run_name=f"h-group-{num_players}p-smoke",
     )(jax.random.PRNGKey(0))
 
-    assert "update_states" in out
+    # Read the completed production carry after its device work has finished.
+    runner, completed_updates = jax.tree.map(
+        lambda value: value[0], out["update_states"]
+    )
+    assert int(completed_updates) == 1
+    assert int(runner[0].step) == 1
+    assert all(np.isfinite(value).all() for value in jax.tree.leaves(runner[0].params))
+    assert runner[2].env_state.env_state.turn.tolist() == [2, 2]
+    assert runner[2].hsm_state.hand_card_ids.shape == (
+        2, num_players, 5 if num_players <= 3 else 4
+    )
+    assert bool(runner[8].has_prev_j)
+    summaries = {key: value for record in logged for key, value in record.items()}
+    for name in ("hsm_follow", "hsm_violation", "hsm_unresolved", "hsm_capacity_overflow"):
+        assert np.isfinite(summaries[f"0/{name}"])
+    # A completed optimizer step must not hide unusable HSM classifications.
+    assert float(summaries["0/hsm_capacity_overflow"]) == 0.0
+    assert float(summaries["0/hsm_unresolved"]) == 0.0
 
 
 def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) -> None:

@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.envs.rollout import batchify, unbatchify
+from rl.game.authority_state import normalize_authority
 
 
 class Transition(NamedTuple):
@@ -336,7 +337,14 @@ def _step_authority(
         environment_actions,
         context.rollout_lambda_fn(controller_state),
     )
-    return _AuthorityOutputs(*results, rng)
+    result = _AuthorityOutputs(*results, rng)
+    if context.h_group_runtime is not None:
+        # The environment may have reset completed games. Keep both reset and
+        # continuing lanes on the initializer's explicit authority signature.
+        logged = result.logged_state
+        logged = logged.replace(env_state=normalize_authority(logged.env_state))
+        result = result._replace(logged_state=logged)
+    return result
 
 
 def _advance_h_group(

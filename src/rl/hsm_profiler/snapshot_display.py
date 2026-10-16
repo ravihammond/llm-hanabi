@@ -8,7 +8,7 @@ def _note(label: str, identities: list[str], **extra) -> dict:
 
     Args:
         label: Human meaning name.
-        identities: Complete canonical identity codes.
+        identities: Established canonical identity codes.
         **extra: Optional response condition or observer-evidence metadata.
 
     Returns:
@@ -36,7 +36,7 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
     Returns:
         Transient card rows for the terminal renderer.
     """
-    # Empty meanings stay in the snapshot but need no terminal line.
+    # Empty completed meanings need no line; incomplete meanings remain visible.
     rows = []
     for hand in snapshot["hands"]:
         for card in hand["cards"]:
@@ -50,13 +50,15 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
                     "literal_clued": card["literal_clued"],
                     "ready": card["ready"],
                     "notes": card_notes(card),
+                    **({"unresolved_evidence": card["unresolved_evidence"]}
+                       if card.get("unresolved_evidence") else {}),
                 }
             )
     return tuple(rows)
 
 
 def card_notes(card: dict) -> tuple[dict, ...]:
-    """Arrange complete canonical diagnostic meanings for terminal presentation.
+    """Arrange established meanings and their missing proof for presentation.
 
     Args:
         card: Canonical card facts, including paired conditional identities.
@@ -65,27 +67,36 @@ def card_notes(card: dict) -> tuple[dict, ...]:
         Display notes that retain each finesse identity's response condition.
     """
     # Keep the familiar order while allowing consumers to show future meanings.
-    notes = [_note("Grounded", card.get("grounded", []))]
+    incomplete = set(card.get("unresolved_evidence", ()))
+    notes = [_note("Grounded", card.get("grounded", []),
+                   **({"unresolved": True} if "grounded" in incomplete else {}))]
     labels = dict(zip(vocabulary.MEANINGS, vocabulary.NOTE_LABELS[1:]))
     for name in dict.fromkeys((*labels, *card["meanings"])):
         identities = card["meanings"].get(name, [])
-        if identities:
+        missing = f"meanings.{name}" in incomplete
+        if identities or missing:
             label = labels.get(name, name.replace("_", " ").title())
-            notes.append(_note(label, identities))
+            notes.append(_note(label, identities, **({"unresolved": True} if missing else {})))
 
         # Keep unresolved alternatives distinct from established card meanings.
         if name == "finesse":
             # The observer's attribution does not replace the owner's knowledge.
             observed = card.get("observed_finesse", [])
-            if observed:
-                notes.append(_note("Finesse", observed, observation=True))
+            missing = "observed_finesse" in incomplete
+            if observed or missing:
+                notes.append(_note("Finesse", observed, observation=True,
+                                   **({"unresolved": True} if missing else {})))
+            missing = "conditions" in incomplete
             notes.extend(
                 _note(
                     "Conditional Finesse", entry["identities"],
                     condition=entry["condition"],
+                    **({"unresolved": True} if missing else {}),
                 )
                 for entry in card.get("conditions", [])
             )
+            if missing and not card.get("conditions"):
+                notes.append(_note("Conditional Finesse", [], unresolved=True))
     return tuple(notes)
 
 
@@ -130,11 +141,19 @@ def finesse_lines(snapshot: dict) -> list[str]:
     # Name every established response before highlighting the selected priority.
     required = snapshot["required_finesse_cards"]
     cards = ", ".join(card_reference(card) for card in required) or "none"
+    incomplete = set(snapshot.get("unresolved_evidence", ()))
+    if "required_finesse_cards" in incomplete:
+        cards = f"{cards} (incomplete)" if required else "? UNKNOWN"
     lines = [f"Required Finesse: {cards}"]
     prioritized = snapshot["prioritized_finesse_card_id"]
     if prioritized is not None:
         card = next(card for card in required if card["card_id"] == prioritized)
-        lines.append(f"Prioritized Finesse: {card_reference(card)}")
+        text = card_reference(card)
+        if "prioritized_finesse_card_id" in incomplete:
+            text += " (incomplete)"
+        lines.append(f"Prioritized Finesse: {text}")
+    elif "prioritized_finesse_card_id" in incomplete:
+        lines.append("Prioritized Finesse: ? UNKNOWN")
     return lines
 
 

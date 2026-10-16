@@ -265,7 +265,9 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
             execution_count += 1
             inputs.append(step_args[:3])
             result = selected_step(*step_args, **step_kwargs)
-            outputs.append(result.next_state)
+            # Measured runtime compilation keeps counters beside its ordinary
+            # update; the wrapper records state without changing either result.
+            outputs.append(result.update.next_state)
             return result
 
         return tracked_step

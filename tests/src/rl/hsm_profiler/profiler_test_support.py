@@ -53,6 +53,7 @@ CARD_NOTE_ORDER = (
     "2 Save",
     "Critical Save",
     "Trash",
+    "Duplicated",
 )
 
 

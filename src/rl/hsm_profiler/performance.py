@@ -171,16 +171,23 @@ class PerformanceMetrics:
         """Time one synchronized selected HSM call, excluding input preparation.
 
         Args:
-            operation: Already compiled selected HSM operation.
+            operation: Compiled selected HSM operation returning ProfiledUpdate.
             *arguments: Existing selected-step arguments, including authority results.
 
         Returns:
-            The operation's completed result without changing its structure.
+            The ordinary HSMUpdate consumed by the public advancement path.
         """
         # Authority execution must finish before the HSM clock begins.
         result, elapsed = synchronized_call(operation, *arguments)
         self.record_turn(elapsed)
-        return result
+        # Counter transfer happens after timing, from this same completed call.
+        # The authority adapter receives its usual update and never sees work.
+        work = result.work
+        self.graph_work.append(dict(
+            logical=work.logical.tolist(), inactive=work.inactive.tolist(),
+            worker_padding=work.worker_padding.tolist(),
+        ))
+        return result.update
 
     def run_initialization(self, operation: Callable, *arguments: Any) -> Any:
         """Measure initial state creation separately from compiler preparation.
@@ -212,6 +219,7 @@ class PerformanceMetrics:
         """
         # Reusing an executable does not create another cold or cached compilation.
         self.turn_seconds: list[float] = []
+        self.graph_work: list[dict] = []
 
     def ready(self, scope: str = "first boundary") -> None:
         """Record the first ready point once, excluding later gameplay.
@@ -248,6 +256,8 @@ class PerformanceMetrics:
                 initialization_execution_seconds=self.initialization_execution_seconds,
                 readiness_scope=self.readiness_scope,
                 **turn_statistics(self.turn_seconds),
+                graph_work=dict(kinds=["literal", "semantic", "cohort"],
+                                turns=self.graph_work),
                 state_bytes_per_game=state_bytes,
                 cache_mode=mode,
                 compilation_seconds=compilation_seconds(self.compilations),
@@ -324,6 +334,30 @@ def _bytes(size: int | None) -> str:
     return "N/A" if size is None else f"{size:,} bytes"
 
 
+def _graph_work_rows(snapshot: dict) -> list[str]:
+    """Format the last measured selected call without inventing absent work.
+
+    Args:
+        snapshot: Published operational measurements, separate from game facts.
+
+    Returns:
+        One graph-work row, or no row for an unprofiled workload.
+    """
+    # Logical game work stays distinct from inactive and padded worker jobs.
+    turns = snapshot.get("graph_work", {}).get("turns", [])
+    if not turns:
+        return []
+    last = turns[-1]
+    logical = [sum(column) for column in zip(*last["logical"])]
+    fields = (("logical", logical), ("inactive", last["inactive"]),
+              ("worker padding", last["worker_padding"]))
+    counts = "; ".join(
+        f"{name} {' / '.join(str(value) for value in values)}"
+        for name, values in fields
+    )
+    return [f"Graph calculations, last turn (literal / semantic / cohort): {counts}"]
+
+
 def render_performance(
     snapshot: dict | None, *, include_mean: bool = True, include_state: bool = True
 ) -> str:
@@ -370,4 +404,5 @@ def render_performance(
         for stage in ("initialize", "selected", "catalogue") if stage in buffers
     )
     rows.append(f"Temporary buffers memory: {temporary or 'N/A'}")
+    rows.extend(_graph_work_rows(facts))
     return "\n".join((*rows, ""))

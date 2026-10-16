@@ -29,6 +29,5 @@ inspection, and reporting. The worker preserves ADR 0025's forward HSM and ADR
 implementation or rich training interface. Hanabi.live remains the authority
 for interactive game actions. Historical reports remain outside `HSMState`.
 
-This decision is accepted. Agreed product behavior, including all-human-only
-preset startup and viewed-boundary restart, is recorded in the
-[live profiler design](../design/live-hsm-profiler-session.md).
+This decision is accepted. All-human-only preset startup and viewed-boundary
+restart remain the agreed session lifecycle behavior.

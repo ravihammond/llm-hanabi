@@ -5,6 +5,8 @@ supersedes:
 amended_by:
   - "0026"
   - "0027"
+  - "0031"
+  - "0032"
 amends:
   - "0018"
   - "0019"
@@ -15,221 +17,110 @@ amends:
 
 # Forward HSM Replaces Replay-and-Solve Runtime
 
-The production H-Group Semantic Model is a bounded forward convention
-transducer. Training and profiler share one classifier over current
-`HSMState`; a real selected transition advances that state once.
+Training and profiler share a forward classifier over bounded current
+`HSMState`. A real selected transition advances that state once. Reconstructing
+constraint programs and searching feasible worlds from replay history made the
+previous runtime impractical for constrained-RL training. The durable boundary
+is current classification, real advancement and explicit operational failure.
+[ADR 0032](0032-hsm-uses-a-small-jax-convention-tracker.md) defines the current
+array storage, deduction schedule and supplier rules. ADR 0031 forbids complete
+interpretation search; four deduction rounds do not certify exact joint cleanup.
 
-## Context
+## Shared semantic operations
 
-ADR 0024 made training and profiler thin clients of a replay-and-solve engine.
-That engine retained archive history, reconstructed observer boundaries,
-compiled action-local constraint programs, searched feasible worlds, and
-projected rich diagnostic evidence. Its runtime and memory cost made the HSM
-impractical in the constrained-RL training loop.
+1. `initialize` creates state from real reset authority buffers.
+2. `evaluate_actions` classifies requested `[B,A]` actions without creating
+   hypothetical persistent states or transitions.
+3. `step_selected` freezes the original action verdict, then advances from real
+   pre/post authority buffers or initializes an explicitly reset lane.
 
-The supported workflows need a smaller semantic seam: classify current legal
-actions, advance convention state after the one real action, and expose an
-explicit signal if bounded state cannot represent the update.
+Training and inspection use these same calculations. Neither Follow nor
+Violation denotes an unclassified action; explicit unresolved and capacity
+signals cannot become a semantic verdict. Required state insertion is atomic
+and capacity failure remains explicit until reset. Public facts still update
+when an action violates conventions. New trusted convention evidence requires
+the original observer-safe following verdict.
 
-## Decision
+Two-, three-, four- and five-player standard topologies compile with their own
+hand sizes and action widths. Within a topology and batch shape, operations
+must be reusable across all game identities and histories. Seeds, deck order,
+seat order, current arrays and selected actions remain runtime inputs rather
+than static arguments or captured configuration. Host code chooses initial
+game keys. Initialization, selected updates and diagnostic inspection remain
+separate; training does not receive rich inspection results.
 
-The bounded-propagation kernel runs four fixed simultaneous passes. The shared
-selected path first conditions public reveals and moves Stable Card IDs, retains
-the existing exact Route-support cleanup, and then propagates compact
-relationships and necessary Route conditions. Completed connections are retired
-and variants merged afterward, as described in ADR 0027.
+The HSM retains current original-card evidence, not replay history or search
+state. The profiler may advance a real prefix to reconstruct a boundary. Tests
+and offline validation own corpus/deck/seat/chronology and semantic-parity
+checks; recorded answers never enter production reasoning.
 
-The 2026-10-09 performance-refactor clarification preserves both operations:
-exact cleanup reclaims unsupported retained explanations, while propagation
-adds bounded consequences. The earlier proposal to replace cleanup with
-propagation is superseded; four incomplete propagation passes cannot establish
-the complete-support result required by the current cleanup contract. Cleanup
-overflow retains its existing atomic rollback behaviour.
+## Action priorities and Early Game
 
-The propagation kernel itself retains unresolved alternatives and allocates no
-hidden-hand or Route-combination axis. It uses eight-observer and eight-record
-tiles while keeping games parallel. This is an intentionally incomplete
-inference calculation, not a claim that the exact classifier, query traversal,
-or support cleanup described below has been removed.
+Minimum Clue Value is a private property independent of final Follow: the clue
+gets a new useful card in every surviving local interpretation. There is no
+global Minimum Value switch or additional public classification mask. The
+transient `actions_available` predicate is true if an authority-legal following
+play or a following clue meeting Minimum Value exists. This includes Prompt and
+Finesse plays, Save Principle clues and pure Saves. The same action must qualify
+across the actor's supported alternatives. Availability uses the complete
+relevant catalogue after priority and failure handling, independently of which
+actions the caller requested, the public phase or the discard target. Low-value
+clues retain their independent Follow/Violation result.
 
-`HSMState` stores bounded current card IDs, observer variants, Good Touch facts,
-Routes, a public Early Game bit per game, and Capacity Overflow. Literal
-knowledge and current board facts are projected from authority. No replay
-history or persistent search state exists in the runtime HSM. Temporary repair
-of conditional Clue Groups has the narrow allowance described below.
+Chop is the occupied lowest-numbered slot without a positive literal clue.
+Stable Card ID, age, Trash and retained meanings do not change Chop. Ordinary
+public-Trash discard priority remains Trash before Chop, with its established
+slot order. Independent duplicate discards are unordered and do not block
+ordinary Trash or an otherwise permitted Chop, as distinguished in ADR 0029.
+Authority legality, required responses and explicit failure signals still apply.
+During Early Game, `actions_available` additionally blocks ordinary Chop
+unless the card is already known discardable. Available actions alone do not
+block ordinary discards after Early Game.
 
-The HSM has three operations:
-
-1. `initialize` creates current state from reset authority buffers.
-2. `evaluate_actions` classifies `[B,A]` action catalogues and returns only
-   Follow, Violation, and capacity-overflow masks. Candidate inspection does
-   not create hypothetical states or transitions.
-3. `step_selected` uses the same classifier for one real action per lane, then
-   advances from real pre/post authority states or initializes a terminal reset.
-
-Training and profiler share that forward classifier. `False/False` is the
-implicit unclassified result; there is no `Unknown` field. Capacity overflow
-is explicit, sticky in persistent state, and cannot be converted into a
-semantic classification.
-
-Two-, three-, four-, and five-player standard Hanabi compile separately with
-their own hand size and action width. Within one topology and batch shape,
-compiled operations must be reusable across every game identity and action
-history. Game Seed keys, Deck Order, Seat Order, current state and selected
-actions are runtime inputs; they must never specialize an executable through
-static arguments or captured configuration values. Host code chooses initial
-game keys before invoking compiled training or evaluation. The initializer,
-selected-action update and optional diagnostic catalogue remain distinct
-operations, with the catalogue excluded from training.
-
-MCVP has no configuration switch or
-global clue-classification rule. A private Minimum Value Boolean independently
-records whether a clue gets a new useful card in every surviving interpretation.
-The transient `actions_available` Boolean is true when any authority-legal
-action has final Follow and is either a play or a clue meeting Minimum Value.
-This includes Prompt and Finesse plays, Save Principle clues, and pure Saves.
-One action must qualify across all surviving actor interpretations. Availability
-uses the complete current catalogue after hierarchy and capacity handling,
-independently of the requested action IDs, public phase, and discard target.
-Low-value clues retain their existing Follow/Violation classification.
-Minimum Value adds no persistent state or public classification mask.
-
-Discard targets and checks use one shared calculation. Chop is the occupied
-slot with the lowest number among cards without positive literal clues;
-Stable Card ID, age, Trash, and retained meanings do not alter it. Known Trash
-is a separate knowledge predicate and may overlap chop. A discard follows
-only when it targets Known Trash or Chop and respects Trash Before Chop,
-subject to response priority, authority legality, and Capacity Overflow.
-During Early Game, `actions_available` also blocks non-known-Trash chop
-discards. Known-Trash
-discards remain exempt from that opening restriction, and available actions
-alone do not block discards after Early Game.
-
-A finesse response established from the acting player's information overrides
-every competing action, including discards, known-Trash discards, urgent saves,
+A required Finesse known by the acting player overrides every competing action,
+including ordinary and duplicate discards, known-Trash discards, urgent Saves
 and unrelated Prompts, without urgency or endgame exceptions. Among required
-finesse cards, only playing the card in the highest current hand slot Follows.
-Stable Card IDs
-retain obligations through hand movement; no timestamp orders responses.
-Refusal alone preserves the obligation, and selecting one required finesse
-preserves the others. Prompt-before-Finesse interpretation for the same
-missing connector remains unchanged.
+Finesse cards, only the highest current hand slot follows. Stable Card IDs carry
+obligations through hand movement; timestamps do not order responses. Refusal
+preserves the duty and playing one required card preserves other duties.
+Prompt-before-Finesse interpretation for one missing connector is unchanged.
 
-Early Game is a public `early_game_active` bit, initially true. Any accepted
-discard of a literally unclued card ends it, including known-Trash, non-chop,
-and convention-violating discards. Clued-card discards do not end it. The
-opening restriction is `early_game_active & chop & ~known_trash &
-actions_available`; candidate inspection cannot change the phase. This public
-lifecycle replaces the former observer-relative non-Trash-chop boundary.
-Other observer knowledge remains private.
+Early Game is one public phase bit, initially true. A real discard of a
+literally unclued card ends it, including known-Trash, non-Chop and violating
+discards. Discarding a positively clued card does not end it; reset restores the
+phase. Candidate inspection cannot change it. This lifecycle is public and
+survives semantic failure without transferring private knowledge.
 
-Runtime HSM code performs no corpus, deck, seat, legality, chronology, or
-semantic-parity verification. Tests and offline validation own those proofs.
-The profiler may traverse a real prefix to reconstruct current state, but the
-HSM never stores or searches that history.
+## Conditional knowledge and reporting
 
-## Conditional established Play repair
+A delayed focus can depend on an earlier established Play with the required
+identity. Retain that focus/supplier relationship and original eligible Stable
+Card IDs; independent marginals cannot certify every joint explanation.
+Bounded rules preserve unresolved alternatives rather than traversing products
+of clue groups. A recipient-possible focus cannot impose a Prompt in an owner
+frame where that focus is impossible.
 
-Recipient meanings can include a delayed focus identity only when an earlier
-established Play supplies its matching prerequisite identity. Independent card
-masks lose this relationship: two individually possible clue groups may demand
-different identities from the same connector and have no joint explanation.
+Recipient possibilities remain distinct from giver proof. A potentially matching
+card hidden in the giver's hand does not establish Follow without an independent
+identity guarantee or another valid clue meaning. Accepting a recipient
+alternative neither waives giver evidence nor creates new response obligations.
 
-The shared promise compiler may therefore traverse a fixed-capacity set of
-temporary combinations of retained Clue Group alternatives. Each complete
-combination selects one compatible alternative per conditional group, keeps its
-focus restriction paired with every remaining prerequisite, and reuses the
-existing capacitated matching repair. Candidate choices refer only to original
-eligible Stable Card IDs. All prerequisite stages and candidate dimensions
-remain represented. Unconditional alternatives retain their inexpensive union.
-The same pairing applies to supported Prompt suppliers: a recipient-possible
-focus cannot impose its Prompt requirement in an owner frame where that focus
-identity is impossible. This reuses the existing Prompt supplier constraints
-and candidate order without adding a convention or response obligation.
+Selected training carries environment state plus bounded HSM state, calls the
+batch-native selected operation once and exposes acting-player Follow,
+Violation, unresolved and overflow metrics. RCPO consumes the violation mask.
+Boundary inspection advances its real prefix, then makes one shared catalogue
+call. ADR 0026 permits an explicit rich projection of evidence already computed
+there; presentation adds no inference.
 
-Semantic Support is the union of support from complete feasible combinations
-that satisfy every retained group jointly. Later literal clues, observer guards,
-prospective promises, collective identity proofs, and omitted-target redundancy
-comparisons must use the same relationships. Independently repairing each group
-and unioning its marginals does not establish joint support. A representative
-matching is a reusable repair seed, not a replacement for those relationships.
+Profiler selected-rollout timing measures the synchronized HSM call with
+physical advancement outside its timer. Complete-turn benchmarks separately
+include physical advancement and next-boundary preparation. Compilation and
+formatting remain separate measurements. Current timing/memory requirements
+and their exact scopes live in the
+[benchmark guide](../../tests/support/hgroup_benchmark/README.md); older tiny
+state and workspace caps do not apply to the accepted array tracker.
 
-These choices describe retained Route alternatives, not assignments of hidden
-Physical Card Identities. They are transient and cannot create Observer
-Variants, hypothetical transitions, replay history, a separate belief engine,
-or persistent search state. Exhausting the combination capacity reports Capacity
-Overflow and must not publish or commit partial support as complete. The
-training classifier, selected advancement, owner-frame projection, and profiler
-consume the same machinery; presentation performs no additional inference.
-
-Recipient possibilities remain separate from giver proof. In particular, a
-possibly matching established card in the giver's own hand cannot establish
-Follow unless the giver's knowledge guarantees the required support or an
-independent valid meaning justifies the clue. Accepting recipient alternatives
-does not waive existing giver evidence or create new Prompt/Finesse obligations.
-
-## Consequences
-
-Selected-action training carries only environment state plus bounded
-`HSMState`, makes one batch-native HSM call, and exposes acting-player Follow,
-Violation, and overflow metrics. RCPO consumes the violation mask.
-
-Boundary inspection advances its supplied prefix as real transitions, then
-makes one `[1,A]` call. ADR 0026 amends the original masks-only report wording
-to permit profiler-only explanation evidence retained from that same forward
-classification. It adds no explanation solve; any conditional repair is the
-same bounded semantic calculation described above.
-
-Selected Rollout Timing steps authority outside the timer and measures one
-compiled HSM call per synchronized turn. Compilation remains separate.
-
-For the semantic-correction goal of 2026-10-07, the user waived speed and memory
-gates and the associated profiling workloads. That waiver was specific to that
-goal. The subsequent performance refactor has its own explicit measurement and
-acceptance requirements in
-[the performance contract](../research/hsm-performance-contract.md).
-The targets in the following paragraphs record the older resource policy.
-
-The previous user-approved target was approximately 30 milliseconds or less per
-synchronized HSM turn, especially throughout the complete five-player seed-9
-game. This is a soft target: report slower turns individually without blocking
-acceptance solely on timing. Retain the mean as additional evidence.
-Verify seeds 0 through 9 separately with
-`uv run hsm-profiler --num-players 5 --num-games 1 --seed X`, sequentially and
-without concurrent heavy workloads. Measure both selected-action and catalogue
-calls with all inputs ready before starting and all outputs ready before stopping.
-Compilation, raw authority advancement, and host report formatting are
-separate measurements. Include the fixed corpus workloads and focused cases
-for conditional responses, recipient inference, refusals, and simultaneous
-obligations. Report the maximum call duration; a mean over turns or games
-cannot conceal a slow turn. Ten-game corpus throughput remains a useful
-comparison, using only actual actions in its denominator.
-
-Persistent HSM state must remain strictly below 10,000 bytes per game, and each
-selected-action and catalogue executable's temporary runtime buffers must
-remain below 600,000 bytes per game. Report actual persistent bytes and
-compiled argument, output, temporary, and alias buffer bytes separately from
-Python and compiler process memory. Compare identical workloads against the
-fixed baseline. Optimizations preserve fixed-shape parallel JAX execution
-without per-game early exits. These are acceptance requirements, not a claim
-that unmeasured changes satisfy them.
-
-Cold HSM compilation targets approximately 30–40 seconds, measured with
-caching enabled and a fresh empty cache directory so no cached executable can
-satisfy the measurement. Normal runs retain their shared compilation cache.
-Report timing and memory independently for every seed from 0 through 9.
-Persistent-state and temporary-buffer limits remain hard gates for every code
-change and refactor. Individual-turn and average timing targets are soft.
-Cold compilation remains a soft target; report slower compilations without
-blocking acceptance. Retain complete timing records and execution-success checks.
-
-Committed profiler corpora map entry `N` to Game Seed `N` for each topology.
-They must match plain Hanabi.live Deck Order, initial hands, Seat Order, and
-Willflame action prefix. Any suffix required solely to reach raw JAXMARL
-terminal must consist of genuine continued Willflame Level-1 actions and be
-validated offline.
-
-ADR 0024 remains a historical record of the replay-and-solve architecture and
-is superseded by this decision. ADRs 0018 through 0022 apply only where their
-presentation choices remain compatible with this forward boundary and ADR
-0026's same-call profiler evidence amendment.
+Committed profiler corpus entry N denotes seed N for each topology. Offline
+validation checks deck order, initial hands, seat order and the Willflame action
+prefix against the actual physical environment. Required terminal suffixes are
+genuine continued actions, never supplied semantic answers.

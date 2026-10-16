@@ -8,7 +8,7 @@ _DEFAULT_PASS_SELECTION = "--xla_disable_hlo_passes=while-loop-invariant-code-mo
 _PASS_SELECTION_FLAGS = {"--xla_disable_hlo_passes", "--xla_enable_hlo_passes_only"}
 _DEFAULT_FLAGS = (
     _DEFAULT_PASS_SELECTION,
-    "--xla_cpu_parallel_codegen_split_count=16",
+    "--xla_cpu_parallel_codegen_split_count=64",
     "--xla_backend_extra_options=--enable-misched=false",
     "--xla_backend_optimization_level=1",
 )
@@ -31,11 +31,11 @@ def _flag_names(flags: str) -> set[str]:
 
 
 def hsm_compiler_options() -> dict[str, bool] | None:
-    """Select direct HSM execution unless the user chose a CPU runtime.
+    """Select the measured CPU thunk runtime unless the user chose a runtime.
 
-    Both selected actions and catalogues avoid per-operation dispatch. Explicit
-    HLO pass selection remains unchanged; an explicit CPU runtime flag controls
-    both operations.
+    Initialization, selected updates and inspection share this runtime policy.
+    Explicit HLO pass selection remains unchanged; an explicit CPU runtime flag
+    controls every operation instead of this default.
 
     Returns:
         The HSM backend option, or None to inherit an explicit runtime.
@@ -47,7 +47,9 @@ def hsm_compiler_options() -> dict[str, bool] | None:
     names = _flag_names(os.environ.get("XLA_FLAGS", ""))
     if "--xla_cpu_use_thunk_runtime" in names:
         return None
-    return {"xla_cpu_use_thunk_runtime": False}
+    # The thunk runtime reduces cold compilation while retaining the measured
+    # complete-turn advantage over the frozen Python reference.
+    return {"xla_cpu_use_thunk_runtime": True}
 
 
 def configure_compiler() -> None:
@@ -58,7 +60,7 @@ def configure_compiler() -> None:
     directories, including empty values, and inherited compiler flags verbatim.
     Default CPU execution to one worker unless PJRT_NPROC or NPROC is provided.
     An explicit pass policy suppresses added environment flags. Otherwise retain
-    explicit compiler choices while defaulting to sixteen compilation partitions,
+    explicit compiler choices while defaulting to 64 compilation partitions,
     backend optimization level one, and no pre-register-allocation scheduler.
     Repeated calls leave the same environment across every computation mode.
 

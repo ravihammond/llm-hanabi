@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from rl.hsm_profiler import compilation
-from rl.conventions.h_group import semantic_model
+from rl.conventions.h_group import profiler_evidence
 
 
 def test_initializer_compiles_the_canonical_operation_for_its_authority(monkeypatch):
@@ -127,7 +127,7 @@ def test_boundary_compilation_finishes_each_build_before_preparing_the_next(monk
         # Identify the two public operations at the external compiler boundary.
         if operation is machine.step_selected:
             return selected
-        assert operation.func is semantic_model.evaluate_catalogue_profiled
+        assert operation.func is profiler_evidence.evaluate_catalogue_profiled
         return catalogue
 
     monkeypatch.setattr(compilation.jax, "jit", prepare)

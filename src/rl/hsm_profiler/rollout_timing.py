@@ -20,8 +20,9 @@ import jaxmarl
 import numpy as np
 
 from rl.game import game_seed
+from rl.game.authority_state import normalize_authority
 from rl.hsm_profiler.performance import PerformanceMetrics, synchronized_call
-from rl.conventions.h_group import batching
+from rl.conventions.h_group import workers
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
@@ -52,7 +53,7 @@ def _reset_games(environment: Any, seeds: tuple[int, ...]) -> Any:
     # Turn each Game Seed into its reset key, preserving the input order.
     keys = jnp.stack([game_seed.key_from_game_seed(seed) for seed in seeds])
     _, authority = jax.vmap(environment.reset)(keys)
-    return authority
+    return normalize_authority(authority)
 
 
 def _selected_legality(
@@ -267,6 +268,7 @@ def _step_authority(
     """
 
     # Split each game's random key and step the game engine with its selected action.
+    authority = normalize_authority(authority)
     split_keys = jax.vmap(jax.random.split)(rng)
     rng, step_keys = split_keys[:, 0], split_keys[:, 1]
     _, stepped, _, done, _ = jax.vmap(environment.step_env)(
@@ -274,7 +276,7 @@ def _step_authority(
         authority,
         boundary_inspection.environment_actions(environment, acting_roster, selected),
     )
-    after = batching.select_lanes(active, stepped, authority)
+    after = workers.select_lanes(active, normalize_authority(stepped), authority)
     return after, done["__all__"], rng
 
 

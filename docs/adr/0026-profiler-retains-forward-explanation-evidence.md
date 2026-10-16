@@ -2,6 +2,9 @@
 status: accepted
 amends:
   - "0025"
+amended_by:
+  - "0029"
+  - "0032"
 ---
 
 # Profiler Retains Forward Explanation Evidence
@@ -13,18 +16,19 @@ rule and meaning facts needed to explain its final masks, but the original
 projection discarded them.
 
 Boundary Catalogue Inspection may use a profiler-only rich projection of the
-same `_classify_action_matrix` call. The projection retains bounded current
+same shared classification calculation. The projection retains bounded current
 facts used by that call: per-rule Follow and Violation masks; discard targets
 and checks; clue focus, routes, checks, and focused meanings;
 and capacity-overflow evidence. Current persistent meaning masks may also be
 projected into reader-facing card-belief labels. These are forward-HSM facts,
-not claims of parity with the archived exact solver.
+not the output of a separate diagnostic solver.
 
 The narrow interfaces remain unchanged. `evaluate_actions` still returns only
 `HSMClassification`, and `step_selected` still returns only `HSMUpdate` plus
 the next bounded state. Training cannot request, carry, or receive profiler
-evidence. The profiler projection invokes `_classify_action_matrix` exactly
-once and cannot rerun semantic evaluation for presentation.
+evidence. The profiler projection consumes the same classification evidence
+and cannot rerun semantic evaluation for presentation. ADR 0032 specifies the
+current bounded calculation and explicit diagnostic output profile.
 
 Clue evidence includes a private Minimum Value Boolean independent of final
 Follow. Both human and JSON reports expose that same universally reduced value
@@ -39,7 +43,7 @@ including on known-Trash discards and after Early Game. A tick records truth,
 not permission to discard. Targets and checks come from the same calculation
 that determines Follow.
 
-Boundary JSON schema version 11 retains `early_game_active` and
+The original boundary JSON schema version 11 retains `early_game_active` and
 `actions_available` as Booleans, with no companion availability count or list
 of action IDs. It retains the removal of `early_game_blocked`,
 `finesse_available`, and `save_available`. A finesse block is instead taken
@@ -47,7 +51,8 @@ from the existing `FINESSE_RESPONSE` violation evidence for that action.
 Human and JSON reports expose this overriding reason while keeping factual
 meanings such as Direct or Chop independent of final Follow.
 
-The `hsm-profiler-boundary-v11` report publishes one canonical semantic
+ADR 0029 updates the current snapshot to `hsm-profiler-boundary-v12` while
+preserving these semantic fields. The report publishes one canonical semantic
 `result.snapshot` before formatting. It contains observer-relative hands,
 stable card coordinates, physical and literal facts, Grounded and concrete
 meaning sets, paired conditions, public board facts, and the complete action
@@ -108,7 +113,7 @@ Each canonical snapshot card may additionally contain a nonempty
 the observer; the card supplies its stable identity and current seat and hand
 slot. A missing field means an empty observation set. Every certified nonempty
 observation is recorded, including when the owner already has an established
-finesse. The optional field retains `hsm-profiler-boundary-v11`.
+finesse. The optional field belongs to the canonical snapshot schema.
 
 Game capture records this same canonical snapshot, and the approved-game
 verifier compares it in full. Observation evidence is not published in a
@@ -120,13 +125,13 @@ identical, and neither approved fixtures nor the verifier are changed to hide
 those differences.
 
 These observations certify a finesse supplier from the outer observer's
-information. The shared complete-explanation calculation combines independent
-connection evidence within each feasible explanation, then requires agreement
-across feasible explanations and the selected observer's active variants. A
-feasible explanation without the finesse vetoes certainty; an infeasible
-explanation contributes neither evidence nor a veto. Empty support, incomplete
-traversal, or capacity overflow produces no observation. A matching visible
-card without a retained connection is insufficient.
+information. Shared bounded calculations combine independent connection
+evidence and require agreement across supported local alternatives in that
+observer's scope. A supported alternative without the finesse vetoes certainty;
+a refuted alternative contributes neither evidence nor a veto. Empty support,
+incomplete proof or capacity overflow produces no observation. A matching
+visible card without a retained connection is insufficient. This does not
+require exploration of combinations across clue groups.
 
 The original boundary projection supplies observations through the existing
 profiler call. They add no persistent HSM state or second solver and are
@@ -138,7 +143,7 @@ clue context; an observation does not replace that context.
 
 ADR 0027's deferred-finesse establishment is a real selected-transition rule,
 not an observation-label promotion. When the owner supplies the connection's
-established prerequisite and the complete observer-safe proof establishes the
+established prerequisite and bounded observer-safe evidence establishes the
 remaining original supplier, ordinary retained routes express the owner's
 known obligation. The canonical card then carries its existing `finesse` and
 stage-gated readiness meanings. Gotten status, clue planning, and action
@@ -172,10 +177,10 @@ required response across semantic consumers. The Conditional Finesse logic uses
 fixed array operations without new loops or search; existing update and
 matching loops remain.
 
-ADR 0025's conditional established Play amendment separately permits bounded
-temporary Clue Group combinations inside the shared matching repair. This is
-the only exception to the runtime-search prohibition; the profiler must consume
-its retained results without another evaluation or presentation-specific solve.
+Conditional established Play and response evidence come from ADR 0032's shared
+bounded reductions. There is no exception permitting products of Clue Group
+alternatives; the profiler consumes those results without another evaluation
+or presentation-specific solve.
 
 This amendment does not permit replay-and-solve history, hypothetical
 candidate states or transitions, global MCVP enforcement, hidden-card world search, a

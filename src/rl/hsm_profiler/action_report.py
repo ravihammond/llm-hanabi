@@ -56,6 +56,25 @@ def _action_description(
     return f"Clue {clue} to {names_by_seat[recipient]}"
 
 
+def _fact(source: dict, label: str, path: str, established: bool) -> dict:
+    """Carry one displayed fact's own completion status beside its lower value.
+
+    Args:
+        source: Canonical record containing optional incomplete field paths.
+        label: Reader-facing name of this fact.
+        path: This fact's path within its canonical record.
+        established: Its independently proved lower value.
+
+    Returns:
+        A presentation fact retaining any missing proof on this exact field.
+    """
+    # An empty or false lower value cannot explain whether its proof is complete.
+    fact = {"label": label, "established": established}
+    if path in source.get("unresolved_evidence", ()):
+        fact["unresolved"] = True
+    return fact
+
+
 def _facts(source: dict, fields: tuple[tuple[str, str], ...]) -> tuple[dict, ...]:
     """Pair human labels with the snapshot's established Boolean facts.
 
@@ -68,7 +87,7 @@ def _facts(source: dict, fields: tuple[tuple[str, str], ...]) -> tuple[dict, ...
     """
     # Presentation copies each verdict without reinterpreting its meaning.
     return tuple(
-        {"label": label, "established": source[field]} for label, field in fields
+        _fact(source, label, field, source[field]) for label, field in fields
     )
 
 
@@ -136,7 +155,7 @@ def _play_explanations(
         snapshot, snapshot["observer_seat"], action["action_id"] - hand_size
     )
     readiness = tuple(
-        {"label": label, "established": bool(card["ready"][meaning])}
+        _fact(card, label, f"ready.{meaning}", bool(card["ready"][meaning]))
         for label, meaning in (
             ("Direct", "play"),
             ("Prompt", "prompt"),
@@ -173,6 +192,8 @@ def _focus_facts(action: dict, snapshot: dict) -> tuple[dict, ...]:
         facts.append(
             {"label": f"Card {focus['hand_slot']} ({card['physical_identity']})"}
         )
+    if "focus" in action.get("unresolved_evidence", ()):
+        facts.append({"label": "? UNKNOWN"})
     return tuple(facts) or ({"label": "None"},)
 
 
@@ -195,9 +216,17 @@ def _clue_meaning_facts(action):
     facts = []
     for label, name, identity_key in CLUE_MEANINGS:
         detail = play if name == "play" else ",".join(identities.get(identity_key, ()))
-        fact = {"label": label, "established": action[f"{name}_meaning"]}
+        path = f"{name}_meaning"
+        fact = _fact(action, label, path, action[path])
         if fact["established"] and detail:
             fact["detail"] = detail
+        # A certified meaning can still have additional unresolved identities.
+        keys = ("immediate_play", "delayed_play") if name == "play" else (identity_key,)
+        if fact["established"] and any(
+            f"meaning_identities.{key}" in action.get("unresolved_evidence", ())
+            for key in keys
+        ):
+            fact["incomplete_detail"] = True
         facts.append(fact)
     return tuple(facts)
 
@@ -217,14 +246,15 @@ def _clue_explanations(
     # Build connection labels once and reuse them in the existing display fields.
     relationships = _facts(action, PLAY_ROUTES)
     checks = tuple(
-        {
-            "label": label,
-            "established": (
+        _fact(
+            action, label,
+            f"rules.{field}.follows" if field in ("good_touch", "save_principle") else field,
+            (
                 action["rules"][field]["follows"]
                 if field in ("good_touch", "save_principle")
                 else action[field]
             ),
-        }
+        )
         for label, field in CLUE_CHECKS
         if field != "necessary_save_exception"
     )
@@ -281,11 +311,11 @@ def _action_row(
     explanations, relationships = _action_explanations(action, snapshot, topology)
     blocked = action["rules"]["finesse_response"]["violations"]
     # A competing action keeps its factual meaning while showing finesse priority.
-    if blocked:
+    if blocked or "rules.finesse_response.violations" in action.get("unresolved_evidence", ()):
         explanations += (
             {
                 "heading": "Blocked",
-                "facts": ({"label": "Finesse", "established": True},),
+                "facts": (_fact(action, "Finesse", "rules.finesse_response.violations", blocked),),
             },
         )
     focus = action["focus"][0] if len(action["focus"]) == 1 else None

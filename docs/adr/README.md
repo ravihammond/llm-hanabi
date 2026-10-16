@@ -30,18 +30,22 @@ This directory records durable architectural choices whose reversal would be cos
 | [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted; amended by 0025 | HSM Profiler Omits Illegal Actions |
 | [0023](0023-h-group-has-two-supported-runtime-pathways.md) | Superseded by 0024 | H-Group Has Two Supported Runtime Pathways |
 | [0024](0024-h-group-supports-three-workflows-through-two-semantic-operations.md) | Superseded by 0025 | H-Group Supports Three Workflows Through Two Semantic Operations |
-| [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted; amended by 0026 and 0027 | Forward HSM Replaces Replay-and-Solve Runtime |
-| [0026](0026-profiler-retains-forward-explanation-evidence.md) | Accepted | Profiler Retains Forward Explanation Evidence |
-| [0027](0027-hsm-retains-bounded-observer-variants.md) | Accepted; amended by 0028 | HSM Retains Bounded Observer Variants |
-| [0028](0028-clue-giver-follow-trusts-conventional-meaning.md) | Accepted; amended by 0029 | Clue-Giver Follow Trusts Conventional Meaning |
-| [0029](0029-hsm-keeps-convention-support-internal.md) | Accepted | HSM Keeps Convention Support Internal |
+| [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted; amended by 0026, 0027, 0031, and 0032 | Forward HSM Replaces Replay-and-Solve Runtime |
+| [0026](0026-profiler-retains-forward-explanation-evidence.md) | Accepted; amended by 0029 and 0032 | Profiler Retains Forward Explanation Evidence |
+| [0027](0027-hsm-retains-bounded-observer-variants.md) | Accepted; amended by 0028, 0031, and 0032 | HSM Retains Bounded Observer Variants |
+| [0028](0028-clue-giver-follow-trusts-conventional-meaning.md) | Accepted; amended by 0029 and 0032 | Clue-Giver Follow Trusts Conventional Meaning |
+| [0029](0029-hsm-keeps-convention-support-internal.md) | Accepted; amended by 0031 and 0032 | HSM Keeps Convention Support Internal |
 | [0030](0030-live-profiler-commands-share-a-session-worker.md) | Accepted; implementation pending | Live Profiler Commands Share a Session Worker |
+| [0031](0031-hsm-forbids-combinatorial-runtime-search.md) | Accepted; amended by 0032 | HSM Forbids Combinatorial Runtime Search |
+| [0032](0032-hsm-uses-a-small-jax-convention-tracker.md) | Accepted; implemented | HSM Uses a Small JAX Convention Tracker |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 
 ## Current H-Group documentation
 
-- [Architecture](../reference/h-group-architecture.md)
-- [Runtime contract](../reference/h-group-runtime-contract.md)
-- [`hsm-profiler` CLI](../reference/hsm-profiler-cli.md)
-- [Preset Game Corpus](../reference/hsm-profiler-preset-game-corpus.md)
+- [Current architecture and rules](0032-hsm-uses-a-small-jax-convention-tracker.md)
+- [Work-bound requirement](0031-hsm-forbids-combinatorial-runtime-search.md)
+- [Convention documentation](../h-group/overview.md)
+- [Benchmark commands and accepted measurements](../../tests/support/hgroup_benchmark/README.md)
+
+Run `uv run hsm-profiler --help` for the installed CLI options.

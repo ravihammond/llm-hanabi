@@ -7,29 +7,98 @@ import numpy as np
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import authority as authority_lib
-from rl.conventions.h_group import rule_hierarchy
+from rl.conventions.h_group import profiler_evidence, rule_hierarchy
 from rl.hsm_profiler.snapshot_vocabulary import COLORS, MEANINGS, NOTE_LABELS
 
-ACTION_FACTS = (
-    "known_playable",
-    "focus_good_touch",
-    "focus_bad_touch",
-    "necessary_save_exception",
-    "known_trash",
-    "chop",
-    "trash_before_chop",
-    "direct_route",
-    "prompt_route",
-    "finesse_route",
-    "good_touch",
-    "good_touch_playable",
-    "save_principle",
-    "play_meaning",
-    "five_save_meaning",
-    "two_save_meaning",
-    "critical_save_meaning",
-    "minimum_value",
-)
+ACTION_FACTS = profiler_evidence.ACTION_FACT_NAMES
+
+
+def _evidence_status(fields):
+    """Mark only the requested fields whose proof is incomplete.
+
+    Args:
+        fields: Pairs containing a serialized field path and its completeness.
+
+    Returns:
+        Sparse unresolved paths, or no extra keys for complete evidence.
+    """
+    # Keep proved facts in their usual fields while describing exactly where
+    # an empty set or false lower bound is not a complete negative answer.
+    incomplete = [name for name, complete in fields if not bool(complete)]
+    return {"unresolved_evidence": incomplete} if incomplete else {}
+
+
+def _action_evidence_status(evidence, action_id, is_legal_clue):
+    """Describe incomplete action facts without changing complete snapshots.
+
+    Args:
+        evidence: Same-call host diagnostics and their consumed proof bounds.
+        action_id: Original canonical action column.
+        is_legal_clue: Whether clue-identity fields belong to this action.
+
+    Returns:
+        Sparse field paths for the requested action evidence.
+    """
+    # The inspector supplies a certificate for each lower fact, so a missing
+    # positive answer is never silently presented as an exact negative.
+    complete = evidence.completeness
+    fields = list(zip(ACTION_FACTS, complete.facts[0, action_id]))
+    fields.extend(zip(("focus", "focus_bad_touch_cards", "side_bad_touch_cards"),
+                      complete.references[0, action_id]))
+    for rule in rule_hierarchy.RuleKind:
+        prefix = f"rules.{rule.name.lower()}"
+        fields.append((f"{prefix}.follows", complete.rule_follows[0, action_id, int(rule)]))
+        fields.append((f"{prefix}.violations", complete.rule_violations[0, action_id, int(rule)]))
+    if is_legal_clue:
+        fields.extend((f"meaning_identities.{name}", known) for name, known in zip(
+            evidence.meaning_identities._fields, complete.meaning_identities[0, action_id],
+        ))
+    return _evidence_status(fields)
+
+
+def _card_evidence_status(evidence, seat, slot):
+    """Keep incomplete card meanings distinct from known absent meanings.
+
+    Args:
+        evidence: Same-call host card diagnostics and field completeness.
+        seat: Original current hand owner.
+        slot: Current hand position of the card.
+
+    Returns:
+        Sparse paths for incomplete evidence on this occupied card.
+    """
+    # Each mask lane has its own proof; a proved Play need not hide an unresolved
+    # Finesse, and paired conditions remain attached to their original cards.
+    complete = evidence.completeness.boundary
+    notes = ("grounded",) + tuple(f"meanings.{name}" for name in MEANINGS)
+    fields = list(zip(notes, complete.card_notes[0, seat, slot]))
+    fields.extend((f"ready.{name}", known) for name, known in zip(
+        ("play", "prompt", "finesse"), complete.ready[0, seat, slot],
+    ))
+    fields.extend((name, getattr(complete, field)[0, seat, slot]) for name, field in (
+        ("conditions", "conditions"), ("known_trash", "known_trash"),
+        ("observed_finesse", "observations"), ("note_identities", "note_identities"),
+    ))
+    return _evidence_status(fields)
+
+
+def _boundary_evidence_status(evidence):
+    """Preserve unresolved availability and response evidence at the boundary.
+
+    Args:
+        evidence: Completed host report with boundary completeness.
+
+    Returns:
+        Sparse boundary field paths, leaving complete v12 records unchanged.
+    """
+    # The two response fields share the same original priority proof. Neither
+    # should appear complete when a possible earlier duty remains unsettled.
+    complete = evidence.completeness
+    return _evidence_status((
+        ("actions_available", complete.actions_available[0]),
+        ("required_finesse_cards", complete.boundary.responses[0]),
+        ("prioritized_finesse_card_id", complete.boundary.responses[0]),
+    ))
 
 
 def identity_codes(mask: int) -> list[str]:
@@ -173,7 +242,7 @@ def _observed_finesse_fields(
     """Project certified observer evidence for one occupied card.
 
     Args:
-        masks: Host observation masks, or None when unavailable.
+        masks: Certified host observation masks from the same inspection.
         seat: Physical seat containing the card.
         slot: Current hand position of the card.
 
@@ -181,9 +250,6 @@ def _observed_finesse_fields(
         The observation field when certified identities exist.
     """
     # Read the completed evidence without adding another interpretation.
-    if masks is None:
-        return {}
-
     identities = identity_codes(masks[0, seat, slot])
 
     # Missing fields consistently represent an empty observation set.
@@ -230,6 +296,7 @@ def _hands(
             | _observed_finesse_fields(
                 evidence.observed_finesse_masks, seat, slot
             )
+            | _card_evidence_status(evidence, seat, slot)
             | {
                 "literal_clued": bool(literal_clued[seat, slot]),
             }
@@ -349,7 +416,23 @@ def _action(
             for name in ACTION_FACTS
         },
         **_clue_identity_fields(evidence, action_id, legal and action_id in clue_actions),
+        **_action_status(result, action_id),
+        **_action_evidence_status(evidence, action_id, legal and action_id in clue_actions),
     }
+
+
+def _action_status(result: Any, action_id: int) -> dict[str, bool]:
+    """Retain missing proof without adding fields to complete action records.
+
+    Args:
+        result: Completed host classification with shaped unresolved status.
+        action_id: Original canonical action column.
+
+    Returns:
+        A sparse unresolved flag, or no additional fields for a complete result.
+    """
+    # Exact neutral results remain distinct from actions whose proof is unfinished.
+    return {"unresolved": True} if bool(result.unresolved[0, action_id]) else {}
 
 
 def _referenced_cards(card_ids: Any, references: dict) -> list[dict]:
@@ -456,4 +539,5 @@ def project_snapshot(
             if int(evidence.prioritized_finesse_card_id[0]) >= 0
             else None
         ),
+        **_boundary_evidence_status(evidence),
     }

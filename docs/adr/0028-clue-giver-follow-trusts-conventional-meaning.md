@@ -2,6 +2,9 @@
 status: accepted
 amends:
   - "0027"
+amended_by:
+  - "0029"
+  - "0032"
 ---
 
 # Clue-Giver Follow Trusts Conventional Meaning
@@ -18,7 +21,9 @@ following clue retains every supported explanation. If any explanation
 survives, sibling interpretations with no supported explanation are removed.
 Literal-only fallback remains when that observer has no supported explanation.
 Incomplete proofs remain explicit failures, never evidence for elimination.
-Variant bounds, exact membership, and atomic capacity failure remain unchanged.
+Original supplier membership and atomic capacity failure remain explicit.
+ADR 0032 defines the current per-clue arrays and bounded support rules; this
+trust decision does not require complete exploration across clue groups.
 
 Connecting-card selection keeps owner possibility, existing Play permission,
 and giver proof separate. A supported clued possibility for the missing
@@ -47,7 +52,7 @@ An existing unresolved Play relationship may supply a recipient-only
 alternative. A new Prompt from Save or Good Touch evidence still needs the
 ordinary giver proof; a hypothetical positive identity alone cannot create
 that obligation.
-Child interpretations inherit their parent's original candidate possibilities
+Clue alternatives inherit their original candidate possibilities
 and Play permissions. Real clue information can remove a candidate; a
 hypothetical guard cannot erase an earlier Prompt attempt to select a later
 card or invent a Finesse instead.

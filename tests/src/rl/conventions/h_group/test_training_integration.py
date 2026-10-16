@@ -43,6 +43,7 @@ def test_runtime_projects_metrics_only_to_acting_roster_players() -> None:
         jnp.asarray([True, False]),
         jnp.asarray([False, True]),
         jnp.asarray([False, True]),
+        jnp.asarray([False, False]),
     )
 
     metrics = runtime.project_acting_metrics(
@@ -59,6 +60,28 @@ def test_runtime_projects_metrics_only_to_acting_roster_players() -> None:
         [0.0, 0.0],
         [1.0, 0.0],
     ]
+
+
+@pytest.mark.jax
+def test_runtime_reports_unresolved_evidence_separately_from_violations():
+    """An unproved verdict is visible in training without becoming a penalty."""
+    # Two real reset games share the same training metric path. Only the second
+    # selected action is a violation; the first still needs semantic evidence.
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    keys = jax.random.split(jax.random.PRNGKey(3), 2)
+    _, authority = jax.vmap(environment.reset)(keys)
+    runtime = h_group.HGroupRuntime.from_environment(environment)
+    update = h_group.HSMUpdate(
+        runtime.initialize(authority), jnp.asarray([False, False]),
+        jnp.asarray([False, True]), jnp.asarray([False, False]),
+        jnp.asarray([True, False]),
+    )
+    metrics = runtime.project_acting_metrics(update, jnp.asarray([1, 0], jnp.int32))
+
+    assert metrics["hsm_unresolved"].tolist() == [[0.0, 1.0], [0.0, 0.0]]
+    assert metrics["hsm_violation"].tolist() == [[0.0, 0.0], [1.0, 0.0]]
+    assert metrics["hsm_follow"].tolist() == [[0.0, 0.0], [0.0, 0.0]]
+    assert metrics["hsm_capacity_overflow"].tolist() == [[0.0, 0.0], [0.0, 0.0]]
 
 
 @pytest.mark.jax

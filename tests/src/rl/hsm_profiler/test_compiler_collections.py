@@ -210,10 +210,10 @@ def test_compiler_cleanup_finishes_inside_measured_preparation(compiler_context,
 @pytest.mark.parametrize(
     "flags, expected",
     (
-        ("", {"xla_cpu_use_thunk_runtime": False}),
+        ("", {"xla_cpu_use_thunk_runtime": True}),
         ('--xla_dump_to="/tmp/--xla_cpu_use_thunk_runtime=trace output"',
-         {"xla_cpu_use_thunk_runtime": False}),
-        ("--xla_enable_hlo_passes_only=algsimp", {"xla_cpu_use_thunk_runtime": False}),
+         {"xla_cpu_use_thunk_runtime": True}),
+        ("--xla_enable_hlo_passes_only=algsimp", {"xla_cpu_use_thunk_runtime": True}),
         ("--xla_cpu_use_thunk_runtime=true", None),
         ("--xla_cpu_use_thunk_runtime false", None),
         ("--xla_cpu_use_thunk_runtime=", None),
@@ -222,7 +222,7 @@ def test_compiler_cleanup_finishes_inside_measured_preparation(compiler_context,
 def test_hsm_backends_preserve_explicit_runtime_choice(
     compiler_context, monkeypatch, entry, flags, expected,
 ):
-    """Use direct execution for both operations without a user runtime override.
+    """Default both operations to the thunk runtime while honoring user choices.
 
     Args:
         compiler_context: Real compiler wrappers with observable backend endpoints.

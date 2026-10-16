@@ -7,6 +7,36 @@ import jax.numpy as jnp
 from rl.training.training_metrics import log_convention_metrics, log_global_metrics
 
 
+def test_global_metrics_logs_unresolved_hsm_evidence_without_changing_costs(monkeypatch):
+    """Keep unfinished HSM evidence visible beside the established violation cost.
+
+    Args:
+        monkeypatch: Fixture replacing only the external logging destination.
+    """
+    # The completed rollout already separates unresolved evidence from costs.
+    # Publishing it must preserve that distinction for the training dashboard.
+    payloads = []
+    monkeypatch.setattr("rl.training.training_metrics.wandb.log", payloads.append)
+    metrics = {
+        "returned_episode_returns": jnp.asarray(1.0),
+        "loss": {"total_loss": jnp.asarray(0.5)},
+        "hsm_follow": jnp.asarray(0.25),
+        "hsm_violation": jnp.asarray(0.125),
+        "hsm_unresolved": jnp.asarray(0.5),
+        "hsm_capacity_overflow": jnp.asarray(0.0),
+        "constraint_selected_objective": jnp.asarray(0.125),
+    }
+    log_global_metrics(metrics, 1, 0.0, 0.0, 0)
+
+    # These are the original summaries, not a newly inferred violation rate.
+    payload = payloads[0]
+    assert payload["0/hsm_follow"] == 0.25
+    assert payload["0/hsm_violation"] == 0.125
+    assert payload["0/hsm_unresolved"] == 0.5
+    assert payload["0/hsm_capacity_overflow"] == 0.0
+    assert payload["0/constraint_selected_objective"] == 0.125
+
+
 def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
     """Check global metrics logs rcpo controller internals.
 

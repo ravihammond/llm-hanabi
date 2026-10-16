@@ -36,20 +36,22 @@ def _milliseconds(value: float) -> str:
 def _fact_text(fact: dict[str, object]) -> str:
     """Format a fact label with its recorded status.
 
-    Return the label alone when the fact has no established field. Otherwise
-    add a check for true, a cross for false, or a dash for None, using the
-    status already stored in the report.
+    Keep missing proof visible. Completed facts receive a check for true,
+    a cross for false, or a dash for an unspecified status.
 
     Args:
         fact: A mapping with label and optionally established. The latter is
             a Boolean or None for an unspecified status. Optional detail comes
             from the canonical identity sets and accompanies positive facts.
+            Missing proof and incomplete identity details have separate flags.
 
     Returns:
         The label alone when no status is present, otherwise the label with
-        a check, cross, or dash for true, false, or None respectively.
+        its recorded status and any incomplete-evidence marker.
     """
     # Preserve the difference between a label and an established fact.
+    if fact.get("unresolved") and not fact.get("established"):
+        return f"{fact['label']} ? UNKNOWN"
     if "established" not in fact:
         return str(fact["label"])
     established = fact["established"]
@@ -58,6 +60,8 @@ def _fact_text(fact: dict[str, object]) -> str:
     # Only a positive meaning carries identities; crosses stay compact.
     detail = fact.get("detail") if established else None
     suffix = f" ({detail})" if detail else ""
+    if fact.get("unresolved") or fact.get("incomplete_detail"):
+        suffix += " (incomplete)"
     return f"{fact['label']} {'✓' if established else '✗'}{suffix}"
 
 
@@ -125,7 +129,10 @@ def _note_lines(
     label = note["label"]
     if note.get("observation"):
         label = f"Finesse ({names_by_seat[observer_seat]}’s observation)"
-    line = f"{label}: {note['possibilities']}"
+    possibilities = note["possibilities"]
+    if note.get("unresolved"):
+        possibilities = f"{possibilities} (incomplete)" if possibilities else "? UNKNOWN"
+    line = f"{label}: {possibilities}"
     condition = note.get("condition")
     if condition is not None:
         line += f" if {snapshot_display.finesse_condition_text(condition, names_by_seat)}"
@@ -168,7 +175,7 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
 
 
 def _card_state_lines(card: dict) -> list[str]:
-    """Display a positive clue marker and nonempty ready meanings.
+    """Display positive clue marks and readiness without hiding missing proof.
 
     Args:
         card: Transient card row carrying canonical status and ready values.
@@ -180,9 +187,16 @@ def _card_state_lines(card: dict) -> list[str]:
     lines = ["  Clued ✓"] if card["literal_clued"] else []
 
     # Waiting meanings above remain intact while exact ready identities are shown.
+    incomplete = set(card.get("unresolved_evidence", ()))
     for meaning, identities in card["ready"].items():
-        if identities:
-            lines.append(f"  Ready {meaning.title()}: {','.join(identities)}")
+        missing = f"ready.{meaning}" in incomplete
+        if identities or missing:
+            text = ",".join(identities)
+            if missing:
+                text = f"{text} (incomplete)" if text else "? UNKNOWN"
+            lines.append(f"  Ready {meaning.title()}: {text}")
+    if "known_trash" in incomplete:
+        lines.append("  Known trash: ? UNKNOWN")
     return lines
 
 
@@ -190,7 +204,7 @@ def _action_lines(report: report_lib.BoundaryReport) -> list[str]:
     """Format the legal actions and their explanations.
 
     Visit actions in their stored display order and separate action groups
-    with blank lines. Add overflow, Follow, or Violation status where
+    with blank lines. Add overflow, Unknown, Follow, or Violation status where
     present, then print each action's explanation headings and facts.
 
     Args:
@@ -215,6 +229,9 @@ def _action_lines(report: report_lib.BoundaryReport) -> list[str]:
         suffix = ""
         if action["capacity_overflow"]:
             suffix = "  ⚠ CAPACITY OVERFLOW"
+        elif action.get("unresolved", False):
+            # Missing proof remains visible instead of looking exactly neutral.
+            suffix = "  ? UNKNOWN"
         elif action["follows"]:
             suffix = "  ✓ FOLLOWS"
         elif action["violations"]:

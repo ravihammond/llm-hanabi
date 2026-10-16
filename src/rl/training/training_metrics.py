@@ -72,14 +72,14 @@ def _controller_method_name(method_code):
 
 
 def _constraint_metrics(metric, process_id):
-    """Select existing constraint and controller fields for logging.
+    """Select existing constraint, HSM status and controller fields for logging.
 
     Args:
         metric: Numerical metrics emitted by the completed training update.
         process_id: Process/model identifier used in metric keys and plot titles.
 
     Returns:
-        Constraint and controller metric mapping.
+        Constraint, HSM status and controller metric mapping.
     """
 
     # Keep the original field sets before adding the decoded controller method when present.
@@ -96,6 +96,11 @@ def _constraint_metrics(metric, process_id):
         "constraint_balanced_max",
         "constraint_selected_objective",
         "constraint_objective_error",
+        # Unfinished evidence is its own summary and never adds a penalty.
+        "hsm_follow",
+        "hsm_violation",
+        "hsm_unresolved",
+        "hsm_capacity_overflow",
     }
     controller_metric_keys = {
         "lambda_before_update",

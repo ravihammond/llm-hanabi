@@ -19,6 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from rl.evaluation import hanabi_render
+from rl.game.authority_state import normalize_authority
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
@@ -198,11 +199,13 @@ def advance_action(
         )
 
     # Authority accepts the action first; convention violations still advance.
+    authority_state = normalize_authority(authority_state)
     rng, step_key = jax.random.split(rng)
     step = environment.step_env if authority_step is None else authority_step
     _, after, _, _, _ = step(
         step_key, authority_state, environment_actions(environment, roster, action_id)
     )
+    after = normalize_authority(after)
     update = jax.block_until_ready(selected_step(
         hsm_state, batch(authority_state), batch(after),
         jnp.asarray([action_id], dtype=jnp.int32),

@@ -1,14 +1,12 @@
 """Verify canonical semantic facts independently of profiler presentation."""
 
 import dataclasses
-import functools
 import json
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import compilation
 from rl.hsm_profiler import report as report_lib
@@ -113,16 +111,18 @@ def test_compiled_catalogue_owns_canonical_actions_and_preserves_evidence(
     )
     actual = executable(runtime.state, authority, legal[None])
 
-    # The general evaluator independently receives the complete explicit query.
-    evaluate = jax.jit(functools.partial(
-        semantic_model.evaluate_actions_profiled, topology=runtime.topology
-    ))
+    # Training's public evaluator receives the complete explicit query, while
+    # inspection alone retains diagnostic fields beside the same verdicts.
+    evaluate = jax.jit(runtime.machine.evaluate_actions)
     expected = evaluate(runtime.state, authority, runtime.action_ids, legal[None])
     assert actual.result.follows.shape == (1, action_count)
     assert not bool(jnp.any(actual.result.follows & ~legal[None]))
     assert not bool(jnp.any(actual.result.violations & ~legal[None]))
-    for left, right in zip(jax.tree.leaves(expected), jax.tree.leaves(actual)):
+    for left, right in zip(jax.tree.leaves(expected), jax.tree.leaves(actual.result)):
         assert jnp.array_equal(left, right)
+    assert actual.evidence.rule_follows.shape == (1, action_count, 8)
+    assert actual.evidence.rule_violations.shape == (1, action_count, 8)
+    assert actual.evidence.focus_card_ids.shape[:2] == (1, action_count)
 
 
 @pytest.mark.jax

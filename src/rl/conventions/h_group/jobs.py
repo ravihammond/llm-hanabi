@@ -1,0 +1,470 @@
+"""Run homogeneous convention questions in bounded parallel worker tiles."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
+from . import work_counts
+
+
+def _gather_games(tree, indices):
+    """Gather only the games needed by one worker tile.
+
+    Args:
+        tree: Batched immutable state or authority arrays.
+        indices: Valid game indices for this tile, including harmless padding.
+
+    Returns:
+        The same record shape with a bounded worker axis in place of games.
+    """
+    # Gathering happens inside the tile loop, so whole batches are never copied
+    # once per requested calculation.
+    def gather(array):
+        """Read this tile's rows from one batched field."""
+        # Every numerical field shares the leading game coordinate.
+        return array[indices]
+
+    return jax.tree.map(gather, tree)
+
+
+def _store_answers(answers, indices, tile_answers):
+    """Restore compact worker answers to their original game positions.
+
+    Args:
+        answers: Result record with one row per original game.
+        indices: Original game indices; padded entries equal the batch length.
+        tile_answers: Completed bounded worker result record.
+
+    Returns:
+        The result record with real jobs stored and padded writes dropped.
+    """
+    # A padded destination lies outside the result instead of aliasing game zero.
+    def store(array, updates):
+        """Scatter one field while dropping every padded destination."""
+        # Each real game occurs once in this selected-question queue.
+        return array.at[indices].set(updates, mode="drop")
+
+    return jax.tree.map(store, answers, tile_answers)
+
+
+def selected_clues(state, authority_state, action_ids, legal, topology, *, record_work=False):
+    """Prepare original clue plans only for games whose selected move is a clue.
+
+    Args:
+        state: Ready immutable state for every game in the batch.
+        authority_state: Original public authority boundary.
+        action_ids: Canonical selected action IDs [B].
+        legal: Original authority legality [B].
+        topology: Fixed player and action dimensions.
+        record_work: Static profiler switch; normal training allocates no counters.
+
+    Returns:
+        One compact clue plan per game; other games have empty plans.
+    """
+    # Job count is bounded by B. Different action branches never cause ordinary
+    # play lanes to pay for hypothetical clue matchings in a mixed batch.
+    batch = action_ids.shape[0]
+    # A selected clue prepares every observer-owner pair within this tile.
+    width = min(128 // (topology.num_players ** 2), batch)
+    active = authority.decode_clue(
+        state, authority_state, action_ids, legal, topology).active
+    indices = jnp.nonzero(active, size=batch, fill_value=batch)[0]
+    indices = jnp.pad(indices, (0, (-batch) % width), constant_values=batch)
+    waves = (active.sum() + width - 1) // width
+    empty = clue_rules.empty_plan(batch, topology)
+
+    def run_tile(wave, carry):
+        """Evaluate one parallel wave of actual clue questions."""
+        # Invalid input rows are masked before evaluation and dropped on output.
+        answers, work = carry
+        jobs = jax.lax.dynamic_slice_in_dim(indices, wave * width, width)
+        safe = jnp.minimum(jobs, batch - 1)
+        result = clue_rules.analyze(
+            _gather_games(state, safe), _gather_games(authority_state, safe),
+            action_ids[safe], legal[safe] & (jobs < batch), topology)
+        tile = work_counts.empty(width) if record_work else None
+        tile = work_counts.record(tile, jobs < batch, "selected", topology.num_players)
+        return _store_answers(answers, jobs, result), work_counts.scatter(work, jobs, tile)
+
+    work = work_counts.empty(batch) if record_work else None
+    result, work = jax.lax.fori_loop(0, waves, run_tile, (empty, work))
+    return (result, work) if record_work else result
+
+
+class ActorAnswers(NamedTuple):
+    """Return requested clue verdicts beside one shared availability answer."""
+
+    clues: hsm_types.HSMClassification
+    available: jax.Array
+    incomplete: jax.Array
+
+
+class ProfiledActorAnswers(NamedTuple):
+    """Extend the queue's result only for an explicit inspection compilation."""
+
+    clues: hsm_types.HSMClassification
+    available: jax.Array
+    incomplete: jax.Array
+    diagnostics: action_diagnostics.ActionDiagnostics
+
+
+class CatalogueAnswers(NamedTuple):
+    """Return a complete action catalogue without any boundary-note preparation."""
+
+    classification: hsm_types.HSMClassification
+    diagnostics: action_diagnostics.ActionDiagnostics
+    actions_available: jax.Array
+    incomplete: jax.Array
+
+
+class QuestionProgress(NamedTuple):
+    """Remember distinct completed clues without retaining candidate reports."""
+
+    seen: jax.Array
+    answers: ActorAnswers
+    work: work_counts.GraphWork | None = None
+
+
+def _legal_clues(state, authority_state, topology):
+    """Read public legality for the finite canonical clue catalogue.
+
+    Args:
+        state: Original current stable-card registry.
+        authority_state: Physical authority with recipient cards visible to actor.
+        topology: Fixed standard game geometry.
+
+    Returns:
+        Legal color/rank clue flags [B, 10 * (P - 1)].
+    """
+    # Every target is a different seat from the giver. Reading these physical
+    # hands determines public clue touches without reading the giver's cards.
+    width = 5 * (topology.num_players - 1)
+    codes = jnp.arange(2 * width)
+    giver = jnp.argmax(authority_state.cur_player_idx, axis=-1)
+    target = (giver[:, None] + 1 + (codes % width) // 5) % topology.num_players
+    identities = jnp.arange(hsm_types.NUM_IDENTITIES)
+    member = jnp.where(codes[:, None] < width, identities // 5, identities % 5)
+    masks = authority.pack_identities(member == (codes % 5)[:, None])
+    games = jnp.arange(giver.shape[0])[:, None]
+    physical = authority.pack_identities(authority_state.player_hands)
+    present = state.hand_card_ids[games, target] >= 0
+    touches = jnp.any(present & ((physical[games, target] & masks[None, :, None]) != 0), -1)
+    enabled = ~authority_state.terminal & (authority_state.info_tokens.sum(-1) > 0)
+    return touches & enabled[:, None]
+
+
+def _requested_clues(action_ids, legal, possible, topology):
+    """Deduplicate legal clue requests while preserving their caller columns.
+
+    Args:
+        action_ids: Original requested canonical actions [B, A].
+        legal: Independent authority legality for those columns [B, A].
+        possible: Physically legal canonical clues [B, C].
+        topology: Fixed hand size and player count.
+
+    Returns:
+        Boolean requested membership [B, C] for the distinct clue jobs.
+    """
+    # This small action-index comparison creates no interpretation products.
+    # Repeated IDs share their calculation; each output later keeps its own gate.
+    canonical = 2 * topology.hand_size + jnp.arange(possible.shape[-1])
+    requested = jnp.any(legal[..., None] & (action_ids[..., None] == canonical), axis=1)
+    return requested & possible
+
+
+def _initial_answers(state, authority_state, action_ids, needed, topology, profile):
+    """Answer original permitted plays before preparing any clue questions.
+
+    Args:
+        state: Original cached knowledge and response priorities.
+        authority_state: Original public game boundary.
+        action_ids: Requested action matrix, used only for output shape.
+        needed: Games requiring Early Game alternative existence.
+        topology: Fixed standard hand dimensions.
+        profile: Static inspection flag; false keeps the training result narrow.
+
+    Returns:
+        Empty requested clue fields and any existing play witness or failure.
+    """
+    # A permitted play settles availability, but requested clues still need
+    # their own answers. Neither operation changes the original state.
+    batch, hand = action_ids.shape[0], topology.hand_size
+    plays = jnp.broadcast_to(jnp.arange(hand, 2 * hand), (batch, hand))
+    permitted = card_rules.classify_plays(state, authority_state, plays,
+        jnp.broadcast_to(needed[:, None], plays.shape), topology)
+    available = jnp.any(permitted.follows, -1)
+    incomplete = jnp.any(permitted.unresolved | permitted.capacity_overflow, -1)
+    empty = jnp.zeros(action_ids.shape, jnp.bool_)
+    classification = hsm_types.HSMClassification(empty, empty, empty, empty)
+    if profile:
+        return ProfiledActorAnswers(classification, available, incomplete,
+            action_diagnostics.empty(action_ids.shape, hand))
+    return ActorAnswers(classification, available, incomplete)
+
+
+def _remaining_questions(progress, requested, possible, needed):
+    """Prefer requested clues before extending an unanswered availability query.
+
+    Args:
+        progress: Visited clue IDs and accumulated compact answers.
+        requested: Distinct requested clue membership per game.
+        possible: Publicly legal clue membership per game.
+        needed: Games whose discard requires alternative-action existence.
+
+    Returns:
+        Legal unseen clue jobs, with at most forty candidates per five-player game.
+    """
+    # Requested clues may themselves settle availability. Evaluate them first;
+    # a witness then avoids extra clues without skipping any requested answer.
+    explicit = requested & ~progress.seen
+    searching = needed & ~progress.answers.available
+    alternatives = ~progress.seen & possible & searching[:, None]
+    return jnp.where(jnp.any(explicit, -1)[:, None], explicit, alternatives)
+
+
+def _store_requested(previous, verdict, action_ids, legal, selected, enabled):
+    """Publish one distinct clue answer into every matching requested column.
+
+    Args:
+        previous: Requested classification arrays [B, A].
+        verdict: Current compact worker verdict arrays [B].
+        action_ids: Canonical requested action IDs [B, A].
+        legal: Separate authority legality flags for each requested column.
+        selected: Canonical clue IDs evaluated in this worker wave [B].
+        enabled: Real jobs in the wave, excluding finished and padded games.
+
+    Returns:
+        Updated requested arrays with duplicate and illegal columns preserved.
+    """
+    # An illegal duplicate never inherits the legal duplicate's answer.
+    destination = legal & enabled[:, None] & (action_ids == selected[:, None])
+
+    def publish(old, new):
+        """Write one verdict field into only its original legal request columns."""
+        # Unrelated plays, discards and NOOP columns remain neutral here.
+        mask = destination.reshape(destination.shape + (1,) * (old.ndim - 2))
+        return jnp.where(mask, new[:, None], old)
+
+    return jax.tree.map(publish, previous, verdict)
+
+
+def _question_wave(actor, authority_state, action_ids, legal, progress, pending, topology, profile):
+    """Evaluate one distinct candidate per game against the shared actor bank.
+
+    Args:
+        actor: One prepared prospective actor context for each tiled game.
+        authority_state: Corresponding original physical authorities.
+        action_ids: Requested canonical actions in original caller order.
+        legal: Independent legality of the requested columns.
+        progress: Already completed questions and compact answers.
+        pending: Legal unseen clue candidates for this wave.
+        topology: Static hand and player geometry.
+        profile: Static flag selecting an inspection-only compact result.
+
+    Returns:
+        Progress after at most one homogeneous clue job per tiled game.
+    """
+    # Different games may choose different action IDs in the same parallel
+    # operation. No state or retained bank is gathered again for a candidate.
+    enabled = jnp.any(pending, -1)
+    code = jnp.argmax(pending, axis=-1)
+    selected = code + 2 * topology.hand_size
+    arguments = (actor.state, authority_state, selected, enabled, topology,
+                 actor.prepared, actor.original_ready)
+    if profile:
+        verdict, value, diagnostic = clue_rules.inspect_prepared(*arguments)
+    else:
+        verdict, value = clue_rules.evaluate_prepared(*arguments)
+    clues = _store_requested(progress.answers.clues, verdict,
+                              action_ids, legal, selected, enabled)
+    available = progress.answers.available | (verdict.follows & value)
+    incomplete = progress.answers.incomplete | verdict.unresolved | verdict.capacity_overflow
+    games = jnp.arange(code.shape[0])
+    seen = progress.seen.at[games, code].set(progress.seen[games, code] | enabled)
+    answers = progress.answers._replace(clues=clues, available=available, incomplete=incomplete)
+    if profile:
+        diagnostic = _store_requested(answers.diagnostics, diagnostic,
+            action_ids, legal, selected, enabled)
+        answers = answers._replace(diagnostics=diagnostic)
+    work = work_counts.record(progress.work, enabled, "candidate", topology.num_players)
+    return QuestionProgress(seen, answers, work)
+
+
+def _actor_questions(state, authority_state, action_ids, legal, needed,
+                     possible, requested, active, initial, topology, profile, record_work):
+    """Prepare one actor context and answer all its bounded distinct questions.
+
+    Args:
+        state: Original states for a bounded tile of independent games.
+        authority_state: Corresponding physical game authorities.
+        action_ids: Requested canonical actions for each tiled game.
+        legal: Independent legality flags for those caller columns.
+        needed: Games requiring alternative-action existence.
+        possible: Publicly legal canonical clue membership.
+        requested: Distinct requested canonical clue membership.
+        active: Real queued games, excluding harmless padded rows.
+        initial: Original play witnesses and empty clue classification fields.
+        topology: Static standard game geometry.
+        profile: Static flag preserving training's narrow result arrays.
+        record_work: Static switch retaining actual worker queue counts.
+
+    Returns:
+        Compact requested answers and shared availability flags for this tile.
+    """
+    # Support, original permissions and four SELF stages are prepared once.
+    actor = prospective.prepare_actor(state, authority_state, active, topology)
+    requested, possible = requested & active[:, None], possible & active[:, None]
+    needed &= active
+    initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
+    work = work_counts.empty(active.shape[0]) if record_work else None
+    work = work_counts.record(work, active, "actor", topology.num_players)
+    progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
+
+    def pending(carry):
+        """Stop after every needed clue or the explicit finite action bound."""
+        # Each active game consumes a distinct unseen clue at every wave.
+        number, current = carry
+        remaining = _remaining_questions(current, requested, possible, needed)
+        return (number < possible.shape[-1]) & jnp.any(remaining)
+
+    def evaluate(carry):
+        """Run the next parallel clue wave using unchanged original contexts."""
+        number, current = carry
+        remaining = _remaining_questions(current, requested, possible, needed)
+        current = _question_wave(actor, authority_state, action_ids, legal,
+                                  current, remaining, topology, profile)
+        return number + 1, current
+
+    _, progress = jax.lax.while_loop(pending, evaluate, (jnp.int32(0), progress))
+    return progress.answers, progress.work
+
+
+def _dispatch_questions(state, authority_state, action_ids, legal, needed, topology,
+                        profile, record_work=False):
+    """Share actor clue work between requested verdicts and Early Game discards.
+
+    Args:
+        state: Original ready states for the full batch.
+        authority_state: Original public game authorities.
+        action_ids: Requested canonical actions [B, A], including duplicates.
+        legal: Authority legality for each independent request [B, A].
+        needed: Games whose discard needs alternative-action existence [B].
+        topology: Fixed standard game geometry.
+        profile: Static inspection switch with no rich training output arrays.
+        record_work: Static switch retaining actual worker queue counts.
+
+    Returns:
+        ActorAnswers with clue classifications [B, A], availability [B], and
+        incomplete availability [B]. Other requested action kinds stay neutral.
+    """
+    # Queue each active game once. Its bounded context is reused for every
+    # distinct candidate, rather than replicated across requested action slots.
+    possible = _legal_clues(state, authority_state, topology)
+    requested = _requested_clues(action_ids, legal, possible, topology)
+    initial = _initial_answers(state, authority_state, action_ids, needed, topology, profile)
+    pending = requested | (possible & (needed & ~initial.available)[:, None])
+    active = jnp.any(pending, -1)
+    # Actor-only preparation expands each queued game into P owner scopes.
+    batch = action_ids.shape[0]
+    width = min(128 // topology.num_players, batch)
+    indices = jnp.nonzero(active, size=batch, fill_value=batch)[0]
+    indices = jnp.pad(indices, (0, (-batch) % width), constant_values=batch)
+    waves = (active.sum() + width - 1) // width
+
+    def run_tile(wave, carry):
+        """Gather one game tile once and scatter only its compact answers."""
+        # Padding reads a valid input game but owns no question or output row.
+        answers, work = carry
+        jobs = jax.lax.dynamic_slice_in_dim(indices, wave * width, width)
+        safe = jnp.minimum(jobs, batch - 1)
+        result, tile = _actor_questions(_gather_games(state, safe),
+            _gather_games(authority_state, safe), action_ids[safe], legal[safe],
+            needed[safe], possible[safe], requested[safe], jobs < batch,
+            _gather_games(initial, safe), topology, profile, record_work)
+        return _store_answers(answers, jobs, result), work_counts.scatter(work, jobs, tile)
+
+    work = work_counts.empty(batch) if record_work else None
+    result, work = jax.lax.fori_loop(0, waves, run_tile, (initial, work))
+    result = result._replace(available=result.available & needed,
+        incomplete=result.incomplete & needed & ~result.available)
+    return (result, work) if record_work else result
+
+
+def actor_questions(state, authority_state, action_ids, legal, needed, topology):
+    """Return requested clue verdicts and one shared alternative-action answer.
+
+    Args:
+        state: Original ready states for every game.
+        authority_state: Corresponding public authorities.
+        action_ids: Canonical requested IDs [B, A].
+        legal: Separate legality for every caller column.
+        needed: Games requiring Early Game alternative existence [B].
+        topology: Static standard player and hand geometry.
+
+    Returns:
+        Narrow ActorAnswers without allocating any diagnostic result arrays.
+    """
+    # The profile choice is Python-static, never an expensive per-game branch.
+    return _dispatch_questions(state, authority_state, action_ids, legal,
+                                needed, topology, False)
+
+
+def evaluate_catalogue(state, authority_state, legal_mask, topology):
+    """Inspect every canonical action through the shared actor clue scheduler.
+
+    Args:
+        state: Original cached boundary, unchanged by inspection.
+        authority_state: Corresponding original public authority.
+        legal_mask: Caller-provided canonical authority legality [B, A].
+        topology: Static standard game and action dimensions.
+
+    Returns:
+        CatalogueAnswers with same-call classifications, diagnostic fields and
+        unconditional qualifying-action existence, independent of Early Game.
+    """
+    # All legal clues are requested exactly once. Availability is then reduced
+    # from those same rows, so neither a second queue nor another context is used.
+    actions = jnp.broadcast_to(jnp.arange(legal_mask.shape[-1]), legal_mask.shape)
+    unused = jnp.zeros((actions.shape[0],), jnp.bool_)
+    clues = _dispatch_questions(state, authority_state, actions, legal_mask,
+                                 unused, topology, True)
+    play_facts = card_rules.prepare_plays(state, authority_state, actions, legal_mask, topology)
+    plays = card_rules.classify_prepared_plays(state, play_facts)
+    minimum = clues.diagnostics.facts[..., action_diagnostics.ACTION_FACT_NAMES.index("minimum_value")]
+    available = jnp.any(plays.follows | (clues.clues.follows & minimum), -1)
+    failures = plays.unresolved | plays.capacity_overflow
+    failures |= clues.clues.unresolved | clues.clues.capacity_overflow
+    incomplete = jnp.any(failures, -1) & ~available
+    discard_facts = discard_rules.prepare_discards(state, authority_state, actions, legal_mask, topology)
+    discards = discard_rules.classify_prepared_discards(state, discard_facts, available, incomplete)
+    classification = jax.tree.map(lambda a, b, c: a | b | c, plays, discards, clues.clues)
+    diagnostics = action_diagnostics.merge(clues.diagnostics,
+        action_diagnostics.play(play_facts, plays, topology.hand_size))
+    diagnostics = action_diagnostics.merge(diagnostics,
+        action_diagnostics.discard(discard_facts, discards, available, topology.hand_size))
+    return CatalogueAnswers(classification, diagnostics, available, incomplete)
+
+
+def early_alternatives(state, authority_state, needed, topology, *, record_work=False):
+    """Ask only availability through the same shared actor-question scheduler.
+
+    Args:
+        state: Original ready state for the full batch.
+        authority_state: Original public authorities.
+        needed: Games requiring an alternative-action existence answer [B].
+        topology: Static standard game geometry.
+        record_work: Static profiler switch retaining actual queue counts.
+
+    Returns:
+        Available and unresolved flags [B], with a witness resolving its query.
+    """
+    # Selected discards request no reports, so their output column axis is empty.
+    actions = jnp.zeros((needed.shape[0], 0), jnp.int32)
+    result = _dispatch_questions(state, authority_state, actions,
+        jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work)
+    if record_work:
+        answers, work = result
+        return answers.available, answers.incomplete, work
+    return result.available, result.incomplete

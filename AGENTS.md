@@ -15,14 +15,10 @@
   - the nearest relevant test module or directory
   - at most one explicitly relevant H-Group test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time
 - Do not use repo-wide test targets as the first validation pass.
-- Temporary resource guardrail: aggregate HSM, profiler, and verifier test runs are prohibited until the performance and memory work removes this restriction. During migration this applies to all current and prospective locations:
-  - `tests/obl/obl_train/conventions/h_group/**`
-  - `tests/obl/obl_train/hsm_profiler/**`
-  - `tests/obl/obl_train/hgroup_verifier/**`
+- Temporary resource guardrail: aggregate HSM, profiler, and verifier test runs remain prohibited until the performance and memory work removes this restriction. This applies to:
   - `tests/src/rl/conventions/h_group/**`
   - `tests/src/rl/hsm_profiler/**`
   - `tests/src/rl/hgroup_verifier/**`
-  - Profiler and capture test files currently under `tests/llm_hanabi/`.
 - For these groups, do not run a whole directory, a glob selecting all test files, a loop over every test file, or any broader command that collects those tests.
 - Run at most one explicitly relevant HSM, profiler, or verifier test file, or selected nodes from that file, per pytest process; run only one pytest process at a time. Do not broaden coverage solely because many HSM modules changed.
 - Run JAX verification only if you will run JAX-marked tests or touch code under `src/rl/envs/`:
@@ -34,24 +30,20 @@
   - targeted tests suggest wider regression
   - the user explicitly asks for full regression
 - When broader non-JAX coverage is justified, use:
-  - `uv run pytest tests/ -q -m "not jax" --ignore=tests/obl/obl_train/conventions/h_group --ignore=tests/obl/obl_train/hsm_profiler --ignore=tests/obl/obl_train/hgroup_verifier --ignore=tests/llm_hanabi --ignore=tests/src/rl/conventions/h_group --ignore=tests/src/rl/hsm_profiler --ignore=tests/src/rl/hgroup_verifier`
+  - `uv run pytest tests/ -q -m "not jax" --ignore=tests/src/rl/conventions/h_group --ignore=tests/src/rl/hsm_profiler --ignore=tests/src/rl/hgroup_verifier`
 - While the H-Group resource guardrail is active, do not run `uv run pytest tests/ -q`. The broadest permitted suite is:
-  - `uv run pytest tests/ -q --ignore=tests/obl/obl_train/conventions/h_group --ignore=tests/obl/obl_train/hsm_profiler --ignore=tests/obl/obl_train/hgroup_verifier --ignore=tests/llm_hanabi --ignore=tests/src/rl/conventions/h_group --ignore=tests/src/rl/hsm_profiler --ignore=tests/src/rl/hgroup_verifier`
+  - `uv run pytest tests/ -q --ignore=tests/src/rl/conventions/h_group --ignore=tests/src/rl/hsm_profiler --ignore=tests/src/rl/hgroup_verifier`
 - Docker-backed validation is optional:
   - use Docker commands only when Docker access is explicitly available
 
 ### Approved H-Group regressions
 
-The explicitly authorized RL namespace migration may relocate verifier source
-and tests and update their imports and resource locators without changing
-comparison or replay behavior. The final protected directories are
-`src/rl/hgroup_verifier/` and `tests/src/rl/hgroup_verifier/`, including support and
-approved games. The user-authorized test-tree migration relocates these tests
-and approved games directly under `tests/src/` without changing approved bytes.
-No capture or regeneration is permitted. Read the
-[approved-game instructions](tests/src/rl/hgroup_verifier/approved/AGENTS.md).
-Run `uv run verify-hgroup` after changes under either the old or new
-`conventions/h_group/` source root.
+The verifier, comparator, support and approved games are protected under
+`src/rl/hgroup_verifier/` and `tests/src/rl/hgroup_verifier/`.
+Do not change comparison or replay behavior or approved bytes.
+No capture or regeneration is permitted. The protections below apply to every
+approved game.
+Run `uv run verify-hgroup` after changes under `src/rl/conventions/h_group/`.
 
 - Never create, modify, delete, rename, or regenerate anything under `tests/obl/obl_train/conventions/h_group/approved/`.
 - Never create, modify, delete, rename, or regenerate anything in src/obl/obl_train/verify_hgroup.py or src/obl/obl_train/hgroup_comparison.py.
@@ -108,7 +100,7 @@ Ordinary convention code used by the active constrained-RL PRD lives directly un
 - `src/rl/conventions/*.py`
 - `tests/src/rl/conventions/test_*.py`
 
-The canonical replay-and-solve HSM implementation lives under:
+The canonical bounded forward HSM tracker and its tests live under:
 
 - `src/rl/conventions/h_group/**`
 - `tests/src/rl/conventions/h_group/**`

@@ -70,10 +70,14 @@ def test_hsm_blocker_rejects_every_runtime_edge_class(
 
     # Exercise the supplied loading edge and require the blocker to reject it.
 
-    del edge_class
     completed = _run_without_hsm(source)
 
     assert completed.returncode != 0, completed.stderr
+    if edge_class == "reflective-source":
+        # A missing file or invalid import cannot substitute for a blocked load.
+        marker = f"\tsource\trenamed_semantics\t{HSM_SOURCE_ROOT / 'game_topology.py'}"
+        assert any(line.startswith("HSM access: ") and line.endswith(marker)
+                   for line in completed.stderr.splitlines()), completed.stderr
 
 
 def test_training_triggered_proxy_evaluation_runs_without_hsm() -> None:
@@ -347,31 +351,16 @@ def test_removed_evaluation_live_debug_and_comparison_routes_have_zero_residue()
 
 
 def test_hsm_production_graph_and_physical_sizes_conform() -> None:
-    """The retained HSM graph is acyclic, domain-oriented, and within gates."""
+    """Check domain dependencies alongside the shared strict code-size gate."""
 
-    # Build the HSM graph before checking its existing size and directory constraints.
-
+    # The changed-size command owns the 800/50 code-line limits. This workflow
+    # audit keeps the independent import-graph and domain-folder constraints.
     paths = sorted(HSM_SOURCE_ROOT.rglob("*.py"))
     modules = {_module_name(path) for path in paths}
     graph = {
         _module_name(path): _import_targets(path, modules)
         for path in paths
     }
-    oversized_files: dict[str, int] = {}
-    oversized_functions: dict[str, int] = {}
-    for path in paths:
-        source = path.read_text(encoding="utf-8")
-        line_count = len(source.splitlines())
-        if line_count > 1_000:
-            oversized_files[str(path.relative_to(HSM_SOURCE_ROOT))] = line_count
-        for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            function_lines = (node.end_lineno or node.lineno) - node.lineno + 1
-            if function_lines > 300:
-                coordinate = f"{path.relative_to(HSM_SOURCE_ROOT)}:{node.lineno}:{node.name}"
-                oversized_functions[coordinate] = function_lines
-
     forbidden_folders = {
         "common",
         "contracts",
@@ -386,8 +375,6 @@ def test_hsm_production_graph_and_physical_sizes_conform() -> None:
     }
 
     assert _find_cycle(graph) == ()
-    assert oversized_files == {}
-    assert oversized_functions == {}
     assert forbidden_folders.isdisjoint(actual_folders)
     assert not [
         path

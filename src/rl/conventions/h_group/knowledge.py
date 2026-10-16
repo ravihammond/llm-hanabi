@@ -1,0 +1,768 @@
+# Copyright (c) 2026 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Prepare direct-clue knowledge once at each public game boundary.
+
+The working scopes are temporary. Only compact owner-hand facts leave this
+module; literal possibilities, useful permissions and named roles stay distinct.
+"""
+
+import functools
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import authority as authority_tools
+from . import card_rules, duplicates, hsm_types, literal, matching, provenance, workers
+from . import clue_sources, observed_sources, role_projection, scope_records
+
+
+class KnowledgeResult(NamedTuple):
+    """Separate prepared card facts from operational inference failure."""
+
+    ready: hsm_types.ReadyFacts
+    unresolved: jax.Array
+
+
+class BaseFacts(NamedTuple):
+    """Hold original accepted unary facts before contextual deductions."""
+
+    raw: jax.Array
+    positive: jax.Array
+    strong: jax.Array
+    dependencies: jax.Array
+    retained: jax.Array
+
+
+class PreparedContext(NamedTuple):
+    """Keep scope banks, original SELF stages and their fixed count evidence."""
+
+    physical: literal.LiteralSupport
+    base: BaseFacts
+    inputs: scope_records.ScopeInputs
+    support: jax.Array
+    dependencies: jax.Array
+    sources: clue_sources.SourceProofs
+    self_support: jax.Array
+    self_dependencies: jax.Array
+    self_sources: clue_sources.SourceProofs
+    self_count_sources: clue_sources.SourceProofs
+    feasible: jax.Array
+    observer_ids: jax.Array
+
+
+def _add_group(base, group, cards, bits):
+    """Meet one accepted focus and touch record with its original current cards."""
+    # Stable IDs keep a replacement card outside its predecessor's promises.
+    accepted, focus, meanings, active, touched, masks, strength, evidence = group
+    focus_here = (cards[:, None, :] == focus[..., None]) & accepted[..., None]
+    focus_here &= (focus >= 0)[..., None] & (meanings != 0)[..., None]
+    touched_here = cards[:, None, :, None] == touched[:, None, None, :]
+    touched_here &= (touched[:, None, None, :] >= 0) & accepted[:, :, None, None]
+    touched_here &= (masks[:, :, None, :] != 0) & (strength[:, :, None, :] != 0)
+    touch = provenance.union(jnp.where(touched_here, masks[:, :, None, :], 0), -1)
+    touch_proof = provenance.union(
+        jnp.where(touched_here[..., None], evidence[:, :, None, :, :], 0), -2)
+    permitted = jnp.where(focus_here, meanings[..., None], hsm_types.FULL_IDENTITY_MASK)
+    permitted &= jnp.where(touch != 0, touch, hsm_types.FULL_IDENTITY_MASK)
+    focus_active = jnp.where(focus_here, active[..., None], jnp.uint32(0))
+    useful = base.positive | touch | focus_active
+    # A retired identity remains possible without promising a useful supplier.
+    # Require every remaining focus meaning to retain that useful obligation.
+    allowed = base.raw & permitted
+    focus_strong = (allowed != 0) & ((allowed & ~focus_active) == 0)
+    strong_touch = jnp.any(touched_here & (strength[:, :, None, :] == 2), -1)
+    evidence = base.dependencies | touch_proof
+    evidence |= jnp.where(((touch != 0) | focus_here)[..., None], bits[:, None], 0)
+    retained = base.retained | jnp.any(focus_here | (touch != 0), axis=-1)
+    return BaseFacts(allowed, useful,
+                     base.strong | strong_touch | focus_strong,
+                     evidence, retained)
+
+
+def _base_facts(state, observer_ids):
+    """Read original clue records in order without borrowing projected notes."""
+    # Public literals are shared; each observer admits their own clue meanings.
+    cards = state.hand_card_ids.reshape((state.hand_card_ids.shape[0], -1))
+    batch, observers = observer_ids.shape
+    games = jnp.arange(batch)[:, None]
+    raw = state.literal_masks[games, jnp.maximum(cards, 0)]
+    raw = jnp.where(cards >= 0, raw, jnp.uint32(0))
+    raw = jnp.broadcast_to(raw[:, None], (batch, observers, cards.shape[-1]))
+    zeros = jnp.zeros_like(raw)
+    base = BaseFacts(raw, zeros, zeros != 0,
+                     jnp.zeros(raw.shape + (2,), jnp.uint32),
+                     jnp.zeros((batch, observers), jnp.bool_))
+    clues = state.clues
+    fields = [clues.accepted, clues.focus_card_ids, clues.focus_masks,
+              clues.active_focus_masks, clues.touch_masks, clues.touch_strength,
+              clues.touch_dependencies]
+    rows = [jnp.moveaxis(value[games, observer_ids], 2, 0) for value in fields]
+    rows.insert(4, jnp.moveaxis(clues.touched_card_ids, 1, 0))
+    bits = provenance.card_bits(cards)
+    present_bits = provenance.union(bits, -2)
+
+    def add(index, current):
+        """Retain one original group's independent unary consequences."""
+        # A rejected clue changes the literal ledger but has no accepted row.
+        result = _add_group(current, tuple(value[index] for value in rows), cards, bits)
+        relation = _retained_relations(clues, index, present_bits, observer_ids)
+        return result._replace(retained=result.retained | relation)
+
+    count = jnp.minimum(jnp.max(clues.count), 64)
+    return jax.lax.fori_loop(0, count, add, base)
+
+
+def _retained_relations(bank, group, present_bits, observer_ids):
+    """Keep original supplier relations even after their focus leaves the hand.
+
+    Args:
+        bank: Original accepted clue records and response stages.
+        group: Current original clue index.
+        present_bits: Two membership words for each game's current cards [B, 2].
+        observer_ids: Actual observer seats for these working columns [B, O].
+
+    Returns:
+        Whether an accepted original relation still has a held supplier [B, O].
+    """
+    # Only a public answer by an enabled original member discharges its relation.
+    games = jnp.arange(present_bits.shape[0])[:, None]
+    index = (games, observer_ids, group)
+    routes = select_inputs(bank.play_routes, index)
+    original = routes.candidate_ids
+    positions = jnp.arange(original.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+    # Read the shared membership words instead of comparing every candidate
+    # with every current card. Padding has no bit and draws have fresh bits.
+    present = provenance.intersects(provenance.card_bits(original),
+        present_bits[:, None, None, None, None, :]) & enabled
+    answered = routes.fulfilled_by
+    discharged = routes.done & (answered >= 0)
+    discharged &= jnp.any((original == answered[..., None]) & enabled, -1)
+    relation = routes.alive[..., None] & ~discharged
+    relation &= routes.stage_roles != 0
+    retained = jnp.any(present & relation[..., None], axis=(-3, -2, -1))
+    return retained & bank.accepted[index]
+
+
+def _scoped_ground(state, authority, physical_frames, observer_ids):
+    """Read concealed possibilities and visible identities in their own scopes."""
+    # Both concealed hand halves were solved together, even for one observer.
+    batch, players, hand = state.hand_card_ids.shape
+    physical = authority_tools.pack_identities(authority.player_hands)
+    seats = jnp.arange(players)[None, None, None, :, None]
+    observer = observer_ids[:, :, None, None, None]
+    owner = jnp.arange(players)[None, None, :, None, None]
+    shape = (batch, observer_ids.shape[1], players, players, hand)
+    ground = jnp.broadcast_to(physical[:, None, None], shape)
+    ground = jnp.where(seats == observer, physical_frames.observer_masks[..., None, :], ground)
+    ground = jnp.where(seats == owner, physical_frames.grounded_masks[..., None, :], ground)
+    return ground.reshape(shape[:3] + (players * hand,))
+
+
+def map_scopes(operation, support, proof, inputs, bank, games, observers):
+    """Run homogeneous scope operations while gathering only their own records."""
+    # Bank fields remain shared; only the small numerical scope enters a tile.
+    prefix = support.shape[:-1]
+    arguments = (support, proof, games, observers, *inputs)
+    queued = [value.reshape((-1,) + value.shape[len(prefix):]) for value in arguments]
+
+    def operate(words, evidence, game, observer, *values):
+        """Gather the original record reader for this particular queued scope."""
+        # Every group is fetched inside its bounded loop instead of copied per job.
+        return operation(words, evidence, bank, game, observer,
+                         scope_records.ScopeInputs(*values))
+
+    def restore(value):
+        """Restore observer and owner dimensions after worker padding is removed."""
+        # Full scope arrays stay temporary and never become persistent card facts.
+        return value.reshape(prefix + value.shape[1:])
+
+    return jax.tree.map(restore, workers.map_jobs(operate, *queued))
+
+
+def select_inputs(inputs, index):
+    """Select identical numerical scopes from every immutable premise field."""
+    # Using one index tuple keeps cards, hidden masks and capacities aligned.
+    def select(value):
+        """Apply the same original scope selection to one declared field."""
+        # The fields may have different trailing card, identity or evidence axes.
+        return value[index]
+
+    return jax.tree.map(select, inputs)
+
+
+def _import_self(support, proof, own, own_proof, outer):
+    """Carry this stage's SELF knowledge into each foreign hidden outer hand."""
+    # Import only the outer observer's cards, preserving the modeled hand's view.
+    allowed = jnp.where(outer[:, :, None], own[:, :, None], hsm_types.FULL_IDENTITY_MASK)
+    narrowed = support & allowed
+    imported = jnp.where((narrowed != support)[..., None], own_proof[:, :, None], 0)
+    return narrowed, proof | imported
+
+
+def empty_sources(shape):
+    """Allocate a private empty source pool matching a complete scope layout."""
+    # Each source keeps identity, target dependency and reader geometry separately.
+    return clue_sources.SourceProofs(jnp.zeros(shape, jnp.uint32),
+                                     jnp.zeros(shape + (2,), jnp.uint32),
+                                     jnp.zeros(shape + (2,), jnp.uint32),
+                                     jnp.zeros(shape, jnp.bool_))
+
+
+def put_sources(previous, index, values):
+    """Update the same temporary scope coordinates in every source field."""
+    # No source metadata can drift away from the card mask it certifies.
+    def replace(old, new):
+        """Write one aligned field while retaining every other scope."""
+        # JAX arrays remain immutable outside this returned working record.
+        return old.at[index].set(new)
+
+    return jax.tree.map(replace, previous, values)
+
+
+def _count_source_dependencies(scope):
+    """Keep visible premises behind ordinary count-identified SELF sources.
+
+    Args:
+        scope: Original SELF inputs, with visible singleton card possibilities.
+
+    Returns:
+        Original semantic evidence plus ordinary count-source reader dependencies.
+    """
+    # Restore public copies before visible hands consumed them. A literal or
+    # public-only singleton needs no extra reader; an ordinary count donor does.
+    visible = ~scope.hidden & (scope.cards >= 0)
+    identities = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    visible_counts = jnp.sum(
+        visible[..., None] & ((scope.ground[..., None] & identities) != 0),
+        axis=-2, dtype=jnp.int32)
+    public_available = provenance.union(
+        jnp.where(scope.capacity + visible_counts > 0, identities, 0), -1)
+    public_word = scope.raw & public_available[..., None]
+    independent = duplicates.singleton(public_word)
+    useful_source = scope.strong & ((scope.positive & scope.raw & scope.ground) != 0)
+    local_available = provenance.union(jnp.where(scope.capacity > 0, identities, 0), -1)
+    local_word = scope.raw & local_available[..., None]
+    direct_count = duplicates.singleton(local_word)
+    excluded = scope.raw & ~local_word
+    relevant = (excluded[..., :, None] & scope.ground[..., None, :]) != 0
+    relevant = jnp.where(direct_count[..., None], relevant, True)
+    readers = provenance.union(jnp.where(
+        (relevant & visible[..., None, :])[..., None], scope.bits[..., None, :, :], 0), -2)
+
+    # Keep the tracker's existing independently admitted useful-source policy
+    # and its original semantic dependencies. These are separate certificates
+    # from an otherwise unqualified card identified only by ordinary counts.
+    # Simple exhausted-copy deductions read only the excluded identities.
+    # Other matching deductions conservatively retain every visible original.
+    # An ordinary donor cannot certify a foreign target used by its count proof.
+    proof = scope.original_dependencies | scope.bits
+    return proof | jnp.where((independent | useful_source)[..., None], 0, readers)
+
+
+def self_count_sources(inputs):
+    """Prepare ordinary SELF certificates once from immutable scope premises.
+
+    Args:
+        inputs: Original SELF scope inputs, shared by all four deduction stages.
+
+    Returns:
+        Count-identified original suppliers with their complete reader evidence.
+    """
+    # These sources read original domains and physical counts. Later semantic
+    # rounds cannot change those premises, so they reuse this private packet.
+    original = inputs.raw & inputs.ground
+    known = inputs.owned & duplicates.singleton(original)
+    proof = _count_source_dependencies(inputs)
+    return clue_sources.SourceProofs(
+        jnp.where(known, original, 0), proof, jnp.zeros_like(proof), jnp.zeros_like(known))
+
+
+def import_self_sources(previous, own, owned, ordinary):
+    """Copy this SELF stage's sources and its prepared ordinary certificates.
+
+    Args:
+        previous: Existing foreign-reader supplier certificates.
+        own: Supplier certificates established by this exact SELF stage.
+        owned: Positions belonging to the original SELF hand.
+        ordinary: Immutable count-source packet prepared before the four stages.
+
+    Returns:
+        Foreign certificates after the original ordered source choices.
+    """
+    # Established supplier evidence can cross scopes; numerical narrowing alone
+    # does not become an original supplier promise.
+    established = owned & own.established
+    imported = clue_sources.SourceProofs(
+        jnp.where(established, own.masks, 0), own.dependencies,
+        own.readers, own.established)
+    previous = clue_sources.choose(previous, imported, require_same=False)
+    return clue_sources.choose(previous, ordinary, require_same=False)
+
+
+def scope_indices(observer_ids, players):
+    """Separate local observer columns from the actual seats they represent."""
+    # SELF is the actual observer seat; the other P-1 owners keep clockwise order.
+    games, columns = jnp.indices(observer_ids.shape)
+    own = (games, columns, observer_ids)
+    foreign = (observer_ids[..., None] + 1 + jnp.arange(players - 1)) % players
+    return own, (games[..., None], columns[..., None], foreign)
+
+
+def _round(support, proof, sources, inputs, bank, games, observers, observer_ids,
+           ordinary_sources):
+    """Advance SELF first, retaining the least-dependent source certificates."""
+    # Every foreign scope reads precisely this stage's SELF facts and sources.
+    own_index, index = scope_indices(observer_ids, support.shape[2])
+    own_inputs = select_inputs(inputs, own_index)
+    own, own_proof, candidate = map_scopes(scope_records.advance,
+        support[own_index], proof[own_index], own_inputs, bank, games[own_index], observers[own_index])
+    own_sources = clue_sources.choose(select_inputs(sources, own_index), candidate, require_same=False)
+    support, proof = support.at[own_index].set(own), proof.at[own_index].set(own_proof)
+    sources = put_sources(sources, own_index, own_sources)
+    words, evidence = _import_self(support[index], proof[index], own, own_proof, own_inputs.owned)
+    previous = import_self_sources(select_inputs(sources, index),
+        select_inputs(own_sources, (slice(None), slice(None), None)),
+        own_inputs.owned[:, :, None], ordinary_sources)
+    words, evidence, candidate = map_scopes(scope_records.advance, words, evidence,
+        select_inputs(inputs, index), bank, games[index], observers[index])
+    sources = put_sources(sources, index, clue_sources.choose(previous, candidate, require_same=False))
+    return support.at[index].set(words), proof.at[index].set(evidence), sources
+
+
+def _semantic_scope(support, proof, indices, valid, capacity):
+    """Answer every hidden-card identity with one ordinary shared matching."""
+    # Visible cards already contributed to capacity and must not be fitted again.
+    domains = support[indices]
+    result = matching.support(domains, valid, capacity)
+    all_proofs = provenance.union(jnp.where(valid[:, None], proof[indices], 0), axis=0)
+    changed = valid & (result.masks != domains)
+    evidence = proof[indices] | jnp.where(changed[:, None], all_proofs[None], 0)
+    output = jnp.where(valid, indices, support.shape[0])
+    support = support.at[output].set(result.masks, mode="drop")
+    proof = proof.at[output].set(evidence, mode="drop")
+    return support, proof, result.feasible
+
+
+def _semantic_geometry(shape, hidden, observer_ids):
+    """Gather only original hidden hands into the fixed numerical frame."""
+    # The graph receives only two hands, regardless of the full-card workspace.
+    players = shape[2]
+    hand = shape[-1] // players
+    positions = jnp.arange(players)[:, None] * hand + jnp.arange(hand)
+    first = jnp.broadcast_to(positions[None, None], shape[:-1] + (hand,))
+    second = jnp.broadcast_to(positions[observer_ids][:, :, None], first.shape)
+    indices = jnp.concatenate((first, second), axis=-1)
+    valid = jnp.take_along_axis(hidden, indices, axis=-1)
+    diagonal = observer_ids[..., None, None] == jnp.arange(players)[None, None, :, None]
+    valid = valid.at[..., hand:].set(valid[..., hand:] & ~diagonal)
+    return indices, valid
+
+
+def _match_jobs(support, proof, indices, valid, capacity):
+    """Run one exact matching per queued scope and restore its scope axes."""
+    # These jobs reuse the same bounded graph worker as ordinary literal frames.
+    shape, hidden_size = support.shape, indices.shape[-1]
+    result = workers.map_jobs(
+        _semantic_scope, support.reshape((-1, shape[-1])),
+        proof.reshape((-1, shape[-1], 2)), indices.reshape((-1, hidden_size)),
+        valid.reshape((-1, hidden_size)),
+        capacity.reshape((-1, 25)))
+    return (result[0].reshape(shape), result[1].reshape(shape + (2,)),
+            result[2].reshape(shape[:-1]))
+
+
+def _semantic_jobs(support, proof, hidden, capacity, observer_ids):
+    """Match SELF before matching foreign scopes with its resulting knowledge."""
+    # This final barrier uses exactly P graphs per observer, without re-solving.
+    players = support.shape[2]
+    own_index, foreign = scope_indices(observer_ids, players)
+    indices, valid = _semantic_geometry(support.shape, hidden, observer_ids)
+    own, own_proof, own_feasible = _match_jobs(
+        support[own_index], proof[own_index], indices[own_index],
+        valid[own_index], capacity[own_index])
+    support = support.at[own_index].set(own)
+    proof = proof.at[own_index].set(own_proof)
+    words, evidence = _import_self(support[foreign], proof[foreign], own, own_proof,
+                                   hidden[own_index])
+    words, evidence, foreign_feasible = _match_jobs(
+        words, evidence, indices[foreign], valid[foreign], capacity[foreign])
+    support = support.at[foreign].set(words)
+    proof = proof.at[foreign].set(evidence)
+    feasible = jnp.ones(support.shape[:-1], jnp.bool_)
+    feasible = feasible.at[own_index].set(own_feasible)
+    feasible = feasible.at[foreign].set(foreign_feasible)
+    return support, proof, feasible
+
+
+def _owner_hands(words, hand):
+    """Extract each modeled owner's slots from temporary complete-card scopes."""
+    # Full working scopes are discarded after this compact projection.
+    players = words.shape[2]
+    indices = jnp.arange(players)[:, None] * hand + jnp.arange(hand)
+    return jnp.take_along_axis(words, indices[None, None], axis=-1)
+
+
+def working_inputs(state, authority, base, ground, physical, observer_ids):
+    """Prepare the immutable per-scope premises shared by every worker phase."""
+    # All physical identities have already passed through the concealed-pair mask.
+    batch, _, players, cards_count = ground.shape
+    hand = cards_count // players
+    cards = state.hand_card_ids.reshape((batch, cards_count))
+    seats = jnp.repeat(jnp.arange(players), hand)
+    owners = jnp.arange(players)[None, None, :, None]
+    observers = observer_ids[:, :, None, None]
+    hidden = (seats == owners) | (seats == observers)
+    hidden &= (cards[:, None, None] >= 0)
+    owned = seats == owners
+    dead = card_rules.dead_mask(authority)
+    playable = card_rules.playable_mask(authority)
+    values = (cards[:, None, None], state.revealed_identities[:, None, None],
+              base.raw[:, :, None], ground, base.positive[:, :, None],
+              base.strong[:, :, None], base.dependencies[:, :, None],
+              hidden, owned, physical.capacities, dead[:, None, None],
+              playable[:, None, None], provenance.card_bits(cards)[:, None, None])
+    tails = ((cards_count,), (50,), (cards_count,), (cards_count,), (cards_count,),
+             (cards_count,), (cards_count, 2), (cards_count,), (cards_count,),
+             (25,), (), (), (cards_count, 2))
+    return scope_records.ScopeInputs(*(jnp.broadcast_to(value, ground.shape[:-1] + tail)
+                                      for value, tail in zip(values, tails)))
+
+
+def validate_context(context):
+    """Keep impossible SELF evidence from certifying dependent owner scopes.
+
+    Args:
+        context: Completed ordinary or conditioned temporary reader scopes.
+
+    Returns:
+        The same context with explicit failure and no failed retained support.
+    """
+    # Matching only fits concealed cards. An empty observer can still see a
+    # contradiction on another occupied card, so check those readers as well.
+    retained = context.base.retained[..., None]
+    occupied = context.inputs.cards >= 0
+    consistent = jnp.all(~occupied | (context.support != 0), axis=-1)
+    feasible = context.feasible & (~retained | consistent)
+
+    # Every modeled owner relies on this observer's SELF explanation, even if
+    # that empty hand has no card domain through which failure could be copied.
+    own, _ = scope_indices(context.observer_ids, context.support.shape[2])
+    feasible &= feasible[own][..., None]
+    permitted = ~retained | feasible
+    return context._replace(
+        support=jnp.where(permitted[..., None], context.support, 0),
+        feasible=feasible)
+
+
+# Selected clues and the next boundary reuse this compiled preparation body.
+# Only immutable geometry is static; every game's evidence remains an input.
+@functools.partial(jax.jit, static_argnames=("topology",), inline=False)
+def prepare_context(state, authority, topology, observer_ids=None):
+    """Prepare original temporary scopes and four immutable SELF stages once.
+
+    Args:
+        state: Original records and literal ledger.
+        authority: Matching public authority before candidate conditioning.
+        topology: Fixed standard player and hand geometry.
+        observer_ids: None for all seats in canonical order, or actual actor
+            seats shaped [B, 1]. Other observer profiles are unsupported.
+
+    Returns:
+        Shared temporary scopes with the exact four original SELF stages.
+    """
+    # Candidate consumers reuse this bank instead of projecting another report.
+    if observer_ids is None:
+        observer_ids = jnp.broadcast_to(jnp.arange(topology.num_players), state.hand_card_ids.shape[:2])
+        physical = literal.prepare(authority, state.hand_card_ids, state.literal_masks)
+    else:
+        if observer_ids.shape[1] != 1:
+            raise ValueError("an explicit observer profile must contain one actor")
+        physical = literal.prepare_observers(authority, state.hand_card_ids, state.literal_masks, observer_ids)
+    base = _base_facts(state, observer_ids)
+    ground = _scoped_ground(state, authority, physical, observer_ids)
+    inputs = working_inputs(state, authority, base, ground, physical, observer_ids)
+    support = ground & inputs.raw
+    proof = inputs.original_dependencies
+    games, _, _ = jnp.indices(support.shape[:-1])
+    observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
+    own_index, _ = scope_indices(observer_ids, topology.num_players)
+    own_inputs = select_inputs(inputs, own_index)
+    ordinary_sources = self_count_sources(own_inputs)
+    foreign_sources = select_inputs(ordinary_sources, (slice(None), slice(None), None))
+
+    def round_step(current, unused):
+        """Remember this exact SELF stage before the next round can change it."""
+        # Each foreign owner reads the SELF result produced in this same round.
+        del unused
+        words, evidence, sources = _round(*current, inputs, state.clues, games,
+                                          observers, observer_ids, foreign_sources)
+        own_sources = select_inputs(sources, own_index)
+        return (words, evidence, sources), (words[own_index], evidence[own_index], own_sources)
+
+    (words, evidence, sources), stages = jax.lax.scan(
+        round_step, (support, proof, empty_sources(support.shape)), None, length=4)
+    words, evidence, feasible = _semantic_jobs(words, evidence, inputs.hidden, inputs.capacity, observer_ids)
+    retained = base.retained[:, :, None, None]
+    words = jnp.where(retained, words, support)
+    evidence = jnp.where(retained[..., None], evidence, proof)
+    context = PreparedContext(physical, base, inputs, words, evidence, sources,
+                              stages[0], stages[1], stages[2], ordinary_sources,
+                              feasible, observer_ids)
+    return validate_context(context)
+
+
+def supplier_readers(context):
+    """Expose giver-scoped card readers while keeping current windows separate."""
+    # With retained evidence, admission reads the prepared semantic traversal.
+    inputs, sources = context.inputs, context.sources
+    words = jnp.where(context.base.retained[:, :, None, None],
+                      context.support, inputs.raw & inputs.ground)
+    concealed = provenance.union(jnp.where(inputs.owned[..., None], inputs.bits, 0), -2)
+    safe = sources.established & ~provenance.intersects(sources.readers, concealed[..., None, :])
+    outer = inputs.hidden & ~inputs.owned
+    words &= jnp.where(outer & safe, sources.masks, jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
+    batch, observers, players, cards = words.shape
+    return words.reshape((batch, observers, players, players, cards // players)).transpose(0, 1, 3, 4, 2)
+
+
+def _cohort_scope(support, proof, indices, valid, scope):
+    """Certify only mandatory live sources within this scope's two hidden hands."""
+    # The outer hand keeps original unary evidence, rather than imported SELF facts.
+    domains = jnp.where(scope.owned, support, scope.raw & scope.ground)
+    dependencies = jnp.where(scope.owned[:, None], proof, scope.original_dependencies)
+    useful = scope.strong & (domains != 0) & ((domains & scope.dead) == 0)
+    return matching.required(domains[indices], valid & useful[indices],
+                             scope.cards[indices], dependencies[indices])
+
+
+def _cohort_jobs(context):
+    """Run one exact collective calculation per independently prepared scope."""
+    # All identities share the matching and residual graph of their original cohort.
+    shape = context.support.shape
+    prefix = shape[:-1]
+    indices, valid = _semantic_geometry(shape, context.inputs.hidden, context.observer_ids)
+    arrays = (context.support, context.dependencies, indices, valid, *context.inputs)
+    queued = [value.reshape((-1,) + value.shape[len(prefix):]) for value in arrays]
+
+    def calculate(support, proof, positions, occupied, *premises):
+        """Qualify the source cards before asking the one shared cohort graph."""
+        # Failed strong promises retain explicit infeasibility for the caller.
+        return _cohort_scope(support, proof, positions, occupied,
+                             scope_records.ScopeInputs(*premises))
+
+    def restore(value):
+        """Restore the original independent scope axes on compact graph results."""
+        # Cohorts retain only 25 pairs of evidence words, never possible hands.
+        return value.reshape(prefix + value.shape[1:])
+
+    return jax.tree.map(restore, workers.map_jobs(calculate, *queued))
+
+
+def _source_projections(context, cohorts, sources, reserved_mask, reserved_dependencies):
+    """Reduce shared suppliers only for each modeled owner's requested cards.
+
+    Args:
+        context: Completed observer/owner support and original reader premises.
+        cohorts: Shared mandatory useful-copy certificates for these scopes.
+        sources: Independently qualified original and observed suppliers.
+        reserved_mask: Combined side/group coverage from the existing law loop.
+        reserved_dependencies: Winning original reader pairs [25, 2] per scope.
+
+    Returns:
+        Duplicate identity words for each modeled owner's own hand.
+    """
+    # Foreign cards remain sources, but only this owner's answers leave a scope.
+    shape = context.support.shape
+    prefix = shape[:-1]
+    hand = shape[-1] // shape[2]
+    owners = jnp.broadcast_to(jnp.arange(shape[2]), prefix)
+    args = (context.support, context.dependencies, owners, *context.inputs,
+            *sources, cohorts.mask, cohorts.dependencies, reserved_mask, reserved_dependencies)
+    queued = [value.reshape((-1,) + value.shape[len(prefix):]) for value in args]
+
+    def project(support, proof, owner, *values):
+        """Read one scope's qualified original sources and collective evidence.
+
+        Args:
+            support: Current semantic identity words for all original cards.
+            proof: Original dependencies behind those semantic words.
+            owner: Modeled owner whose hand needs duplicate answers.
+            *values: Aligned premises, suppliers and already merged reservations.
+
+        Returns:
+            Duplicate words in this owner's current hand order.
+        """
+        # The trailing certificate records remain separate from role permissions.
+        inputs = scope_records.ScopeInputs(*values[:13])
+        sources = clue_sources.SourceProofs(*values[13:17])
+        return duplicates.project(
+            support, inputs.raw, inputs.ground, inputs.positive, inputs.strong,
+            proof, inputs.bits, inputs.hidden, inputs.owned, inputs.capacity,
+            inputs.dead, sources.masks, sources.dependencies, values[17], values[18],
+            values[19], values[20], target_indices=owner * hand + jnp.arange(hand))
+
+    return workers.map_jobs(project, *queued).reshape(prefix + (hand,))
+
+
+def observed_self(context, bank):
+    """Read original SELF observations without importing them into owner scopes.
+
+    Args:
+        context: Already prepared original observer contexts.
+        bank: Immutable retained original clue groups.
+
+    Returns:
+        Separate observed-Finesse certificates [B, O, C] and their provenance.
+    """
+    # Display records what this observer can see. Cross-owner inference applies
+    # its stricter physical-reader barrier only after this original result.
+    index, _ = scope_indices(context.observer_ids, context.support.shape[2])
+    own = select_inputs(context.inputs, index)
+    games, _ = jnp.indices(context.observer_ids.shape)
+    observers = context.observer_ids
+    return map_scopes(observed_sources.collect, context.support[index],
+        context.dependencies[index], own, bank, games, observers)
+
+
+def _observed_jobs(context, bank):
+    """Import observed blind certificates only into scopes their readers permit."""
+    # Observation is established in SELF before any modeled-owner import occurs.
+    observed = observed_self(context, bank)
+    observed = select_inputs(observed, (slice(None), slice(None), None))
+    concealed = provenance.union(
+        jnp.where(context.inputs.owned[..., None], context.inputs.bits, 0), -2)
+    safe = ~provenance.intersects(observed.readers, concealed[..., None, :])
+    observed = observed._replace(masks=jnp.where(safe, observed.masks, 0))
+    return clue_sources.choose(context.sources, observed, require_same=False)
+
+
+def _role_jobs(context, bank, *, diagnostics=False, include_guarantees=False):
+    """Read original group laws with only the static output profile requested.
+
+    Args:
+        context: Completed temporary support and original reader scopes.
+        bank: Immutable original clue groups.
+        diagnostics: Static request for display meanings and full condition pairs.
+        include_guarantees: Static request for final knowledge's supplier packet.
+
+    Returns:
+        Three role fields, or five fields for semantic supplier preparation.
+    """
+    # Source windows stay distinct from the complete numeric owner domains.
+    shape = context.support.shape
+    games, _, _ = jnp.indices(shape[:-1])
+    observers = jnp.broadcast_to(context.observer_ids[..., None], shape[:-1])
+    args = (context.support, context.dependencies, games, observers,
+            *context.inputs, *context.sources)
+    queued = [value.reshape((-1,) + value.shape[3:]) for value in args]
+
+    def project(support, proof, game, observer, *values):
+        """Project one scope while fetching each original group only once."""
+        # Named roles, current responses and condition presence share lane views.
+        inputs = scope_records.ScopeInputs(*values[:13])
+        sources = clue_sources.SourceProofs(*values[13:])
+        return scope_records.project_clues(support, proof, sources, bank,
+                                           game, observer, inputs,
+                                           diagnostics=diagnostics,
+                                           include_guarantees=include_guarantees)
+
+    def restore(value):
+        """Put compact role results back under their observer and owner axes."""
+        # Each role word still refers to an original current-card slot.
+        return value.reshape(shape[:-1] + value.shape[1:])
+
+    return jax.tree.map(restore, workers.map_jobs(project, *queued))
+
+
+def project_diagnostics(context, bank):
+    """Read display witnesses and pairs from already prepared original scopes.
+
+    Args:
+        context: Shared original-boundary contexts for requested observers.
+        bank: Immutable retained clue groups from that same boundary.
+
+    Returns:
+        Diagnostic roles, diagnostic responses and target/blocker identity words.
+    """
+    # No physical matching, cohort calculation, or duplicate reduction occurs
+    # here; inspection borrows the boundary's cached card facts for those fields.
+    return _role_jobs(context, bank, diagnostics=True)
+
+
+# Prospective and next-boundary projection share this compilation boundary.
+# Keeping it separate avoids retracing the same source and role reductions.
+@functools.partial(jax.jit, static_argnames=("topology",), inline=False)
+def project_ready(context, bank, topology):
+    """Project compact facts from a context that has already been prepared.
+
+    Args:
+        context: Shared full-observer or actor-only temporary scopes.
+        bank: Original accepted observer clue records.
+        topology: Static standard player and hand geometry.
+
+    Returns:
+        KnowledgeResult with compact facts and explicit calculation failure.
+    """
+    # Physical, semantic and collective graphs are each shared at this boundary.
+    cohorts = _cohort_jobs(context)
+    sources = _observed_jobs(context, bank)
+    roles, ready, conditions, reserved_mask, reserved_dependencies = _role_jobs(
+        context, bank, include_guarantees=True)
+    duplicate = _source_projections(context, cohorts, sources,
+                                    reserved_mask, reserved_dependencies)
+    support = _owner_hands(context.support, topology.hand_size)
+    positive = _owner_hands(context.inputs.positive, topology.hand_size)
+    good = support & positive & ~context.inputs.dead[..., None] & ~duplicate
+    # Retirement and ordinary readiness are pointwise. Select the consumed hand
+    # before applying them instead of building answers for every foreign card.
+    role_words = jnp.stack([_owner_hands(roles[..., index], topology.hand_size) for index in range(6)], -1)
+    ready_words = jnp.stack([_owner_hands(ready[..., index], topology.hand_size) for index in range(3)], -1)
+    role_words, ready_words = role_projection.finish(
+        role_words, ready_words, support, good,
+        context.inputs.playable[..., None], context.inputs.dead[..., None])
+    permitted = ~context.base.retained[..., None] | context.feasible
+    # Independent source packets can outlive a failed support calculation.
+    # Publish no semantic permission from that scope; literal Grounded stays.
+    selected = (support, good, duplicate, _owner_hands(conditions, topology.hand_size))
+    selected = [jnp.where(permitted[..., None], value, jnp.zeros_like(value))
+                for value in selected]
+    role_words = jnp.where(permitted[..., None, None], role_words, 0)
+    ready_words = jnp.where(permitted[..., None, None], ready_words, 0)
+    owned = provenance.union(jnp.where(context.inputs.owned[..., None], context.inputs.bits, 0), -2)
+    only_owned = jnp.all((cohorts.members & ~owned[..., None, :]) == 0, -1)
+    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
+    required = cohorts.mask & provenance.union(jnp.where(only_owned, bits, 0), -1)
+    required = jnp.where(permitted, required, 0)
+    facts = hsm_types.ReadyFacts(context.physical.grounded_masks, *selected[:3],
+                                role_words, ready_words, selected[3], required)
+    semantic_failure = ~context.feasible & context.base.retained[:, :, None]
+    failed = jnp.any(~context.physical.feasible, -1)
+    failed |= jnp.any(semantic_failure | ~cohorts.feasible, axis=(1, 2))
+    return KnowledgeResult(facts, failed)
+
+
+def prepare_ready(state, authority, topology):
+    """Prepare and project the next complete ready boundary exactly once.
+
+    Args:
+        state: Original literal ledger and accepted observer clue records.
+        authority: Matching batched physical authority.
+        topology: Static standard player and hand dimensions.
+
+    Returns:
+        Compact facts and explicit inference failure for all observers.
+    """
+    # Each game expands into P squared observer-owner scopes. Gather a bounded
+    # game tile before that expansion, then retain only its compact card facts.
+    def prepare_tile(current, physical):
+        """Prepare every observer in one tile after its real public event."""
+        # Four SELF/foreign rounds and original group order stay inside the
+        # unchanged producer; neighboring games never exchange evidence.
+        context = prepare_context(current, physical, topology)
+        return project_ready(context, current.clues, topology)
+
+    width = 128 // (topology.num_players ** 2)
+    return workers.map_batches(prepare_tile, state, authority, width=width)

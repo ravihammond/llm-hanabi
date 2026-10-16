@@ -1,0 +1,502 @@
+# Copyright (c) 2026 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Read named duties from each clue without combining independent clues."""
+
+import jax
+import jax.numpy as jnp
+
+from . import duplicates, provenance
+
+
+def _original_candidates(routes, card_ids, readers):
+    """Match original enabled positions against the requested reader domains.
+
+    Args:
+        routes: Original candidate IDs, enabled positions and response cursors.
+        card_ids: Current stable card IDs [C].
+        readers: Reader identity words per alternative and stage [L, S, C].
+
+    Returns:
+        Membership, compatible original flags and their current card positions.
+    """
+    # Current hand positions locate original cards without granting membership
+    # to a replacement. A passed or explicitly disabled original stays excluded.
+    ids = routes.candidate_ids
+    membership = (ids[..., None] == card_ids) & (ids[..., None] >= 0)
+    positions = jnp.argmax(membership, axis=-1)
+    present = jnp.any(membership, axis=-1)
+    # Argmax always names an existing scope position, even for an absent card.
+    # Avoid allocating bounds checks; the separate presence test rejects it.
+    allowed = jnp.take_along_axis(readers, positions, -1, mode="promise_in_bounds")
+    position = jnp.arange(ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> position) & 1) != 0
+    valid = enabled & (position >= routes.cursor[..., None]) & present
+    valid &= (allowed & routes.stage_identity_masks[..., None]) != 0
+    return membership, valid, positions
+
+
+def _candidate_rows(routes, card_ids, domains, windows):
+    """Read compatible original candidates in their retained response order.
+
+    Args:
+        routes: One clue's bounded Play alternatives and ordered stages.
+        card_ids: Current stable card IDs in this numerical scope [C].
+        domains: Necessary card domains for each alternative [L, C].
+        windows: Original reader domains for conditional windows [L, C].
+
+    Returns:
+        Membership, validity, domains and original candidate positions.
+    """
+    # A replacement draw can never equal an original candidate ID. Conditional
+    # windows read their original possibilities before local lane restrictions.
+    readers = jnp.where(routes.conditional[..., None], windows[:, None], domains[:, None])
+    membership, valid, positions = _original_candidates(routes, card_ids, readers)
+    one_candidate = jnp.sum(valid, axis=-1) == 1
+    valid &= ~routes.conditional[..., None] | one_candidate[..., None]
+    active = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
+    valid &= active[..., None]
+    candidate_domains = jnp.take_along_axis(
+        domains[:, None], positions, -1, mode="promise_in_bounds")
+    return membership, valid, candidate_domains, positions
+
+
+def _stage_words(routes, focus_id, card_ids, domains, windows, playable):
+    """Describe the roles and immediate replies of every original stage.
+
+    Args:
+        routes: One clue's ordered original Play requirements.
+        focus_id: Original focus stable card ID.
+        card_ids: Current stable card IDs [C].
+        domains: Necessary card domains conditional on each alternative [L, C].
+        windows: Original conditional-window reader domains [L, C].
+        playable: Publicly playable identity word.
+
+    Returns:
+        Role words, readiness, first pending stages and the shared candidate rows.
+    """
+    # Waiting stages retain a role, but only the first pending stage can demand
+    # the next response. Candidate order stays the original order from the clue.
+    membership, valid, candidate_domains, positions = _candidate_rows(
+        routes, card_ids, domains, windows)
+    active = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
+    stage_count = active.shape[-1]
+    stages = jnp.arange(stage_count)
+    current = jnp.min(jnp.where(active, stages, stage_count), axis=-1)
+    slots = jnp.arange(valid.shape[-1])
+    first = jnp.min(jnp.where(valid, slots, valid.shape[-1]), axis=-1)
+    mask = routes.stage_identity_masks[..., None]
+    # Matching candidates name the same card, so they share its role. Combine
+    # them before adding role channels instead of expanding both axes together.
+    kind = jnp.where(card_ids == focus_id, 0, routes.stage_roles[..., None] - 1)
+    role = jnp.any(membership & valid[..., None], axis=2)[..., None]
+    role &= kind[..., None] == jnp.arange(6)
+    role_words = provenance.union(jnp.where(role, mask[..., None], 0), 1)
+
+    # A conditional identity alone is insufficient: the candidate's complete
+    # local domain must satisfy the requested reply before readiness is granted.
+    ready = valid & (slots == first[..., None])
+    ready &= (stages == current[:, None])[..., None]
+    ready &= (candidate_domains != 0) & ((candidate_domains & ~mask) == 0)
+    responding = jnp.any(membership & ready[..., None], axis=2)[..., None]
+    responding &= kind[..., None] == jnp.arange(3)
+    ready_words = provenance.union(
+        jnp.where(responding, (mask & playable)[..., None], 0), 1)
+    return role_words, ready_words, current, (valid, positions)
+
+
+def _save_words(saves, focus):
+    """Give each Save alternative only its own named focus role.
+
+    Args:
+        saves: Stage-free original Save alternatives for one clue.
+        focus: Current cards belonging to this clue's original focus [C].
+
+    Returns:
+        Save role words [S, C, 6] and empty response words [S, C, 3].
+    """
+    # A Save protects the original focus. It neither names a supplier nor grants
+    # a response, even when a sibling Play interpretation contains a connection.
+    named = saves.kinds[:, None, None] == jnp.arange(6)
+    active = ~saves.retired[:, None, None] & focus[None, :, None]
+    roles = jnp.where(named & active, saves.identity_masks[:, None, None], 0)
+    ready = jnp.zeros(roles.shape[:-1] + (3,), jnp.uint32)
+    return roles, ready
+
+
+def _group_rows(routes, saves, focus_id, card_ids, domains, possible, windows, playable):
+    """Read original role and response words once for all local alternatives.
+
+    Args:
+        routes: One original clue's bounded Play alternatives.
+        saves: Its separate stage-free Save alternatives.
+        focus_id: Original focus stable card ID.
+        card_ids: Current stable card IDs [C].
+        domains: Play then Save domains from the common calculation [L + S, C].
+        possible: Compatible original Play and Save alternatives [L + S].
+        windows: Original readers in the same Play then Save order [L + S, C].
+        playable: Public currently playable identity word.
+
+    Returns:
+        Role/response rows and the already-read original candidate packet.
+    """
+    # A row describes only its own prescription. The consumer decides whether
+    # that row establishes a shared duty or supplies a certified display witness.
+    count = routes.identities.shape[0]
+    row_roles, row_ready, stage, candidates = _stage_words(
+        routes, focus_id, card_ids, domains[:count], windows[:count], playable)
+    identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(routes.identities, 0).astype(jnp.uint32))
+    focus = card_ids == focus_id
+    # A departed focus keeps its original identity relationships, but no longer
+    # asks another card to respond. Re-clue retirement alone does not end those
+    # suppliers, so test physical presence rather than the focus-role flag.
+    present = (focus_id >= 0) & jnp.any(focus)
+    row_roles = jnp.where(present, row_roles, 0)
+    row_ready = jnp.where(present, row_ready, 0)
+    active = possible[:count] & ~routes.retired
+    focus_words = jnp.where(active[:, None] & focus[None], identity[:, None], 0)
+    row_roles = row_roles.at[..., 0].set(row_roles[..., 0] | focus_words)
+    row_ready = row_ready.at[..., 0].set(
+        row_ready[..., 0] | jnp.where(stage[:, None] == routes.stage_roles.shape[-1], focus_words, 0))
+    save_roles, save_ready = _save_words(saves, focus)
+    row_roles = jnp.concatenate((row_roles, save_roles), axis=0)
+    row_ready = jnp.concatenate((row_ready, save_ready), axis=0)
+    return row_roles, row_ready, candidates
+
+
+def _reduce_laws(row_roles, row_ready, focus, support, domains, possible):
+    """Require supplier laws universally while retaining every focus meaning.
+
+    Args:
+        row_roles: Original per-alternative role words [L, C, 6].
+        row_ready: Original per-alternative response words [L, C, 3].
+        focus: Current cards matching this group's original focus [C].
+        support: Shared pre-lane identity words [C].
+        domains: Necessary local domains [L, C].
+        possible: Compatible original alternative flags [L].
+
+    Returns:
+        Established role and response words, without diagnostic additions.
+    """
+
+    # Every compatible Save is also a counterexample to a supplier duty that
+    # exists only in the Play alternatives. Named focus roles remain a union.
+    rejected_roles = provenance.union(
+        jnp.where(possible[:, None, None], domains[..., None] & ~row_roles, 0), 0)
+    rejected_ready = provenance.union(
+        jnp.where(possible[:, None, None], domains[..., None] & ~row_ready, 0), 0)
+    roles = support[:, None] & ~rejected_roles
+    ready = support[:, None] & ~rejected_ready
+    focus_roles = provenance.union(
+        jnp.where(possible[:, None, None], domains[..., None] & row_roles, 0), 0)
+    roles = jnp.where(focus[:, None], focus_roles, roles)
+    any_lane = jnp.any(possible)
+    return jnp.where(any_lane, roles, 0), jnp.where(any_lane, ready, 0)
+
+
+def _laws_from_rows(rows, focus, support, domains, possible):
+    """Reduce already-read original rows without repeating candidate lookup.
+
+    Args:
+        rows: Original role and readiness arrays for the ten alternatives.
+        focus: Current original focus flags.
+        support: Shared supported words before selecting an alternative.
+        domains: Necessary local domains for the original alternatives.
+        possible: Current compatible original-alternative flags.
+
+    Returns:
+        Shared semantic roles and universally prescribed response words.
+    """
+    # Every compatible meaning must actually prescribe the response. A Save
+    # remains a counterexample even when another meaning displays that reply.
+    roles, ready = _reduce_laws(*rows, focus, support, domains, possible)
+    shared_response = jnp.all(~possible[:, None, None] | (rows[1] != 0), axis=0)
+    return roles, jnp.where(shared_response, ready, 0)
+
+
+def group_laws(routes, saves, focus_id, card_ids, support, domains, possible, windows, playable):
+    """Project this group's shared permissions from the original local rows.
+
+    Args:
+        routes: Original Play alternatives and response stages.
+        saves: Original stage-free Save alternatives.
+        focus_id: Original stable focus ID.
+        card_ids: Current stable card IDs [C].
+        support: Shared supported identity words [C].
+        domains: Local Play-then-Save domains [L, C].
+        possible: Compatible alternative flags [L].
+        windows: Original conditional reader domains [L, C].
+        playable: Publicly playable identity word.
+
+    Returns:
+        Semantic role words [C, 6] and response words [C, 3].
+    """
+    # Training and inspection read the same row laws; only inspection adds
+    # certified witnesses without promoting those witnesses into permission.
+    rows = _group_rows(routes, saves, focus_id, card_ids, domains, possible,
+                       windows, playable)
+    return _laws_from_rows(rows[:2], card_ids == focus_id, support, domains, possible)
+
+
+def _diagnostic_certificates(routes, card_ids, support, certified):
+    """Recognize independently complete original Play supplier prescriptions.
+
+    Args:
+        routes: Original Play alternatives and their retained stage progress.
+        card_ids: Current original card IDs [C].
+        support: Shared support before this lane pins any identity [C].
+        certified: Sufficient local certificates for Play then Save rows [L].
+
+    Returns:
+        Sufficient display-witness flags in the same alternative order.
+    """
+    # A certainly supplied original Play can witness an ambiguous candidate
+    # stage. Conditional and blind stages need the existing local certificate.
+    ids = routes.candidate_ids
+    membership = (ids[..., None] == card_ids) & (ids[..., None] >= 0)
+    words = provenance.union(jnp.where(membership, support, 0), -1)
+    positions = jnp.arange(ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+    available = enabled & (positions >= routes.cursor[..., None])
+    certain = available & (words != 0)
+    certain &= (words & ~routes.stage_identity_masks[..., None]) == 0
+    answered = routes.fulfilled_by
+    discharged = routes.done & (answered >= 0)
+    discharged &= jnp.any(enabled & (ids == answered[..., None]), -1)
+    original_play = (routes.stage_roles == 1) & ~routes.conditional
+    sufficient = (routes.stage_roles == 0) | discharged | (original_play & certain.any(-1))
+    count = routes.identities.shape[0]
+    return certified.at[:count].set(certified[:count] | jnp.all(sufficient, -1))
+
+
+def group_diagnostics(routes, saves, focus_id, card_ids, support, domains,
+                      possible, certified, windows, playable):
+    """Add certified display meanings without changing semantic permissions.
+
+    Args:
+        routes: Original Play alternatives and response stages.
+        saves: Separate original Save alternatives.
+        focus_id: Original focus stable ID.
+        card_ids: Current stable card IDs [C].
+        support: Shared supported identities before local lane restrictions.
+        domains: Necessary local domains [L, C].
+        possible: Compatible alternative flags [L].
+        certified: Existing sufficient local predicate certificates [L].
+        windows: Original conditional response reader domains [L, C].
+        playable: Publicly playable identity word.
+
+    Returns:
+        Diagnostic role and response words, including certified local witnesses.
+    """
+    # An existential witness explains a possible meaning; the shared reduction
+    # still owns the stronger question of which response is actually required.
+    rows = _group_rows(routes, saves, focus_id, card_ids, domains, possible,
+                       windows, playable)
+    roles, ready = _reduce_laws(*rows[:2], card_ids == focus_id, support, domains, possible)
+    witness = possible & _diagnostic_certificates(routes, card_ids, support, certified)
+    permitted = jnp.where(witness[:, None], domains, jnp.uint32(0))
+    return (roles | provenance.union(permitted[..., None] & rows[0], 0),
+            ready | provenance.union(permitted[..., None] & rows[1], 0))
+
+
+def group_condition_words(routes, saves, focus_id, card_ids, support, domains, possible, windows, dead):
+    """Keep only later-response conditions established across a clue's lanes.
+
+    Args:
+        routes: One clue's original response windows and current progress.
+        saves: Its separate alternatives, which impose no response conditions.
+        focus_id: Original focus stable card ID.
+        card_ids: Current stable card IDs [C].
+        support: Shared supported identity words [C].
+        domains: Necessary Play then Save domains [L + S, C].
+        possible: Compatible Play and Save flags [L + S].
+        windows: Original readers in the same Play then Save order [L + S, C].
+        dead: Public permanently unusable identity word.
+
+    Returns:
+        Identity words [C, C] for each established target/blocker pair.
+    """
+    # Only the last compatible response depends on its nearest earlier blocker.
+    # The first candidate and the focus's ordinary fallback gain no such note.
+    count = routes.identities.shape[0]
+    membership, valid, _ = _original_candidates(routes, card_ids, windows[:count, None])
+    positions = jnp.arange(valid.shape[-1])
+    last = jnp.max(jnp.where(valid, positions, -1), axis=-1)
+    previous = jnp.max(jnp.where(valid & (positions < last[..., None]), positions, -1), axis=-1)
+    target = jnp.any(membership & (positions == last[..., None])[..., None], axis=-2)
+    blocker = jnp.any(membership & (positions == previous[..., None])[..., None], axis=-2)
+    active = routes.conditional & ~routes.done & ~routes.stage_retired & (previous >= 0)
+    active &= (focus_id >= 0) & jnp.any(card_ids == focus_id)
+    pairs = target[..., :, None] & blocker[..., None, :] & active[..., None, None]
+    pairs &= (card_ids != focus_id)[None, None, :, None]
+    words = provenance.union(jnp.where(pairs, routes.stage_identity_masks[..., None, None], 0), 1)
+    empty_saves = jnp.zeros((saves.identities.shape[0],) + words.shape[1:], jnp.uint32)
+    words = jnp.concatenate((words, empty_saves), axis=0)
+
+    # Reduce each actual target/blocker pair before asking whether any remains.
+    # Merging blockers first would invent a shared condition from different rows.
+    existing = jnp.any(possible[:, None, None] & (words != 0), axis=0)
+    bad = provenance.union(jnp.where(possible[:, None, None], domains[..., None] & ~words, 0), 0)
+    return jnp.where(existing, (support & ~dead)[:, None] & ~bad, 0)
+
+
+def group_conditions(routes, saves, focus_id, card_ids, support, domains, possible, windows, dead):
+    """Reduce complete original pairs to the compact training condition flags.
+
+    Args:
+        routes: Original Play routes and response progress.
+        saves: Original stage-free Save alternatives.
+        focus_id: Stable original focus ID.
+        card_ids: Current stable card IDs [C].
+        support: Shared supported identity words [C].
+        domains: Local alternative domains [L, C].
+        possible: Compatible alternative flags [L].
+        windows: Original conditional response readers [L, C].
+        dead: Publicly unusable identity word.
+
+    Returns:
+        Boolean condition presence for each current card [C].
+    """
+    # Keep target and blocker paired until after universal lane reduction.
+    words = group_condition_words(routes, saves, focus_id, card_ids, support,
+                                  domains, possible, windows, dead)
+    return jnp.any(words != 0, axis=-1)
+
+
+def finish(roles, ready, support, good_touch, playable, dead):
+    """Apply public retirement and independently established ordinary readiness.
+
+    Args:
+        roles: Independently combined group role words [..., 6].
+        ready: Independently combined response words [..., 3].
+        support: Current supported identity words [...].
+        good_touch: Independent useful identity words [...].
+        playable: Broadcastable public playable word.
+        dead: Broadcastable permanently unusable identity word.
+
+    Returns:
+        Live role and readiness words in their original shapes.
+    """
+    # Public progress retires duties without erasing the identity facts that
+    # produced them. An ordinary safe play can make its retained Play ready.
+    roles = roles & ~dead[..., None]
+    ready = ready & ~dead[..., None]
+    ordinary = (support != 0) & ((support & ~playable) == 0)
+    ordinary |= (good_touch != 0) & ((good_touch & ~playable) == 0)
+    extra = jnp.where(ordinary, roles[..., 0] & playable, 0)
+    return roles, ready.at[..., 0].set(ready[..., 0] | extra)
+
+
+def _group_supplier_inputs(proof, sources, scope):
+    """Prepare original qualification once before visiting the clue groups.
+
+    Args:
+        proof: Existing semantic reader dependencies.
+        sources: Independent original and imported SELF source certificates.
+        scope: Immutable masked scope inputs.
+
+    Returns:
+        Known/useful/playable words, proof, eligible pooled sources and readers.
+    """
+    # The group loop gathers these existing card facts without qualifying the
+    # same originals repeatedly or using a conditional lane's own identity pin.
+    original = scope.raw & scope.ground
+    known = duplicates._sources(original, scope.raw, scope.ground, scope.positive,
+                                scope.strong, scope.hidden, scope.owned, scope.dead)
+    promised = scope.strong & ((scope.positive & original) != 0) & (original != 0)
+    promised &= (original & scope.dead) == 0
+    playable = (original != 0) & ((original & ~scope.playable) == 0)
+    eligible = duplicates.singleton(sources.masks)
+    eligible &= (sources.masks & original) != 0
+    pooled = jnp.where(eligible, sources.masks, 0)
+    footprint = sources.dependencies | sources.readers
+    readers = jnp.where(scope.owned[:, None], proof, scope.original_dependencies)
+    readers |= footprint
+    readers |= jnp.where(~scope.hidden[:, None], scope.bits, 0)
+    return known, promised, playable, readers, pooled, footprint
+
+
+def _group_guarantee(routes, saves, focus, possible, candidate_rows,
+                     qualified_inputs, scope):
+    """Reduce one original group's useful identity promises without fixed donors.
+
+    Args:
+        routes: Existing five Play alternatives, with original progress flags.
+        saves: Existing five stage-free Save alternatives.
+        focus: Original stable focus ID.
+        possible: Already-computed current ten-lane compatibility and acceptance.
+        candidate_rows: Original candidate validity and current card positions.
+        qualified_inputs: Original qualifications prepared once per scope.
+        scope: Current original unary, visibility and public-copy inputs.
+
+    Returns:
+        Common identity word and one conservative original-reader dependency pair.
+    """
+    # Use the existing source qualifier. A known or accepted all-live original
+    # may qualify a conditioned supplier; an unknown Finesse never qualifies
+    # merely because its own lane pins the desired identity.
+    valid, positions = candidate_rows
+    known, promised, playable, readers, pooled, footprint = qualified_inputs
+    full = jnp.uint32((1 << 25) - 1)
+    focus_here = (scope.cards == focus) & (focus >= 0)
+    required = routes.stage_identity_masks
+    # A lane's own Fin pin carries this group's focus dependency or reader.
+    # Gate the current-card pool before gathering original candidates, avoiding
+    # a larger per-candidate dependency array with exactly the same proof rule.
+    independent = ~provenance.intersects(footprint, provenance.card_bits(focus))
+    known_candidates = (known | jnp.where(independent, pooled, 0))[positions]
+    certain = (known_candidates & required[..., None]) != 0
+    useful_candidates = promised[positions]
+    playable_candidates = playable[positions]
+    qualified = certain | useful_candidates
+    qualified |= (routes.stage_roles == 1)[..., None] & playable_candidates
+    qualified |= (routes.stage_roles == 2)[..., None]
+    active = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
+    active &= ~routes.retired[:, None] & duplicates.singleton(required)
+    active &= focus_here.any()
+    active &= (required & scope.dead) == 0
+    guaranteed = active & valid.any(-1) & jnp.all(~valid | qualified, -1)
+    stages = provenance.union(jnp.where(guaranteed, required, 0), -1)
+
+    # Retired, removed and compatible Save meanings remain counterexamples.
+    # A live current focus supplies only its own identity in its own lane.
+    play_focus = jnp.where(~routes.retired & focus_here.any(), routes.identity_masks, 0)
+    save_focus = jnp.where(~saves.retired & focus_here.any(), saves.identity_masks, 0)
+    words = jnp.concatenate((stages | play_focus, save_focus)) & ~scope.dead
+    common = jax.lax.reduce(jnp.where(possible, words, full), full,
+                            jax.lax.bitwise_and, (0,))
+    common = jnp.where(possible.any(), common, jnp.uint32(0))
+
+    # Name all original readers, including excluded earlier attempts. The proof
+    # cannot borrow a replacement ID or erase a target-dependent SELF certificate.
+    positions = jnp.arange(routes.candidate_ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+    originals = provenance.union(provenance.card_bits(jnp.where(
+        enabled & (routes.stage_roles[..., None] != 0), routes.candidate_ids, -1)), (0, 1, 2))
+    originals |= provenance.card_bits(focus)
+    read = provenance.intersects(scope.bits, originals)
+    evidence = originals | provenance.union(jnp.where(read[:, None], readers, 0), 0)
+    members = provenance.intersects(scope.bits, evidence) & (scope.cards >= 0)
+    common = jnp.where(jnp.any(members & ~scope.hidden), 0, common)
+    return common, evidence
+
+
+def _merge_group_guarantee(previous, word, evidence):
+    """Keep each identity's least-dependent proof across independent groups.
+
+    Args:
+        previous: Current common word and private dependency array [25,2].
+        word: One original group's nonempty common identity guarantee.
+        evidence: Original dependency pair [2], or one pair per identity [25,2].
+
+    Returns:
+        The same temporary packet after this chronological original group.
+    """
+    # Groups contribute independent certificates. No alternatives are multiplied.
+    mask, proofs = previous
+    identities = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    present = (word & identities) != 0
+    cost = jax.lax.population_count(evidence).sum(-1)
+    prior_cost = jax.lax.population_count(proofs).sum(-1)
+    replace = present & (((mask & identities) == 0) | (cost < prior_cost))
+    return mask | word, jnp.where(replace[:, None], evidence, proofs)

@@ -790,12 +790,16 @@ def _import_targets(path: Path, modules: set[str]) -> set[str]:
             continue
 
         for base, aliases in imported:
-            if base in modules:
-                targets.add(base)
             for alias in aliases:
                 candidate = ".".join(part for part in (base, alias.name) if part)
                 if candidate in modules:
+                    # A named sibling supplies its own contract. Adding the facade
+                    # too would make every package re-export an artificial cycle.
                     targets.add(candidate)
+                elif base in modules:
+                    # Ordinary symbols and direct imports still depend on their
+                    # actual defining module, including a genuine public facade.
+                    targets.add(base)
     return targets
 
 

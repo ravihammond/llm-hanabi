@@ -43,17 +43,17 @@ these checks opt-in.
 
 ## H-Group
 
-The production H-Group Semantic Model is shared by training and
-`uv run hsm-profiler`. It stores current convention evidence and advances it
-after real actions. Within a turn, exact assignment calculations and searches
-check which explanations remain possible. Persistent storage is bounded;
-the number of rejected interpretations visited by guard search is not bounded
-by the number of stored interpretations.
+The production H-Group Semantic Model is one forward convention tracker in
+`src/rl/conventions/h_group/`, shared by training and `uv run hsm-profiler`.
+It retains original-card evidence and observer knowledge in fixed JAX arrays,
+then advances from real actions. Exact ordinary matching and four bounded
+deduction rounds prepare card facts; conditional relationships that those
+rules cannot settle remain unresolved.
 
-- [Forward state and update lifecycle](docs/adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md)
-- [Observer interpretations and action reasoning](docs/adr/0027-hsm-retains-bounded-observer-variants.md)
-- [Identity support, duplication, and retained relationships](docs/adr/0029-hsm-keeps-convention-support-internal.md)
-- [Current refactor and measurement contract](docs/research/hsm-performance-contract.md)
+- [Current architecture and convention rules](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md)
+- [Non-combinatorial work requirement](docs/adr/0031-hsm-forbids-combinatorial-runtime-search.md)
+- [Identity support, duplication and compact notes](docs/adr/0029-hsm-keeps-convention-support-internal.md)
+- [Benchmark commands, accepted measurements and comparison rules](tests/support/hgroup_benchmark/README.md)
 
 Run `uv run hsm-profiler --help` for current options. For example,
 `uv run hsm-profiler --num-players 5 --num-games 1 --seed 0` replays one saved

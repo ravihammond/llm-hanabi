@@ -4,95 +4,81 @@ amends:
   - "0025"
 amended_by:
   - "0028"
+  - "0031"
+  - "0032"
 ---
 
 # HSM Retains Bounded Observer Variants
 
-The forward HSM uses one central safe projection over raw authority buffers.
-Semantic modules receive only observer-relative candidate identities, literal
-self-knowledge, current meanings, and public game facts.
+The forward HSM applies convention rules only to observer-safe projections.
+Semantic modules receive permitted candidate identities, literal self-knowledge,
+retained meanings and public facts. The durable decision is to preserve
+observer-relative alternatives and original supplier relationships.
+[ADR 0032](0032-hsm-uses-a-small-jax-convention-tracker.md) specifies current
+per-clue array storage and bounded deductions; this decision does not require
+a separate outer-variant bank or complete guard exploration.
 
-Unresolved relationships are retained as at most 32 symbolic outer-observer
-variants. Each variant stores an outer seat and a conjunction of hand identity
-masks subject to exact copy-count and Hall feasibility. Early Game is instead
-one public `early_game_active` bit per game, broadcast into transient safe
-projections. It is not copied, compared, split, merged, or pruned with variants.
-The HSM retains neither complete worlds nor replay history.
+Early Game is one public phase bit per game, independent of observer
+alternatives. Any real discard without a prior positive literal clue ends it,
+including known-Trash, non-Chop and violating discards. Clued discards do not;
+reset restores it. That public update survives semantic allocation failure and
+transfers no private identity information.
 
-An accepted discard ends Early Game when the discarded card had no positive
-literal clue before removal. This includes known-Trash and non-chop discards,
-regardless of convention classification. A clued-card discard does not end
-the phase, and reset restores it. This public lifecycle update survives
-semantic allocation failure; it does not depend on surviving variants or
-propagate any player's private knowledge.
+## Meanings, readiness and response progress
 
-Good Touch facts and Routes are stored once and tagged with `uint32` variant
-membership. Sources are removed. Current Play, Save, Prompt, and Finesse
-meanings are derived from compact Routes, so the runtime retains one semantic
-level rather than duplicated provenance and meaning tables.
+Retain each connection's original clue, observer scope and Stable Card supplier
+candidates. Derive current Play, Save, Prompt and Finesse meanings from these
+records. Established Play dependencies use the modeled owner's pre-clue
+knowledge rather than the giver's physical view and create no Prompt minimum.
+Waiting stages and candidates may retain meaning without readiness. A ready
+Prompt permits its play without blocking other actions; choosing another action
+defers a surviving Prompt. Completion and contradictory evidence may retire it.
+Only a required Finesse blocks competitors, and that obligation is scoped to
+the actor. Prompt-before-Finesse interpretation and Prompt candidate order are
+preserved. Following responses and following clues meeting Minimum Value
+contribute to Actions Available, including Save Principle clues.
 
-Connection prerequisites distinguish established Play dependencies from new
-Prompt and Finesse obligations. Established Play depends on the modeled
-owner's knowledge before the clue, not the giver's physical-card view, and
-creates no Prompt minimum. One transient projection separates retained
-meanings from actionable responses. Waiting stages and candidates can retain
-meaning without being ready. A ready Prompt permits its play without blocking
-other actions. Choosing another action defers surviving Prompt connections;
-completion or contradictory evidence can still retire them. Only a required
-Finesse blocks competing actions, scoped to the acting player. Choosing a Prompt
-before a Finesse when interpreting a connection, and the order of Prompt
-candidates, remain unchanged. Following Prompt and Finesse responses contribute
-to Actions Available under ADR 0025, as do following clues meeting
-Minimum Value, including Save Principle clues.
-Successful intermediate dependencies advance the Route rather than completing
-its focus. This adds no persistent state or public note kind.
+A successful intermediate prerequisite advances its original chain instead of
+completing the focus. A successful established Play may establish that owner's
+deferred Finesse on another original card only when original observer-safe
+evidence proves the unique visible supplier. An earlier unresolved blocker,
+competing visible supplier, unsupported relationship or incomplete proof
+prevents establishment. A later hypothetical supplier in the observer's own
+hidden hand does not itself negate the owner's established duty. The Finesse
+must have been unready before the prerequisite; a failed/unrelated play or a
+prerequisite supplied by another owner does not establish it.
 
-A successful established Play prerequisite can establish its owner's deferred
-finesse on a different original card. The original, observer-safe complete
-explanations must agree on that owner's unique visible supplier; an earlier
-unresolved blocker, competing visible supplier, unsupported connection, or
-incomplete proof prevents establishment. A later hypothetical supplier in the
-observer's hidden hand does not prevent this inference: the convention assumes
-the owner knows the established deferred obligation. The finesse must have
-been unready before the prerequisite play. Failed or unrelated plays, and a
-prerequisite supplied by another owner, do not establish it.
+Refinement narrows the original response window only in proved observer scopes.
+Original candidates, stable references, other stages and unrelated alternatives
+survive. Shared convention calculations establish readiness, gotten status and
+supplier evidence; presentation does not promote annotations into obligations.
 
-The real transition narrows the existing original response window for only
-the proven observer memberships. Stable card references, other prerequisites,
-unrelated alternatives, and candidate positions remain intact. Ordinary
-promise compilation then establishes the finesse, readiness, gotten status,
-and reusable supplier evidence; neither presentation nor a separate belief
-path promotes it. Refinement shares the existing atomic allocation and
-overflow rollback and adds no persistent history or state fields.
+Clue planning can reuse a conditional response if giving the clue passes the
+actor's response opportunity and leaves one supported original supplier.
+Planning and real advancement use the same opportunity predicate, retaining
+owner-safe support, other candidates and observer membership. A future
+prerequisite cannot lose its opportunity early; recipient self-fallback retains
+an existing Play before inventing a Prompt.
 
-Clue planning can reuse a conditional response when giving the clue passes the
-actor's current response opportunity and leaves exactly one supported supplier
-in the complete original window. Planning and real advancement share the same
-opportunity predicate. Stable card references, observer membership, owner-safe
-support, and other remaining candidates are preserved. A future prerequisite
-cannot lose its opportunity early, and recipient self-fallback remains Play.
+A temporary clue context carries resolved and conditional identities in current
+hand order. Focus, gotten status, Good Touch, Minimum Value and connector reuse
+consume that same projection. Resolved records can cease to block independent
+connector reuse in this projection while stored identity relationships survive.
+A real completed chain retains its focus identity and observer scope without
+pending duties; partial chains retain remaining stages. Physical focus
+departure ends duties separately from learned supplier identity. A re-clue's
+role retirement alone does not erase pending suppliers.
 
-One compact, temporary clue context carries these resolved finesse identities
-and remaining conditional identities in current hand order. Focus, gotten
-status, Good Touch, Minimum Value, and established connector checks consume
-the same clue-only projection.
-During candidate inspection, resolved records cease to exclude independent
-connector reuse only in this projection; stored paired records remain unchanged.
-After a real selected transition resolves responses, checks support, and handles
-overflow rollback, fully completed connections retain their focus, final meaning,
-clue group, and observer membership with empty prerequisites and a reset cursor.
-Partially completed chains retain their pending stages. Cleanup precedes variant
-merging and adds no persistent history or state fields.
-The projection reuses the existing assignment bank; it performs no hypothetical
-transition or additional matching solve. Original boundary notes, readiness,
-required responses, play/discard classification, and real lifecycle advancement
-remain authoritative. Evaluating a clue creates no persistent obligation.
+## Trust and failure
 
-Candidate classification reduces per-variant evidence with universal Follow
-and any established Violation. A selected transition advances public facts and
-existing lifecycle state regardless of classification, but creates new
-convention facts only for an outer observer whose variants all Follow.
+Following classification must be established across the applicable actor
+alternatives; an established violation remains distinct from incomplete proof.
+The original selected verdict is frozen before public learning. Public events
+and lifecycle update independently of trust, while new convention evidence
+requires the observer-safe trust policy amended by ADR 0028.
 
-Variant, fact, and Route allocation is atomic. If an exact distinction cannot
-fit, the lane records sticky Capacity Overflow, returns `False/False`, and
-commits no partial convention interpretation. Terminal reset clears overflow.
+Required clue insertion is atomic. Capacity exhaustion reports explicit
+operational failure rather than partial interpretation or a semantic violation;
+reset clears retained failure. Unresolved conditional relationships remain
+possible until bounded rules prove a contradiction or public lifecycle retires
+them. Current capacity, round and work budgets are those of ADR 0032.

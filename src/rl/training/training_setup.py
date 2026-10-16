@@ -15,6 +15,7 @@ from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
 from rl.game.game_seed import runtime_key_from_game_seed_key
+from rl.game.authority_state import normalize_authority
 
 from rl.constraints.adaptive import (
     build_resolved_classifier_for_config,
@@ -384,6 +385,9 @@ def initialize_update_state(
     if context.h_group_route:
         from rl.conventions.h_group import HGroupTrainingState
 
+        # Store the strong reset signature before either HSM initialization or
+        # the compiled rollout receives this logging state's raw authority.
+        env_state = env_state.replace(env_state=normalize_authority(env_state.env_state))
         env_state = HGroupTrainingState(
             env_state=env_state,
             hsm_state=context.h_group_runtime.initialize(env_state.env_state),

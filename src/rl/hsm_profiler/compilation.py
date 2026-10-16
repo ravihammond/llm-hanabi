@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
 from rl.hsm_profiler import compiler_configuration
 
@@ -46,13 +47,13 @@ def _disabled_step(
         reset_mask: Unused reset flags; disabled stepping also skips resets.
 
     Returns:
-        HSMUpdate with the original state and three false arrays shaped
+        HSMUpdate with the original state and four false arrays shaped
         [batch].
     """
     # Match the selected-step signature even when advancement is disabled.
     del authority_before, authority_after, selected, reset_mask
     empty_mask = jnp.zeros_like(selected_legal)
-    return hsm_types.HSMUpdate(state, empty_mask, empty_mask, empty_mask)
+    return hsm_types.HSMUpdate(state, empty_mask, empty_mask, empty_mask, empty_mask)
 
 
 def compile_initialize(machine, authority):
@@ -78,6 +79,7 @@ def lower_selected_step(
     authority: Any,
     *,
     enabled: bool = True,
+    profile_work: bool = False,
 ) -> jax.stages.Lowered:
     """Prepare one selected-action HSM call for backend compilation.
 
@@ -91,14 +93,19 @@ def lower_selected_step(
         authority: Matching game-engine state with the same game dimension.
         enabled: Whether to use real HSM stepping. False returns unchanged
             state and false flags on every call.
+        profile_work: Whether enabled stepping also returns actual graph work.
 
     Returns:
-        A lowered operation with HSM.step_selected's argument and result
-        structure. Preparation does not play an action.
+        A lowered selected operation. Work profiling wraps the normal update
+        in ProfiledUpdate; preparation does not play an action.
     """
 
     # Choose the normal HSM step or the disabled version from enabled.
     operation = machine.step_selected if enabled else _disabled_step
+    if enabled and profile_work:
+        operation = functools.partial(
+            profiler_evidence.profile_selected, topology=machine.topology
+        )
     batch_size = state.hand_card_ids.shape[0]
     selected = jnp.full(
         (batch_size,), machine.topology.noop_action_id, dtype=jnp.int32
@@ -110,7 +117,7 @@ def lower_selected_step(
     )
 
 
-def compile_selected_step(machine, state, authority, *, enabled=True):
+def compile_selected_step(machine, state, authority, *, enabled=True, profile_work=False):
     """Compile the shared selected operation for standalone or lazy use.
 
     Args:
@@ -118,12 +125,15 @@ def compile_selected_step(machine, state, authority, *, enabled=True):
         state: Example batched convention state.
         authority: Matching batched game-engine state.
         enabled: Whether to advance the HSM rather than return disabled flags.
+        profile_work: Whether enabled stepping returns its measured graph work.
 
     Returns:
         Executable accepting the ordinary selected-step arguments.
     """
     # Standalone callers use exactly the same preparation as worker startup.
-    lowered = lower_selected_step(machine, state, authority, enabled=enabled)
+    lowered = lower_selected_step(
+        machine, state, authority, enabled=enabled, profile_work=profile_work
+    )
     return lowered.compile(compiler_configuration.hsm_compiler_options())
 
 
@@ -149,8 +159,9 @@ def lower_catalogue(
         A lowered operation taking (state, authority, legal_mask) and returning
         ProfiledClassification without changing the game.
     """
-    # Only this owned catalogue opts out of arbitrary-query alternative scanning.
-    operation = functools.partial(semantic_model.evaluate_catalogue_profiled, topology=topology)
+    # Inspection owns the rich result while sharing the same local rules and
+    # actor context used by the public requested-action classifier.
+    operation = functools.partial(profiler_evidence.evaluate_catalogue_profiled, topology=topology)
     return (
         jax.jit(operation)
         .lower(state, authority, legal_mask)
@@ -190,7 +201,8 @@ class BoundaryCompilation(NamedTuple):
     catalogue_seconds: float
 
 
-def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=None):
+def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=None,
+                     profile_work=False):
     """Finish one boundary build before preparing the next compiler workspace.
 
     Args:
@@ -200,6 +212,7 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
         legal_mask: Complete authority legality for the catalogue.
         clock: Profiler clock, or its disabled measurement implementation.
         progress: Optional caller-thread running/done callback for each operation.
+        profile_work: Whether selected stepping returns actual graph counters.
 
     Returns:
         Both completed executables and their individual durations. Measure this
@@ -210,7 +223,7 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
     selected_started = clock()
     if progress:
         progress("selected", "running")
-    selected = compile_selected_step(machine, state, authority)
+    selected = compile_selected_step(machine, state, authority, profile_work=profile_work)
     selected_finished = clock()
     if progress:
         progress("selected", "done")

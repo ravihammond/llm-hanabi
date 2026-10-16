@@ -17,11 +17,13 @@ import jax.numpy as jnp
 import jaxmarl
 
 from rl.game import game_seed as seed_contract
+from rl.game.authority_state import normalize_authority
 from rl.hsm_profiler import performance
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
+from rl.conventions.h_group.work_counts import ProfiledUpdate
 from rl.hsm_profiler import boundary_inspection
 from rl.hsm_profiler import compilation
 from rl.hsm_profiler import configuration
@@ -75,7 +77,9 @@ class BoundaryRuntime:
         self.machine = semantic_model.HSM(self.topology)
         self.action_ids = jnp.arange(self.topology.action_count, dtype=jnp.int32)[None]
         self._initialize = None
-        self._selected_step: Callable[..., hsm_types.HSMUpdate] | None = None
+        self._selected_step: (
+            Callable[..., hsm_types.HSMUpdate | ProfiledUpdate] | None
+        ) = None
         self._catalogue: (
             Callable[..., profiler_evidence.ProfiledClassification] | None
         ) = None
@@ -105,6 +109,7 @@ class BoundaryRuntime:
         _, authority = self.environment.reset(
             seed_contract.key_from_game_seed(game_seed)
         )
+        authority = normalize_authority(authority)
         batched = boundary_inspection.batch(authority)
         # Initialization shares the same compiled shape across every later seed.
         if self._initialize is None:
@@ -180,6 +185,7 @@ class BoundaryRuntime:
                     self.machine,
                     self.state,
                     boundary_inspection.batch(self.authority),
+                    profile_work=self._measure,
                 ),
             )
             self._timings["selected_step_compilation"] += self._clock() - started
@@ -256,6 +262,7 @@ class BoundaryRuntime:
                 legal[None],
                 clock=self._clock,
                 progress=progress,
+                profile_work=self._measure,
             ),
         )
         self._selected_step, self._catalogue = prepared.selected, prepared.catalogue
@@ -294,7 +301,8 @@ class BoundaryRuntime:
             action_id: Non-NOOP Canonical Action ID selected by the acting player.
 
         Returns:
-            Exact Follow and Violation flags from the selected-action HSM call.
+            Proved Follow and Violation flags from the selected-action HSM call,
+            with an unresolved field only when the verdict remains unsettled.
 
         Raises:
             ValueError: The action is illegal, NOOP, or follows game-over.
@@ -321,9 +329,11 @@ class BoundaryRuntime:
         self._timings["prefix_replay"] += self._clock() - started
         if not self._measure:
             self._require_capacity(update.capacity_overflow)
+        # Missing proof must survive replay without changing complete records.
         return {
             "follows": bool(update.follows[0]),
             "violations": bool(update.violations[0]),
+            **({"unresolved": True} if bool(update.unresolved[0]) else {}),
         }
 
     def _require_capacity(self, overflow: jax.Array) -> None:
