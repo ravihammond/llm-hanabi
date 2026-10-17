@@ -141,13 +141,13 @@ class PlayRoutes:
         record_ids: Stable original-geometry equivalence labels [..., L].
         stage_identity_masks: Required identity words [..., L, S].
         stage_roles: NONE/Play/Prompt/Finesse codes 0/1/2/3 [..., L, S].
-        candidate_ids: Immutable original candidate order [..., L, S, C].
+        candidate_ids: Int8 original stable IDs [..., L, S, C], with -1 padding.
         candidate_enabled: Five original-position membership bits [..., L, S].
         cursor: First original position still under consideration [..., L, S].
         done: Public fulfillment flags [..., L, S].
         conditional: Original response-window flags [..., L, S].
         stage_retired: Role retirement retaining identity relations [..., L, S].
-        fulfilled_by: Actual answering stable IDs [..., L, S], otherwise -1.
+        fulfilled_by: Int8 answering stable IDs [..., L, S], otherwise -1.
     """
 
     identities: jax.Array
@@ -166,7 +166,11 @@ class PlayRoutes:
 
     @property
     def identity_masks(self):
-        """Return one identity word per original route, with padding excluded."""
+        """Return one identity word per original route, with padding excluded.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Clamp before shifting so the unused -1 lane never becomes an identity.
         indices = jnp.maximum(self.identities, 0).astype(jnp.uint32)
         bits = jnp.left_shift(jnp.uint32(1), indices)
@@ -174,13 +178,21 @@ class PlayRoutes:
 
     @property
     def masks(self):
-        """Join retained identity alternatives without copying them into state."""
+        """Join retained identity alternatives without copying them into state.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Retirement changes duty; only incompatibility removes an identity.
         return provenance.union(jnp.where(self.alive, self.identity_masks, 0), -1)
 
     @property
     def active_masks(self):
-        """Join unretired focus roles separately from retained identity evidence."""
+        """Join unretired focus roles separately from retained identity evidence.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # A retired original route can still constrain its focus or suppliers.
         return provenance.union(
             jnp.where(self.alive & ~self.retired, self.identity_masks, 0), -1)
@@ -208,7 +220,11 @@ class SaveRoutes:
 
     @property
     def identity_masks(self):
-        """Return one identity word per original Save, excluding unused slots."""
+        """Return one identity word per original Save, excluding unused slots.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Unused alternatives carry no card identity and cannot enter a union.
         identities = jnp.maximum(self.identities, 0).astype(jnp.uint32)
         return jnp.where(self.identities >= 0,
@@ -216,13 +232,21 @@ class SaveRoutes:
 
     @property
     def masks(self):
-        """Join retained Save identities without combining their meanings."""
+        """Join retained Save identities without combining their meanings.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Retirement ends the named duty while leaving the original restriction.
         return provenance.union(jnp.where(self.alive, self.identity_masks, 0), -1)
 
     @property
     def active_masks(self):
-        """Join the identities whose original Save role is still active."""
+        """Join the identities whose original Save role is still active.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # This useful focus union grants no Play permission on its own.
         return provenance.union(
             jnp.where(self.alive & ~self.retired, self.identity_masks, 0), -1)
@@ -268,25 +292,41 @@ class ClueRecords:
 
     @property
     def play_masks(self):
-        """Read the retained focus union from its original Play alternatives."""
+        """Read the retained focus union from its original Play alternatives.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Existing compact readers consume a projection, not duplicate storage.
         return self.play_routes.masks
 
     @property
     def play_active_masks(self):
-        """Read the live focus-role union without erasing retired evidence."""
+        """Read the live focus-role union without erasing retired evidence.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Keep role lifetime independent of the original identity restrictions.
         return self.play_routes.active_masks
 
     @property
     def focus_masks(self):
-        """Join all original focus identities while retaining separate meanings."""
+        """Join all original focus identities while retaining separate meanings.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Same-identity Play and Save remain distinct alternatives in their banks.
         return self.play_routes.masks | self.save_routes.masks
 
     @property
     def active_focus_masks(self):
-        """Join useful focus identities without manufacturing Play readiness."""
+        """Join useful focus identities without manufacturing Play readiness.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Both role families protect a useful copy until their own retirement.
         return self.play_routes.active_masks | self.save_routes.active_masks
 
@@ -403,19 +443,31 @@ class CluePlan:
 
     @property
     def play_masks(self):
-        """Read the selected plan's compatible Play identity union."""
+        """Read the selected plan's compatible Play identity union.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # The original routes remain the only stored source of this mask.
         return self.play_routes.masks
 
     @property
     def focus_masks(self):
-        """Join accepted focus identities without merging Play and Save roles."""
+        """Join accepted focus identities without merging Play and Save roles.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # Clue acceptance can rest on either meaning or their retained local OR.
         return self.play_routes.masks | self.save_routes.masks
 
     @property
     def active_focus_masks(self):
-        """Expose the newly active useful focus union for shared touch readers."""
+        """Expose the newly active useful focus union for shared touch readers.
+
+        Returns:
+            Projected identity words retaining the original leading record axes.
+        """
         # The classifier still reads Play-only masks for actual play permission.
         return self.play_routes.active_masks | self.save_routes.active_masks
 

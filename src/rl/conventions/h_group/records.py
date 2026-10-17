@@ -55,7 +55,9 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
     # or the cursor, preserving the original record label and dependency names.
     masks = stage_identity_masks.astype(jnp.uint32)
     roles = stage_roles.astype(jnp.uint8)
-    candidates = candidate_ids.astype(jnp.int32)
+    # Stable IDs range from 0 through 49; -1 is the only padding value.
+    # Compact immutable membership preserves every original supplier identity.
+    candidates = candidate_ids.astype(jnp.int8)
     windows = conditional.astype(jnp.bool_)
     valid = alive.astype(jnp.bool_) & (identities >= 0)
     positions = jnp.left_shift(jnp.uint8(1), jnp.arange(hsm_types.MAX_CANDIDATES,
@@ -71,7 +73,7 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
         candidate_enabled=enabled, cursor=jnp.zeros(masks.shape, jnp.uint8),
         done=jnp.zeros(masks.shape, jnp.bool_), conditional=windows,
         stage_retired=jnp.zeros(masks.shape, jnp.bool_),
-        fulfilled_by=jnp.full(masks.shape, -1, jnp.int32))
+        fulfilled_by=jnp.full(masks.shape, -1, jnp.int8))
 
 
 def empty_play_routes(prefix):
@@ -91,7 +93,7 @@ def empty_play_routes(prefix):
     return make_play_routes(
         jnp.full(lanes, -1, jnp.int8), jnp.zeros(lanes, jnp.bool_),
         jnp.zeros(stages, jnp.uint32), jnp.zeros(stages, jnp.uint8),
-        jnp.full(candidates, -1, jnp.int32), jnp.zeros(stages, jnp.bool_))
+        jnp.full(candidates, -1, jnp.int8), jnp.zeros(stages, jnp.bool_))
 
 
 def make_save_routes(identities, kinds, alive):

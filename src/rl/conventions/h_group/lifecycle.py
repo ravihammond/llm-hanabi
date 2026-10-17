@@ -185,7 +185,8 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     # the retained identity of this original, still-held focus.
     return ResponseProgress(routes.alive & ~jnp.any(refuted, axis=-1),
                              cursor, routes.done | matches,
-                             jnp.where(matches, event.card_id, routes.fulfilled_by),
+                             jnp.where(matches, event.card_id, routes.fulfilled_by)
+                             .astype(routes.fulfilled_by.dtype),
                              routes.candidate_enabled)
 
 
@@ -510,7 +511,15 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     games, observers = jnp.indices((batch, players))
 
     def advance(game, observer):
-        """Advance one observer with their original readiness and public event."""
+        """Advance one observer with their original readiness and public event.
+
+        Args:
+            game: Original game index in the captured batch.
+            observer: Actual observer seat whose original records are being read.
+
+        Returns:
+            Original response progress and compatible Save flags for this observer.
+        """
         # Only readiness has an observer axis; membership and literals are public.
         routes = jax.tree.map(lambda value: value[game, observer], state.clues.play_routes)
         saves = jax.tree.map(lambda value: value[game, observer], state.clues.save_routes)

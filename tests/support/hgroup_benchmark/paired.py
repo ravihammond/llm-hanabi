@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import platform
+import shlex
 import statistics
 import time
 import uuid
@@ -248,19 +249,62 @@ def _check_header(report):
     _check_fingerprints(report["benchmark_source_fingerprints"])
 
 
+def _check_compiler_options(report):
+    """Require executable options or a supported explicit environment runtime.
+
+    Args:
+        report: Complete benchmark report with recorded compiler settings.
+
+    Returns:
+        None. Valid settings leave the report unchanged.
+
+    Raises:
+        ValueError: Options are malformed, inconsistent, or lack a runtime choice.
+    """
+    # The compiler policy returns None when XLA_FLAGS owns the runtime choice.
+    options = report["settings"]["compiler_options"]
+    preparation = report["preparation"]
+    if "compiler_options" in preparation and preparation["compiler_options"] != options:
+        raise ValueError("Recorded compiler options differ from preparation")
+    if isinstance(options, dict):
+        return
+    if options is not None:
+        raise ValueError("Reports must record compiler options")
+    flags = report["machine"].get("xla_flags")
+    if not isinstance(flags, str):
+        raise ValueError("Inherited compiler options require explicit runtime flags")
+
+    # Parse whole shell tokens so a quoted path cannot impersonate a flag.
+    try:
+        tokens = shlex.split(flags)
+    except ValueError as error:
+        raise ValueError("Inherited compiler options have malformed runtime flags") from error
+    runtime = [token for token in tokens
+               if token.partition("=")[0] == "--xla_cpu_use_thunk_runtime"]
+    supported = {"--xla_cpu_use_thunk_runtime=false", "--xla_cpu_use_thunk_runtime=true"}
+    if not runtime or any(token not in supported for token in runtime):
+        raise ValueError("Inherited compiler options require a supported explicit runtime")
+
+
 def _check_workload(report):
     """Require the complete fixed workload and its original timing scope.
 
     Args:
         report: Completed canonical report with public history and settings.
+
+    Returns:
+        None. Valid workload evidence leaves the report unchanged.
+
+    Raises:
+        ValueError: Settings or histories do not describe the required workload.
     """
+    # Keep the complete workload fixed while allowing the compiler's two modes.
     settings = report["settings"]
     required = dict(num_players=5, complete_turns=154, warmup_turns=154,
                     timing_scope="ready_boundary_to_ready_boundary")
     if any(settings[name] != value for name, value in required.items()):
         raise ValueError("Reports require five players and all 154 warmed complete turns")
-    if not isinstance(settings["compiler_options"], dict):
-        raise ValueError("Reports must record compiler options")
+    _check_compiler_options(report)
     histories = report["histories"]
     if len(histories) != 3 or [row["seed"] for row in histories] != [0, 1, 2]:
         raise ValueError("Reports require complete public histories for seeds 0, 1 and 2")

@@ -62,7 +62,7 @@ clues. The implemented clue schedule uses 144 jobs.
 
 Record visits include chronological joins, supplier certificates, reservations,
 observation passes and role projection. Each alternative applies four local
-count passes; Play routes also read four stages and five candidates. Condition
+count passes; Play routes also read four stages and up to five candidates. Condition
 projection includes at most 20-by-20 current-card comparisons. Event advancement
 and new-clue construction have additional fixed reductions. Padding and inactive
 workers are charged separately. These are operation bounds, not timings or
@@ -227,8 +227,40 @@ Duplicate outputs cover only the requested owner's cards while the shared
 calculation retains every permitted donor. Count identical physical-domain
 groups in one bounded sweep. Combine matching original candidate IDs before
 expanding response-role channels, since equal IDs name the same card. Temporary
-owner/slot lookups use signed bytes for -1 through 4; persistent records and
-Stable Card IDs retain their layout.
+owner/slot lookups use signed bytes for -1 through 4. The compact migration also
+stores retained original candidate IDs and response IDs as signed bytes for -1
+through 49, preserving their axes, all original slots, and lifecycle behavior.
+Other retained IDs and counters keep their existing representations. These two
+fields save 115,200 bytes of retained array payload per five-player game.
+
+Prepared record geometry and packed route operands are temporary context data
+shared across modeled owners, without an owner axis or persistent-state copy.
+Geometry keeps original-answer and public-discharge flags separate and retains
+all original reader and supplier provenance. Standard five-player/four-card
+execution uses four current candidates; generic components and other topologies
+retain five. Stored records always retain all five original candidate slots.
+
+Local joins carry at most two concealed hands of mutable domains. Fixed visible
+singleton-or-empty premises still participate in count and failure checks.
+Packed capacity classes assume the standard deck's maximum of three copies;
+other decks or visibility models require revisiting these bounds. Four local
+closure passes, chronological groups, and four SELF-before-foreign rounds remain
+unchanged. Sparse supplier stages preserve latest-stage overwrite semantics;
+owner-only role outputs retain full-card diagnostics and dense local lane views.
+
+Select each observer's immutable bank outside its modeled-owner calculation.
+Worker tiles allow at most 128 nested scope jobs: five-player foreign advancement
+uses 32 observers by four owners, while projection uses 25 by five. Geometry
+preparation uses 32 observer jobs by four group bodies. Actor-only hypothetical
+clues reuse their prepared context and four saved SELF stages, starting from
+conditioned raw and grounded premises. Physical feasibility, occupied-card
+consistency, and SELF failure still gate every result, including empty SELF.
+
+Supported model checkpoints save policy parameters and training creates fresh
+tracker state, so the record dtype change needs no model-checkpoint conversion.
+Externally serialized whole-tracker snapshots need their own compatibility
+policy. The [benchmark guide](../../tests/support/hgroup_benchmark/README.md)
+records migration evidence separately from pending GPU training throughput.
 
 Collect SIDE reservations and GROUP guarantees in one chronological walk with
 separate accumulators and the SIDE-first merge afterward. Prepare touch inputs
@@ -273,7 +305,10 @@ and comparator remain unchanged. Run the installed verifier; seed 3's 20
 differences remain informational, with no replay errors. Validate real terminal
 extensions, selected/inspection agreement, observer isolation, original supplier
 identity, resets, batch permutation, a two-game optimizer update and a
-1,000-game batch. Production cannot consume captured semantic answers or
+1,000-game batch on the destination training device. The compact migration uses
+small CPU batches for correctness and forced-work singletons for CPU timing;
+it does not establish that destination-device batch gate. Production cannot
+consume captured semantic answers or
 concealed-card shortcuts.
 
 Explicit HSM compilation defaults to the CPU thunk runtime and 64 LLVM
@@ -282,6 +317,9 @@ call dispatch cost for lower cold compilation cost without specializing game
 contents. Cold initialization/update/inspection trace, lowering and backend
 compilation must total less than 40 seconds with persistent cache reuse disabled.
 The 30 ms turn target is a later optimization goal, not an achieved result.
+The exact compact migration is a separately authorized implementation step:
+report its full cold time and forced-work maximum even if the original targets
+are missed. Completing the port does not claim those performance gates passed.
 
 Performance preservation compares five fresh paired complete-game runs of the
 accepted heuristic and candidate on the same host/settings. Median paired

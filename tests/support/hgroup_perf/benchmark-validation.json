@@ -1,0 +1,67 @@
+{
+  "task": "Explicit runtime benchmark report validation",
+  "evidence_kind": "Console results; stdout/stderr logs were not retained as files.",
+  "numerical_execution": false,
+  "files_changed": [
+    "tests/support/hgroup_benchmark/paired.py",
+    "tests/scripts/test_hgroup_benchmark.py"
+  ],
+  "runs": [
+    {
+      "stage": "runtime red",
+      "command": "uv run pytest tests/scripts/test_hgroup_benchmark.py::test_explicit_runtime_inherits_options_without_changing_comparison tests/scripts/test_hgroup_benchmark.py::test_inherited_options_require_supported_explicit_runtime -q",
+      "exit_code": 1,
+      "failed": 2,
+      "passed": 6,
+      "observed": "Both supported explicit runtime values were rejected with Reports must record compiler options; all invalid-flag controls already rejected."
+    },
+    {
+      "stage": "runtime green",
+      "command": "uv run pytest tests/scripts/test_hgroup_benchmark.py::test_explicit_runtime_inherits_options_without_changing_comparison tests/scripts/test_hgroup_benchmark.py::test_inherited_options_require_supported_explicit_runtime -q",
+      "exit_code": 0,
+      "failed": 0,
+      "passed": 8
+    },
+    {
+      "stage": "preparation red",
+      "command": "uv run pytest tests/scripts/test_hgroup_benchmark.py::test_compiler_options_must_be_recorded_and_match_preparation -q",
+      "exit_code": 1,
+      "failed": 1,
+      "passed": 4,
+      "observed": "Contradictory preparation compiler options incorrectly passed; missing and malformed settings already rejected."
+    },
+    {
+      "stage": "preparation green",
+      "command": "uv run pytest tests/scripts/test_hgroup_benchmark.py::test_compiler_options_must_be_recorded_and_match_preparation -q",
+      "exit_code": 0,
+      "failed": 0,
+      "passed": 5
+    },
+    {
+      "stage": "complete existing file",
+      "command": "uv run pytest tests/scripts/test_hgroup_benchmark.py -q",
+      "exit_code": 0,
+      "failed": 0,
+      "passed": 37
+    }
+  ],
+  "behavior": "Accept recorded None only with a complete supported explicit true/false runtime token in recorded XLA_FLAGS. Validate any recorded preparation options against settings. Preserve all timing, raw-maximum, semantic, workload, provenance and five-pair criteria.",
+  "size_audit": {
+    "tests/support/hgroup_benchmark/paired.py": {
+      "code_lines": 294,
+      "physical_lines": 520,
+      "maximum_callable_code_lines": 24,
+      "sha256": "c999aed08e13a97dda762f26621841c0b3b577ab7899aa0e9cfc844b77695b08"
+    },
+    "tests/scripts/test_hgroup_benchmark.py": {
+      "code_lines": 188,
+      "physical_lines": 339,
+      "maximum_callable_code_lines": 20,
+      "sha256": "5fa873b9baef62894c4b088f5006f2e9264fc2fc6f30253f88adbe47a8d9614d"
+    }
+  },
+  "paired_before_sha256": "a8368506e5dc5aa523dcbd0c58f14945eff9e43e458a00fdfb8d152d956a0e85",
+  "paired_after_sha256": "c999aed08e13a97dda762f26621841c0b3b577ab7899aa0e9cfc844b77695b08",
+  "exact_diff_path": "/private/tmp/hgroup-migration-results/paired-runtime-validation.diff",
+  "note": "The source hashes differ because report validation changed. They are not silently normalized for formal paired comparisons."
+}

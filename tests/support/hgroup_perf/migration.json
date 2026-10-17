@@ -1,0 +1,409 @@
+{
+  "objective": "Port geometry_shared_compact_program through the existing HSM interface",
+  "baseline_revision": "f183290a659e4f59e68f765be50c2594d9c937e8",
+  "status": "complete_exact_migration_validated_targets_reported_not_achieved",
+  "archive": {
+    "path": "artifacts/pre_migration_experiments.tar.gz",
+    "sha256": "5195fcac6cae4f592673f11f5100bf2f673593da4facf31a1ec0ae2aa7d7441c",
+    "selected_source": "hgroup-perf/geometry_shared_compact_program/h_group",
+    "note": "Frozen investigation archive also contains rejected exploratory overlays. Only the selected source is the migration target. Python caches are excluded."
+  },
+  "environment": {
+    "jax": "0.4.33",
+    "dependency_sync": "uv sync: success"
+  },
+  "tdd": [
+    {
+      "test": "test_compact_retained_records.py::test_initialized_tracker_uses_signed_bytes_for_original_card_records",
+      "red": "exit 1: candidate_ids was int32 instead of int8",
+      "green": "exit 0: 1 passed",
+      "implementation": [
+        "records.py",
+        "hsm_types.py"
+      ]
+    },
+    {
+      "test": "test_compact_retained_records.py::test_prospective_response_preserves_supplied_original_id_dtype",
+      "red": "exit 1: int8 fulfilled_by promoted to int32; int32 control passed",
+      "green": "exit 0: all 3 compact-retained tests passed",
+      "implementation": [
+        "lifecycle.py"
+      ]
+    },
+    {
+      "test": "test_prepared_record_program.py",
+      "red": "exit 1: missing record_program module",
+      "green": "exit 0: 1 passed; all 256 byte values round-trip",
+      "implementation": [
+        "record_program.py"
+      ]
+    },
+    {
+      "test": "test_prepared_record_geometry.py",
+      "red": "exit 1: missing record_geometry module",
+      "green": "exit 0: 1 passed",
+      "implementation": [
+        "record_geometry.py"
+      ]
+    },
+    {
+      "test": "test_compact_local_deductions.py",
+      "red": "exit 1: missing compact lane modules",
+      "green": "exit 0: compact views/meet test passed; fixture scalar corrected to int32",
+      "implementation": [
+        "support_rules.py",
+        "support_lanes.py",
+        "lane_stages.py",
+        "lane_closure.py",
+        "lane_compact.py"
+      ]
+    },
+    {
+      "test": "test_compact_local_deductions.py::test_prepared_scope_preserves_sources_and_owner_projection",
+      "red": "exit 1: advance rejected closure_indices keyword",
+      "green": "exit 0: both compact deduction tests passed",
+      "implementation": [
+        "scope_records.py",
+        "clue_sources.py",
+        "role_projection.py"
+      ]
+    },
+    {
+      "test": "test_shared_prepared_context.py",
+      "red": "exit 1: PreparedContext had no geometry field",
+      "green": "exit 0: 1 passed; count-source expectation corrected to its non-history axes",
+      "implementation": [
+        "knowledge.py",
+        "observer_scopes.py"
+      ]
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "compact_retained_ids",
+      "command": "uv run verify-hgroup",
+      "exit_status": 1,
+      "required_seed_differences": [
+        0,
+        0,
+        0
+      ],
+      "seed_3_differences": 20,
+      "replay_errors": 0,
+      "log": "validation/verifier-compact-ids.log"
+    },
+    {
+      "name": "complete_integrated_source",
+      "command": "uv run verify-hgroup",
+      "exit_status": 1,
+      "required_seed_differences": [
+        0,
+        0,
+        0
+      ],
+      "seed_3_differences": 20,
+      "replay_errors": 0,
+      "log": "validation/verifier-integrated.log",
+      "source_manifest": "artifacts/final-source.json"
+    }
+  ],
+  "characterization": [
+    {
+      "test": "test_compact_actor_conditioning.py",
+      "before": "exit 0: 4 passed",
+      "after": "exit 0: 4 passed",
+      "note": "Existing semantics were already correct; no red result claimed for this behavior-preserving port.",
+      "implementation": [
+        "conditioning.py"
+      ]
+    }
+  ],
+  "source_parity": "All 39 source files have identical executable ASTs to the frozen target, ignoring docstrings.",
+  "documentation": "docs/h-group/overview.md is filesystem read-only. Operating notes added to ADR 0032 and benchmark README instead.",
+  "test_environment": {
+    "MPLCONFIGDIR": "/private/tmp/hgroup-mplcache",
+    "JAX_ENABLE_COMPILATION_CACHE": "false",
+    "XLA_FLAGS": "--xla_disable_hlo_passes=while-loop-invariant-code-motion --xla_cpu_parallel_codegen_split_count=64 --xla_backend_extra_options=--enable-misched=false --xla_backend_optimization_level=1",
+    "workflow": "One explicitly relevant test file per pytest process, sequentially. No aggregate suite."
+  },
+  "validation": [
+    {
+      "file": "test_compact_retained_records.py",
+      "passed": 5,
+      "seconds": 5.42
+    },
+    {
+      "file": "test_compact_local_deductions.py",
+      "passed": 3,
+      "seconds": 5.07
+    },
+    {
+      "file": "test_original_stage_projection.py",
+      "passed": 24,
+      "seconds": 4.58
+    },
+    {
+      "file": "test_tracker_prompt_prefix_safety.py",
+      "passed": 29,
+      "seconds": 119.43
+    },
+    {
+      "file": "test_local_alternative_evidence.py",
+      "passed": 5,
+      "seconds": 46.3
+    },
+    {
+      "file": "test_original_prefix_source_isolation.py",
+      "passed": 2,
+      "seconds": 4.85
+    },
+    {
+      "file": "test_original_requested_source_provenance.py",
+      "passed": 2,
+      "seconds": 5.39
+    },
+    {
+      "file": "test_tracker_deduction_rounds.py",
+      "passed": 1,
+      "seconds": 7.2
+    },
+    {
+      "file": "test_tracker_worker_scopes.py",
+      "passed": 1,
+      "seconds": 17.17,
+      "scope": "33 games, permutation, observer isolation across worker tiles"
+    },
+    {
+      "file": "test_tracker_empty_observer.py",
+      "passed": 6,
+      "seconds": 15.4
+    },
+    {
+      "file": "test_tracker_requested_clues.py",
+      "passed": 4,
+      "seconds": 95.81
+    },
+    {
+      "file": "test_tracker_selected_boundaries.py",
+      "passed": 3,
+      "seconds": 53.82
+    },
+    {
+      "file": "test_sparse_original_conditions.py",
+      "passed": 3,
+      "seconds": 2.0
+    },
+    {
+      "file": "test_compact_retained_records.py::test_public_mixed_reset_and_inactive_lane_are_permutation_equivariant",
+      "passed": 1,
+      "seconds": 60.25
+    },
+    {
+      "file": "test_adaptive_constraint_smoke_config.py::test_tiny_h_group_training_completes_one_update[5]",
+      "passed": 1,
+      "seconds": 48.48,
+      "scope": "Two five-player games, two rollout steps, real RCPO and policy optimizer update",
+      "compiler_optimization_level": 2
+    }
+  ],
+  "fixture_warnings": "Some existing component fixtures scatter int32 values into newly compact int8 arrays. JAX 0.4.33 emits FutureWarning; all tested values fit the documented stable-ID range. No dependency upgrade is included.",
+  "auxiliary_checker": {
+    "report": "checker-validation.json",
+    "passed": 19,
+    "checker_exit_status": 0
+  },
+  "benchmark_integration": {
+    "failed_run": "failed-legacy-complete-compiler-options",
+    "exit_status": 1,
+    "reason": "Complete games finished, but report validation rejected legitimate None compiler_options from an explicit runtime flag. Partial artifact and log are retained; no completed timing result is claimed from this run.",
+    "fix_scope": "Benchmark metadata validation only; numerical source and timing path unchanged; fresh successful rerun required.",
+    "validation_report": "benchmark-validation.json",
+    "focused_tests_passed": 37
+  },
+  "final_source_manifest": "artifacts/final-source.json",
+  "measurements": [
+    {
+      "profile": "thunk-o2",
+      "full_cold_seconds": 42.58148879092187,
+      "selected_cold_seconds": 29.322810207959265,
+      "forced_36_samples": {
+        "samples": 36,
+        "mean_seconds": 0.13527938768836772,
+        "max_seconds": 0.1906177499331534
+      },
+      "schedule_instrumented": false,
+      "complete_runs": [
+        {
+          "report": "complete-thunk-o2-1.json",
+          "turns": 154,
+          "total_seconds": 7.969506951980293,
+          "mean_seconds": 0.05175004514272918,
+          "median_seconds": 0.041984416311606765,
+          "min_seconds": 0.015210750047117472,
+          "max_seconds": 0.23745054192841053,
+          "raw_maximum": {
+            "seed": 2,
+            "turn": 17,
+            "action": 41,
+            "protected": true,
+            "seconds": 0.23745054192841053,
+            "follows": true,
+            "violations": false,
+            "unresolved": false,
+            "capacity_overflow": false
+          }
+        },
+        {
+          "report": "complete-thunk-o2-2.json",
+          "turns": 154,
+          "total_seconds": 5.526490370742977,
+          "mean_seconds": 0.035886301108720625,
+          "median_seconds": 0.03339945850893855,
+          "min_seconds": 0.014599166810512543,
+          "max_seconds": 0.07800237508490682,
+          "raw_maximum": {
+            "seed": 0,
+            "turn": 47,
+            "action": 26,
+            "protected": true,
+            "seconds": 0.07800237508490682,
+            "follows": true,
+            "violations": false,
+            "unresolved": false,
+            "capacity_overflow": false
+          }
+        }
+      ],
+      "history_19_samples": {
+        "samples": 19,
+        "mean_seconds": 0.13143920185240476,
+        "max_seconds": 0.2024214998818934
+      },
+      "late_history_7_samples": {
+        "samples": 7,
+        "mean_seconds": 0.12381567885833127,
+        "max_seconds": 0.2024214998818934
+      },
+      "history_witness": {
+        "turns": 72,
+        "actual_clues": 40,
+        "actual_discards": 32,
+        "actual_last_dealt": 50,
+        "final_group_transition": [
+          39,
+          40
+        ],
+        "terminal": true,
+        "unresolved_turns": [],
+        "late_early_query_found": true
+      },
+      "persistent_bytes": 156405,
+      "selected_temporary_bytes": 568072,
+      "cold_process_peak_rss_bytes": 2022539264
+    },
+    {
+      "profile": "legacy-o1",
+      "full_cold_seconds": 69.64256845926866,
+      "selected_cold_seconds": 50.329503001179546,
+      "forced_36_samples": {
+        "samples": 36,
+        "mean_seconds": 0.10227113761680408,
+        "max_seconds": 0.216775625012815
+      },
+      "schedule_instrumented": true,
+      "complete_runs": [
+        {
+          "report": "complete-legacy-o1-1.json",
+          "turns": 154,
+          "total_seconds": 4.2734897886402905,
+          "mean_seconds": 0.02774993369246942,
+          "median_seconds": 0.026200895896181464,
+          "min_seconds": 0.012032583821564913,
+          "max_seconds": 0.05928787495940924,
+          "raw_maximum": {
+            "seed": 0,
+            "turn": 47,
+            "action": 26,
+            "protected": true,
+            "seconds": 0.05928787495940924,
+            "follows": true,
+            "violations": false,
+            "unresolved": false,
+            "capacity_overflow": false
+          }
+        },
+        {
+          "report": "complete-legacy-o1-2.json",
+          "turns": 154,
+          "total_seconds": 6.544091585557908,
+          "mean_seconds": 0.04249410120492148,
+          "median_seconds": 0.035447000060230494,
+          "min_seconds": 0.014674792066216469,
+          "max_seconds": 0.15633424976840615,
+          "raw_maximum": {
+            "seed": 1,
+            "turn": 5,
+            "action": 6,
+            "protected": true,
+            "seconds": 0.15633424976840615,
+            "follows": true,
+            "violations": false,
+            "unresolved": false,
+            "capacity_overflow": false
+          }
+        }
+      ],
+      "history_19_samples": {
+        "samples": 19,
+        "mean_seconds": 0.09826000228426174,
+        "max_seconds": 0.25695070903748274
+      },
+      "late_history_7_samples": {
+        "samples": 7,
+        "mean_seconds": 0.07825875608250499,
+        "max_seconds": 0.10547204222530127
+      },
+      "history_witness": {
+        "turns": 72,
+        "actual_clues": 40,
+        "actual_discards": 32,
+        "actual_last_dealt": 50,
+        "final_group_transition": [
+          39,
+          40
+        ],
+        "terminal": true,
+        "unresolved_turns": [],
+        "late_early_query_found": true
+      },
+      "persistent_bytes": 156405,
+      "selected_temporary_bytes": 568072,
+      "cold_process_peak_rss_bytes": 1915764736
+    }
+  ],
+  "scope_notes": [
+    "No additional speed tuning after the exact migration; missed original timing targets do not block this implementation goal.",
+    "CPU timing uses one game; small batches were correctness checks only. GPU and destination-device 1000-game throughput remain unmeasured.",
+    "Two fresh complete-game runs per profile are descriptive; formal five-pair before/after performance acceptance was not performed.",
+    "Raw maxima are retained; neither forced maximum nor complete cold achieved its original target.",
+    "The 72-turn history reaches 40 clues, not the 64-slot storage capacity.",
+    "All ten completed measurement reports use the same 39 production hashes as correctness validation."
+  ],
+  "integrated_archive": {
+    "path": "artifacts/integrated_validation.tar.gz",
+    "sha256": "ec79447b323e0efbeced138279dc5c9034bd8c760a4f0863dc2f53369cebaeef",
+    "bytes": 449880,
+    "members": 138,
+    "summary": "validation/performance-summary.json",
+    "completion_audit": "validation/completion-audit.json",
+    "source": "integrated-source/h_group",
+    "forced_overlay": "forced-schedule",
+    "note": "Includes all raw reports, logs, frozen current source, benchmark helper and exact validator diff; the failed pre-fix run is preserved and excluded from completed results."
+  },
+  "final_checks": {
+    "changed_size": "passed: 39 final-tree files against f183290a",
+    "whitespace": "git diff --check passed",
+    "production_hashes_match": 39,
+    "protected_and_dependency_files_unchanged": true
+  }
+}

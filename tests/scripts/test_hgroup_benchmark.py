@@ -109,6 +109,94 @@ def _change(path, operation):
     path.write_text(json.dumps(report))
 
 
+@pytest.mark.parametrize("runtime", ("false", "true"))
+def test_explicit_runtime_inherits_options_without_changing_comparison(tmp_path, runtime):
+    """Accept the compiler policy's explicit environment runtime selection.
+
+    Args:
+        tmp_path: Test-owned complete benchmark reports.
+        runtime: Supported Boolean value for the explicit runtime flag.
+
+    Returns:
+        None. Assertions verify the public comparison result.
+    """
+    # Each process records the same explicit choice and no executable override.
+    before, after = _files(tmp_path)
+    for path in before + after:
+        report = json.loads(path.read_text())
+        report["machine"]["xla_flags"] = f"--xla_cpu_use_thunk_runtime={runtime}"
+        report["settings"]["compiler_options"] = None
+        report["preparation"]["compiler_options"] = None
+        path.write_text(json.dumps(report))
+
+    # Inherited options leave the timing ratios and acceptance thresholds intact.
+    result = paired.run(before, after, tmp_path / "comparison.json")
+    assert result["summary"]["performance_gate_passed"] is True
+    assert result["summary"]["median_paired_mean_ratio"] == pytest.approx(1.04)
+    assert result["summary"]["median_paired_maximum_ratio"] == pytest.approx(1.04)
+
+
+@pytest.mark.parametrize("flags", (
+    "", "--fixture", "--xla_cpu_use_thunk_runtime=invalid",
+    '--xla_dump_to="--xla_cpu_use_thunk_runtime=false"',
+    '--xla_cpu_use_thunk_runtime="false', None,
+))
+def test_inherited_options_require_supported_explicit_runtime(tmp_path, flags):
+    """Reject unexplained or malformed environment inheritance in every report.
+
+    Args:
+        tmp_path: Test-owned complete benchmark reports.
+        flags: Missing, unrelated, malformed, or unsupported runtime selection.
+
+    Returns:
+        None. Assertions verify rejection through the public comparison.
+    """
+    # Make every process agree so comparability cannot hide a validation defect.
+    before, after = _files(tmp_path)
+    for path in before + after:
+        report = json.loads(path.read_text())
+        report["machine"]["xla_flags"] = flags
+        report["settings"]["compiler_options"] = None
+        report["preparation"]["compiler_options"] = None
+        path.write_text(json.dumps(report))
+
+    # Null options need an actual supported runtime flag, not a substring.
+    with pytest.raises(ValueError, match="compiler options"):
+        paired.run(before, after, tmp_path / "comparison.json")
+
+
+@pytest.mark.parametrize("defect", ("missing", "list", "string", "number", "preparation"))
+def test_compiler_options_must_be_recorded_and_match_preparation(tmp_path, defect):
+    """Reject malformed settings even when all process reports agree.
+
+    Args:
+        tmp_path: Test-owned complete benchmark reports.
+        defect: Deliberate settings omission, type error, or compilation mismatch.
+
+    Returns:
+        None. Assertions verify the public comparison rejects invalid evidence.
+    """
+    # Apply the same defect everywhere, independently of cross-run comparisons.
+    before, after = _files(tmp_path)
+    for path in before + after:
+        report = json.loads(path.read_text())
+        report["machine"]["xla_flags"] = "--xla_cpu_use_thunk_runtime=false"
+        if defect == "missing":
+            del report["settings"]["compiler_options"]
+        elif defect == "preparation":
+            report["settings"]["compiler_options"] = None
+            report["preparation"]["compiler_options"] = {"xla_cpu_use_thunk_runtime": True}
+        else:
+            report["settings"]["compiler_options"] = {
+                "list": [], "string": "default", "number": 1,
+            }[defect]
+        path.write_text(json.dumps(report))
+
+    # A valid explicit flag does not excuse absent or contradictory evidence.
+    with pytest.raises(ValueError, match="compiler"):
+        paired.run(before, after, tmp_path / "comparison.json")
+
+
 def test_five_independent_pairs_keep_raw_outlier_and_apply_median_gates(tmp_path):
     """Accept the declared medians while exposing an untrimmed slow turn.
 

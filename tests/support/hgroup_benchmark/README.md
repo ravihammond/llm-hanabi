@@ -93,7 +93,185 @@ and process-lifetime peak RSS. RSS includes resident libraries and earlier
 executables. A sampled RSS increase is not an exact isolated native compiler
 allocation. Preserve the measurement scope and units in every comparison.
 
-## Accepted CPU baseline
+## Compact tracker migration
+
+The migration target is exactly `geometry_shared_compact_program`: compact
+retained IDs, packed route operands and donor arithmetic, prepared record
+geometry, compact local group joins, sparse certificates, owner-hand outputs,
+shared observer records, and the smaller actor-conditioning calculation. It
+retains the 64-slot bank and every original deduction round, stage, alternative,
+chronological boundary, and observer check. Dependency upgrades, joint candidate
+scheduling, visible-focus specialization, and the later compact role-projection
+experiment are outside this migration.
+
+[The migration record](../hgroup_perf/migration.json) identifies the baseline
+revision, frozen source, archive checksum, and integration status. The durable
+[experiment archive](../hgroup_perf/artifacts/pre_migration_experiments.tar.gz)
+also contains rejected exploratory variants; their presence is not an endorsement
+or an instruction to migrate them. The selected archive source is
+`hgroup-perf/geometry_shared_compact_program/h_group`, accompanied by its original
+patch, source hashes, property reports, and raw benchmark reports.
+
+The exact migration has completed its focused correctness checks. The following
+integrated CPU measurements use the same 39 production-source fingerprints as
+the final correctness manifest, with persistent compilation caching disabled.
+Raw reports are retained in the
+[integrated evidence archive](../hgroup_perf/artifacts/integrated_validation.tar.gz)
+and indexed by the [migration record](../hgroup_perf/migration.json).
+
+| CPU profile | Full cold (s) | Selected cold (s) | Forced mean (ms) | Forced raw max (ms) | Samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Thunk, optimization level 2 | 42.581 | 29.323 | 135.279 | 190.618 | 36 |
+| Legacy, optimization level 1 | 69.643 | 50.330 | 102.271 | 216.776 | 36 |
+
+Full cold sums tracing, lowering, and compilation for initialization, selected
+update, and inspection. Selected cold is only its selected-update component.
+Each forced run measures 12 actual checkpoints three times, with 40 scheduled
+group visits and 32 candidate bodies when a genuine Early Game query applies.
+Every timed turn includes environment advancement and the complete selected
+update. All update leaves matched ordinary execution; environment and source
+hash checks passed. The two profiles use the explicit flags listed below.
+
+Each complete-game run uses a fresh process, warms all three public games,
+then measures all 154 turns. Every raw maximum is retained:
+
+| Complete run | Turns | Mean (ms) | Raw max (ms) | Maximum at seed / turn |
+| --- | ---: | ---: | ---: | --- |
+| `complete-thunk-o2-1` | 154 | 51.750 | 237.451 | 2 / 17 |
+| `complete-thunk-o2-2` | 154 | 35.886 | 78.002 | 0 / 47 |
+| `complete-legacy-o1-1` | 154 | 27.750 | 59.288 | 0 / 47 |
+| `complete-legacy-o1-2` | 154 | 42.494 | 156.334 | 1 / 5 |
+
+Persistent tracker array payload is **156,405 bytes per five-player game**.
+Compact retained IDs remove **115,200 bytes** from the previous representation.
+Both cold profiles report **568,072 bytes** of selected-executable temporary
+buffers. These are array and executable measurements, not process RSS. Cold
+process-lifetime peaks were 2,022,539,264 bytes for thunk and 1,915,764,736 bytes
+for legacy; those peaks include libraries, execution, and prior compilations.
+
+All seven new H-Group test files and ten planned existing regression files
+passed, including mixed reset/permutation and observer worker-boundary checks.
+The real two-game, five-player optimizer update also passed. The unchanged
+verifier reported zero differences for seeds 0, 1, and 2, the same 20 existing
+seed-3 differences, and no replay errors; its actual exit status was **1**.
+
+The first thunk complete run records the original `paired.py` harness hash.
+Later runs record a narrowly scoped report-validator fix allowing
+`compiler_options=None` when an explicit runtime flag owns that choice.
+The exact old/new hashes and diff are retained in `benchmark-validation.json`
+and `paired-runtime-validation.diff`; numerical code and timing paths did not
+change. The failed pre-fix legacy artifact is retained but excluded from the
+completed results above. These runs do not establish formal five-pair
+performance-preservation acceptance.
+
+The original sub-40-second cold and sub-100-millisecond forced-turn maximum
+targets were **not met**. Migration completion does not assert otherwise.
+GPU throughput and the 1,000-game destination-device batch gate remain pending.
+The earlier baseline results below remain historical comparison evidence.
+
+Both genuine-history runs completed 72 legal turns: 40 clues, 32 discards,
+all 50 dealt cards, and the final retained-group transition from 39 to 40.
+Neither history had unresolved turns or capacity overflow. Each collection
+measures the original 12 checkpoints plus the final six history transitions
+and a genuine late Early Game discard branch with 39 retained groups.
+
+| History profile | All 19 mean (ms) | All 19 raw max (ms) | Seven late mean (ms) | Seven late raw max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Thunk, optimization level 2 | 131.439 | 202.421 | 123.816 | 202.421 |
+| Legacy, optimization level 1 | 98.260 | 256.951 | 78.259 | 105.472 |
+
+The seven-observation subset describes the actual long history; it does not
+replace either collection's raw maximum. The history reaches the physical
+40-clue bound, not the 64-slot bank capacity, and does not establish 40 rich,
+viable convention meanings. Schedule counters were measured in the legacy
+36-sample forced run; the other forced/history runs skipped instrumentation
+and retained ordinary/forced output equality and source checks.
+
+Run the canonical cold and complete-game commands above in separate fresh
+processes. Keep compiler configuration explicit and separate from the source
+migration. The two investigated CPU profiles are:
+
+| Profile | Additional explicit flags |
+| --- | --- |
+| Thunk runtime, optimization level 2 | `--xla_backend_optimization_level=2` |
+| Legacy runtime, optimization level 1 | `--xla_backend_optimization_level=1 --xla_cpu_use_thunk_runtime=false` |
+
+Retain the remaining canonical compiler policy and disable persistent cache
+reuse. Neither CPU profile establishes an appropriate GPU policy. Small mixed
+batches remain useful for correctness; CPU batch duration is not evidence that
+a maximum-work singleton meets its latency target. Sustained training throughput
+on the intended hardware must be measured separately.
+
+### Forced singleton and genuine-history checks
+
+Use the preserved harnesses against the final integrated package. Run only one
+numerical process at a time. The commands below assume the archive was extracted
+into `/private/tmp/hgroup-migration-evidence`, preserving its internal paths.
+The destination for generated stress source must not already exist.
+
+```sh
+uv run python \
+  /private/tmp/hgroup-migration-evidence/hgroup-perf/stress-tools-v6/make_stress.py \
+  --source src/rl/conventions \
+  --destination /private/tmp/hgroup-migrated-forced \
+  --group-slots 40 --candidate-jobs 32
+```
+
+This produces an isolated schedule overlay. It forces 40 chronological group
+bodies and all 32 queued candidate bodies whenever the actual Early Game
+alternative query applies. It preserves the mutually exclusive selected-action
+schedules, original legal masks, source records, and production outputs. The
+40/32 profile is a conservative physical upper envelope for a standard five-player
+four-card game; it is not a reduction of the stored bank and does not assert
+that every work component reaches its maximum together. The archive's
+`physical-bound-tools/prove_bounds.py` and `bounds.json` record the assumptions
+and independent resource validation. The original allocated-capacity 64/40
+profile remains available as a separate stress bound.
+
+```sh
+JAX_ENABLE_COMPILATION_CACHE=false \
+XLA_FLAGS='--xla_backend_optimization_level=2' \
+uv run python \
+  /private/tmp/hgroup-migration-evidence/hgroup-perf/stress-tools-v6/run_stress.py \
+  --ordinary src/rl/conventions \
+  --stress /private/tmp/hgroup-migrated-forced \
+  --output /private/tmp/hgroup-migrated-forced.json \
+  --singleton-only --repeats 2
+```
+
+The runner checks every selected-update leaf against the ordinary implementation,
+checks real environment advancement, retains schedule counters, and verifies
+source and harness hashes before and after the run. Each timed sample includes
+actual environment advancement and the complete selected update. Compilation,
+checkpoint preparation, comparison, and explicit warmups remain outside timing.
+One collection occurs before measurement; garbage collection remains enabled
+throughout the timed samples. Wall time and process CPU time are distinct fields.
+
+The genuine-history adapter uses its preserved version-5 runner, so keep both
+`long-history-tools-v5` and `stress-tools-v5` together when extracting the archive:
+
+```sh
+JAX_ENABLE_COMPILATION_CACHE=false \
+XLA_FLAGS='--xla_backend_optimization_level=2' \
+uv run python \
+  /private/tmp/hgroup-migration-evidence/hgroup-perf/long-history-tools-v5/run_long_history.py \
+  --ordinary src/rl/conventions \
+  --stress /private/tmp/hgroup-migrated-forced \
+  --output /private/tmp/hgroup-migrated-long-history.json \
+  --history-seed 0 --repeats 1
+```
+
+The adapter always times single games. It constructs a real legal-action history
+through the environment and carries each returned tracker state. Its assertions
+require the intended 72-action, 40-clue terminal witness before that history can
+be cited. The companion `.history.json` records actions and resource counters;
+it is neither an approved recording nor a regenerated expected result. It also
+reports unresolved turns and whether a genuine late Early Game query was found.
+History construction is outside timing. Reaching the physical 40-clue bound
+does not fill the 64-slot storage bank or prove that every group contains rich,
+viable convention evidence.
+
+## Pre-migration accepted CPU baseline
 
 These are recorded observations of the accepted heuristic, not measurements of
 this documentation or benchmark cleanup. The host was Apple M3, macOS 26.3.1,
@@ -128,7 +306,7 @@ settings described above.
 | Largest sampled compiler/process peak | 2858958848 bytes | Original ceiling 3367206912 bytes |
 | Largest sampled selected-backend RSS increase | 1609367552 bytes | Original ceiling 2522005504 bytes |
 
-The current accepted values are the preservation baseline. Original ceilings
+These pre-migration accepted values are the preservation baseline. Original ceilings
 record the earlier acceptance bounds, not permission to increase current usage.
 
 The five accepted cold totals were 28.480022, 28.954484, 28.704221, 29.601163
