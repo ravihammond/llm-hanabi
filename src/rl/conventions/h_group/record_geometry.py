@@ -274,8 +274,9 @@ def prepare(state, observer_ids):
     # Every observer prepares its original records once for all modeled owners.
     batch, observers = observer_ids.shape
     players, hand = state.hand_card_ids.shape[1:]
-    # Protected/Prompt windows belong to one hand; blind windows contain at
-    # most P-2 intervening seats plus the original focus. For P5/H4 both are4.
+    # Prompt/cohort windows belong to one hand. Shared established suppliers
+    # contain at most three witnessed copies; blind windows contain at most
+    # P-2 intervening seats plus the focus. For P5/H4 the largest window is4.
     candidate_limit = 4 if (players, hand) == (5, 4) else 5
     cards = state.hand_card_ids.reshape((batch, -1))
     games = jnp.broadcast_to(jnp.arange(batch)[:, None], observer_ids.shape)

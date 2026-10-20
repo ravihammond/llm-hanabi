@@ -115920,9 +115920,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -115932,7 +115932,7 @@
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
+            "immediate_play": [
               "G1"
             ],
             "critical_save": [
@@ -120337,9 +120337,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -120349,7 +120349,7 @@
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
+            "immediate_play": [
               "G1"
             ],
             "critical_save": [
@@ -158429,7 +158429,9 @@
                   "B2"
                 ],
                 "play": [],
-                "prompt": [],
+                "prompt": [
+                  "B2"
+                ],
                 "finesse": [],
                 "five_save": [],
                 "two_save": [],
@@ -158443,7 +158445,9 @@
               },
               "ready": {
                 "play": [],
-                "prompt": [],
+                "prompt": [
+                  "B2"
+                ],
                 "finesse": []
               },
               "conditions": [],
@@ -159278,10 +159282,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -159301,7 +159307,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -159329,6 +159336,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "G3",
                   "B3"
                 ],
                 "play": [],
@@ -159350,6 +159358,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "G3",
                 "B3"
               ],
               "literal_candidates": [
@@ -161566,7 +161575,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -163926,10 +163935,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -163950,7 +163961,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -163979,6 +163991,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "G3",
                   "B3"
                 ],
                 "play": [],
@@ -163991,9 +164004,7 @@
                   "Y3",
                   "W3"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -164003,6 +164014,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "G3",
                 "B3"
               ],
               "literal_candidates": [
@@ -168305,10 +168317,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -168328,7 +168342,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -168356,6 +168371,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "G3",
                   "B3"
                 ],
                 "play": [],
@@ -168377,6 +168393,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "G3",
                 "B3"
               ],
               "literal_candidates": [
@@ -172686,10 +172703,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -172700,14 +172719,17 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "B3"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -172734,6 +172756,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "G3",
                   "B3"
                 ],
                 "play": [],
@@ -172753,6 +172776,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "G3",
                 "B3"
               ],
               "literal_candidates": [
@@ -181765,10 +181789,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -181780,7 +181806,8 @@
               },
               "ready": {
                 "play": [
-                  "G3"
+                  "G3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": []
@@ -181788,7 +181815,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -181815,6 +181843,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "G3",
                   "B3"
                 ],
                 "play": [],
@@ -181834,6 +181863,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "G3",
                 "B3"
               ],
               "literal_candidates": [

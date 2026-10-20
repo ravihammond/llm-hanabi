@@ -154,6 +154,38 @@ def strong_sweep(support, dependencies, strong, dead, bits):
     return support & ~changed, dependencies | proof
 
 
+def refine_useful_alternatives(support, proof, donors, evidence, strong, dead, bits):
+    """Prefer distinct live alternatives for independent useful promises.
+
+    Args:
+        support: Current identity words for every card in this reader scope.
+        proof: Dependencies behind those identity words.
+        donors: Separately qualified useful identity words, or zero.
+        evidence: Original source and reader dependencies for each donor.
+        strong: Cards carrying independently admitted useful promises.
+        dead: Publicly unusable identity word.
+        bits: Stable original-card membership for every current position.
+
+    Returns:
+        Refined support and dependencies, preserving the last live alternative.
+    """
+    # A source cannot use its target as evidence or donate to itself. This is
+    # useful-copy reasoning; it never changes ordinary physical Grounded facts.
+    independent = ~provenance.intersects(evidence[None], bits[:, None])
+    removed = support[:, None] & donors[None]
+    contributes = strong[:, None] & independent & (removed != 0)
+    excluded = provenance.union(jnp.where(contributes, removed, 0), 1)
+
+    # Consider all reservations together before accepting any of them. Exact
+    # duplicates and cards left with only Trash keep their original identities.
+    refine = ((support & ~excluded) & ~dead) != 0
+    contributes &= refine[:, None]
+    excluded = jnp.where(refine, excluded, 0)
+    learned = provenance.union(
+        jnp.where(contributes[..., None], evidence[None], 0), 1)
+    return support & ~excluded, proof | learned
+
+
 def advance(support, dependencies, strong, hidden, capacity, dead, bits):
     """Apply one shared physical-count pass followed by useful-copy exclusion.
 

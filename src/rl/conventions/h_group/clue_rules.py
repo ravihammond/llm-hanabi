@@ -483,6 +483,12 @@ def _direct_masks(state, authority, context):
     ids = state.hand_card_ids[:, None, :, :]
     focus_ids = jnp.take_along_axis(clue.recipient_card_ids[:, None, :], focus, axis=-1)
     independent = context.gotten & (ids != focus_ids[..., None])
+    # Other cards in the recipient's hand stay hidden when interpreting their
+    # new focus. Scoped duplicates and conditioned counts already exclude
+    # proved copies; an outside viewer's physical witness cannot choose which
+    # of the recipient's ambiguous cards holds an identity.
+    owners = jnp.arange(ids.shape[2])[None, None, :, None]
+    independent &= owners != clue.target[:, None, None, None]
     guarantees = provenance.union(jnp.where(independent, context.witnesses, 0), axis=(2, 3))
     games = jnp.arange(domain.shape[0])[:, None]
     observers = jnp.arange(domain.shape[1])[None, :]

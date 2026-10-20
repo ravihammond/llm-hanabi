@@ -273,7 +273,8 @@ def join_clues(support, proof, bank, game, observer, scope,
         0, jnp.minimum(bank.count[game], 64), join, (support, proof))
 
 
-def certify_clues(support, proof, bank, game, observer, scope, geometry=None):
+def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
+                  *, active_only=False):
     """Collect independent supplier identities from the same retained records.
 
     Args:
@@ -286,6 +287,7 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None):
         scope: Immutable original premises for this observer and modeled owner.
         geometry: Optional immutable group geometry and complete original-reader
             metadata.
+        active_only: Collect current useful duties in a separate proof pool.
 
     Returns:
         Independent supplier certificates selected across the chronological clue
@@ -336,6 +338,7 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None):
             scope.playable,
             lookup,
             group_geometry,
+            active_only=active_only,
         )
         candidate = candidate._replace(
             masks=jnp.where(accepted, candidate.masks, 0)
@@ -401,6 +404,14 @@ def advance(
         support, proof, bank, game, observer, scope, geometry
     )
     support, proof = clue_sources.apply(support, proof, sources)
+    # Current duties and independently retained touch promises share the final
+    # useful-copy refinement. Qualify each exclusion independently of its target.
+    duties = certify_clues(
+        support, proof, bank, game, observer, scope, geometry, active_only=True
+    )
+    support, proof = clue_sources.exclude_active_copies(
+        support, proof, duties, scope.strong, scope.dead, scope.bits
+    )
     return support, proof, sources
 
 

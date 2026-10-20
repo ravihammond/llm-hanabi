@@ -25,6 +25,24 @@ Original supplier membership and atomic capacity failure remain explicit.
 ADR 0032 defines the current per-clue arrays and bounded support rules; this
 trust decision does not require complete exploration across clue groups.
 
+When deriving a new focus's Play or Save alternatives, other cards in the
+recipient's hand remain concealed. Their actual visible identities cannot
+exclude a focus alternative; recipient-scoped duplicate evidence and conditioned
+copy constraints supply those exclusions. Two ambiguous saved Fives can each
+retain R5 without allowing both cards to be R5. Giver-visible witnesses remain
+available for other hands, connection proof and the actual giver's verdict.
+
+A complete, safe Prompt connection supplies additional convention information.
+When an older recipient card supplies a Prompt for a newly focused card, honor
+that Prompt before admitting a lower focus interpretation using the same
+connecting identity. For example, a Y4 connection through Bob's established Y2
+and Donald's older clued Y3 keeps the Y3 Prompt; the new focus cannot instead
+claim Y3 and bypass it. Apply this within each observer's supported connections,
+after checking the original attempt order. Rejected connections, new side
+touches, established Play dependencies and conditional Finesses do not create
+this Prompt priority. Independent Save explanations remain available, and an
+already protected focus retains its existing meaning.
+
 Connecting-card selection keeps owner possibility, existing Play permission,
 and giver proof separate. A supported clued possibility for the missing
 identity prevents that owner's blind Finesse fallback, even when that
@@ -34,6 +52,12 @@ take precedence across players; a merely possible supplier does not establish
 `FOLLOWS`. Existing Play dependencies take precedence; a new obligation on a
 clued card is a Prompt; a Finesse is considered only when no eligible clued
 possibility remains for that owner.
+Individually certified established copies in different hands are alternative
+original suppliers for one Play prerequisite. Their coexistence does not
+require choosing an owner for a new duty. Retain those original copies so
+either can complete the connection and removing one does not erase the other.
+Ambiguous ownership of a new Prompt remains separate; an unwitnessed possibility
+or an unresolved collective cohort is not an individually certified copy.
 
 Owner possibilities come from compatible semantic support before hypothetical
 identity choices. Retained positive information remains eligible beside

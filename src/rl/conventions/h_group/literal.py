@@ -17,6 +17,30 @@ class LiteralSupport(NamedTuple):
     observer_masks: jax.Array
 
 
+def remaining_copies(authority, hidden):
+    """Count copies outside public piles and explicitly visible hands.
+
+    Args:
+        authority: Batched physical hands, discard pile and public fireworks.
+        hidden: Concealed-seat flags shaped [batch, frames, players].
+
+    Returns:
+        Available physical copies shaped [batch, frames, identities].
+    """
+    # Mask concealed seats before counting. The same counts serve ordinary
+    # matching and an observer asking what another player could have seen.
+    physical = authority.player_hands.reshape(
+        authority.player_hands.shape[:3] + (25,))
+    visible_counts = jnp.einsum(
+        "bqp,bphi->bqi", (~hidden).astype(jnp.int32), physical.astype(jnp.int32))
+    discarded = authority.discard_pile.sum(axis=1).reshape((-1, 25))
+    played = authority.fireworks.reshape((-1, 25))
+    public = jnp.asarray([3, 2, 2, 2, 1] * 5, jnp.int32)
+    public = public - discarded.astype(jnp.int32) - played.astype(jnp.int32)
+
+    return public[:, None, :] - visible_counts
+
+
 def _pair_geometry(players):
     """Describe each unordered hidden-hand pair exactly once.
 
@@ -67,15 +91,7 @@ def _frame_inputs(authority, hand_card_ids, literal_masks, pairs):
     players = hand_card_ids.shape[1]
     visible = jnp.arange(players)[None, None, :] != pairs[..., :1]
     visible &= jnp.arange(players)[None, None, :] != pairs[..., 1:]
-    physical = authority.player_hands.reshape(hand_card_ids.shape + (25,))
-    visible_counts = jnp.einsum(
-        "bqp,bphi->bqi", visible.astype(jnp.int32), physical.astype(jnp.int32)
-    )
-    discarded = authority.discard_pile.sum(axis=1).reshape((-1, 25))
-    played = authority.fireworks.reshape((-1, 25))
-    public = jnp.asarray([3, 2, 2, 2, 1] * 5, jnp.int32)
-    public = public - discarded.astype(jnp.int32) - played.astype(jnp.int32)
-    return domains, valid, public[:, None, :] - visible_counts
+    return domains, valid, remaining_copies(authority, ~visible)
 
 
 def _solve_frames(domains, valid, capacity):

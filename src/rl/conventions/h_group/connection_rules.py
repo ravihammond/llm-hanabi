@@ -186,8 +186,58 @@ def _recipient_supplier(facts, required, established, eligible):
                      jnp.zeros(players, jnp.bool_), jnp.bool_(False))
 
 
+def _preferred_owners(proven, collective, eligible, old_play, guaranteed):
+    """Prefer certified existing Plays before asking another owner to respond.
+
+    Args:
+        proven: Owners with an original identity guarantee.
+        collective: Owners whose guarantee spans several original candidates.
+        eligible: Original protected candidates for the required identity.
+        old_play: Eligible candidates with compatible existing Play permission.
+        guaranteed: Old Plays with individually witnessed connecting identities.
+
+    Returns:
+        Preferred owners, retaining ambiguity within the selected priority.
+    """
+    # Another clued copy must not displace an already established connection.
+    # Collective evidence establishes a Play only when every candidate has it.
+    shape = (proven.size, -1)
+    retained = jnp.any(guaranteed.reshape(shape), axis=-1)
+    all_old = jnp.all((~eligible | old_play).reshape(shape), axis=-1)
+    retained = jnp.where(collective, all_old, retained) & proven
+    return jnp.where(jnp.any(retained), retained, proven)
+
+
+def _shared_play_supplier(facts, guaranteed, preferred, count, possible):
+    """Keep independently established copies as alternative original suppliers.
+
+    Args:
+        facts: Original observer-safe identities and response permissions.
+        guaranteed: Established Plays with individually witnessed identities.
+        preferred: Owners with the highest available supplier priority.
+        count: Total proven clued owners, including lower-priority sources.
+        possible: Every owner whose protected cards could supply the identity.
+
+    Returns:
+        Whether a bounded shared Play applies, and its original supplier record.
+    """
+    # These are alternative copies of one prerequisite, not ordered new duties.
+    # Keep every witnessed original so either copy may leave or complete it.
+    copies = guaranteed & preferred[facts.owners]
+    owners = jnp.any(copies.reshape((possible.size, -1)), axis=-1)
+    candidates = _candidates(facts.cards[::-1], copies[::-1])
+    # Standard identities have at most three copies. Explicitly guard the
+    # existing hand-sized workspace rather than truncate an oversized premise.
+    bounded = jnp.sum(copies) <= facts.cards.size // possible.size
+    shared = (jnp.sum(owners) > 1) & bounded
+    independent = jnp.any(copies & ~facts.conditions)
+    supplier = Supplier(jnp.int32(1), candidates, jnp.bool_(False), count,
+                        independent, jnp.bool_(True), possible, jnp.bool_(False))
+    return shared, supplier
+
+
 def _clued_supplier(facts, identity, focus_identity):
-    """Retain the unique certified owner or a compatible observed-clue reading.
+    """Retain established copies, a unique new duty or a compatible reading.
 
     Args:
         facts: One original observer and candidate clue context.
@@ -209,10 +259,11 @@ def _clued_supplier(facts, identity, focus_identity):
     collective = ((facts.required & required) != 0) & (jnp.arange(players) == facts.giver)
     proven |= collective & possible
     count = jnp.sum(proven)
-    owner = jnp.argmax(proven)
     established = _established(facts)
     old_play = eligible & ((established & required) != 0)
     guaranteed = old_play & witnessed
+    preferred = _preferred_owners(proven, collective, eligible, old_play, guaranteed)
+    owner = jnp.argmax(preferred)
     selected = facts.owners == owner
     retained = jnp.any(guaranteed & selected)
     retained = jnp.where(collective[owner], jnp.all(~(eligible & selected) | old_play), retained)
@@ -238,7 +289,9 @@ def _clued_supplier(facts, identity, focus_identity):
     # Otherwise an old compatible recipient Play takes precedence over a Prompt.
     use_inferred = infer & (count == 0) & (inferred_play | (fallback.role == 0))
     alternative = jax.tree.map(lambda a, b: jnp.where(use_inferred, a, b), inferred, fallback)
-    return jax.tree.map(lambda a, b: jnp.where(count == 1, a, b), direct, alternative)
+    resolved = jax.tree.map(lambda a, b: jnp.where(jnp.sum(preferred) == 1, a, b), direct, alternative)
+    shared, copies = _shared_play_supplier(facts, guaranteed, preferred, count, possible)
+    return jax.tree.map(lambda a, b: jnp.where(shared, a, b), copies, resolved)
 
 
 def _blind_supplier(facts, identity, supplier, allow_fallback):
@@ -498,6 +551,51 @@ def _prefix_safe(facts, lane):
     return safe
 
 
+def _honor_recipient_prompts(facts, lanes):
+    """Reserve a valid recipient Prompt before admitting a lower new focus.
+
+    Args:
+        facts: Original card protection and recipient ownership.
+        lanes: Complete focus interpretations that passed both safety checks.
+
+    Returns:
+        Interpretations preserving the connecting rank on its prompted card.
+    """
+    # A fresh focus cannot take the identity promised by its own older Prompt.
+    # Established retouches retain their previous independent Play permission.
+    older = facts.gotten & (facts.cards >= 0) & (facts.owners == facts.target)
+    older &= jnp.arange(facts.cards.size) != facts.focus
+    member = lanes.candidates[..., None] == facts.cards
+    present = (lanes.candidates >= 0) & jnp.any(member, axis=-1)
+    recipient = jnp.any(member & older, axis=-1)
+    owned = jnp.any(present, axis=-1) & jnp.all(~present | recipient, axis=-1)
+    prompt = (lanes.roles == 2) & ~lanes.conditional & owned
+    promised = provenance.union(jnp.where(prompt, lanes.masks, 0), axis=-1)
+    bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
+
+    def retain(reserved, values):
+        """Keep a higher explanation before reserving its connecting ranks.
+
+        Args:
+            reserved: Identities promised by surviving higher interpretations.
+            values: Focus bit, validity, recognition and Prompt identity word.
+
+        Returns:
+            Updated reservations and whether this interpretation survives.
+        """
+        # A rejected explanation cannot create a promise for a later decision.
+        bit, valid, recognized, promise = values
+        keep = valid & ((bit & reserved) == 0)
+        reserve = keep & recognized & ~facts.gotten[facts.focus]
+        return reserved | jnp.where(reserve, promise, 0), keep
+
+    # Focus identities arrive sorted; descending order honors the higher route
+    # first. This remains a fixed five-interpretation calculation per observer.
+    values = (bits[::-1], lanes.valid[::-1], lanes.giver_valid[::-1], promised[::-1])
+    _, retained = jax.lax.scan(retain, jnp.uint32(0), values)
+    return lanes._replace(valid=retained[::-1])
+
+
 # Full-observer admission and actor-only questions share this scalar program.
 # Reuse its trace without changing the caller's bounded parallel worker queue.
 @jax.jit
@@ -524,6 +622,7 @@ def _build_observer(*values):
     bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
     unsafe = provenance.union(jnp.where(lanes.valid & ~safe, bits, 0), 0)
     lanes = lanes._replace(valid=lanes.valid & safe)
+    lanes = _honor_recipient_prompts(facts, lanes)
     recognized = provenance.union(jnp.where(lanes.valid & lanes.giver_valid, bits, 0), 0)
     completed_mask = provenance.union(jnp.where(lanes.valid & completed, bits, 0), 0)
     return lanes, recognized, unsafe, completed_mask

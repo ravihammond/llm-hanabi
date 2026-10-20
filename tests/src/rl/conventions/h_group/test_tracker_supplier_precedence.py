@@ -477,3 +477,83 @@ def test_duplicated_original_positive_connector_never_invents_blind_white_two():
     assert int(facts.grounded_masks[0, 2, 2, 1] & card_rules.dead_mask(game.authority)[0]) == 0
     assert not bool((facts.role_masks[0, 2, :, :, 2] & (1 << 16)).any())
     assert not bool((facts.ready_masks[0, 2, :, :, 2] & (1 << 16)).any())
+
+
+def supplier_owner_priority_inputs(established, second_protected):
+    """Declare two visible owners without choosing their supplier priority.
+
+    Args:
+        established: Whether Bob and Cathy already have matching Play roles.
+        second_protected: Whether Cathy's original10 is an eligible old source.
+
+    Returns:
+        Public builder inputs with one actual giver and one Green2 question.
+    """
+    # Both visible originals really are G1, but each owner's supported word
+    # remains G1/G2. Only the supplied old Play roles establish play permission.
+    identities = jnp.asarray(
+        (0, 1, 2, 3, 4, 10, 5, 6, 7, 8, 10, 11, 12, 13, 14),
+        jnp.uint32)
+    sources = jnp.uint32(1) << identities
+    suppliers = jnp.asarray((5, 10), jnp.int32)
+    pair = jnp.uint32(GREEN_ONE | GREEN_TWO)
+    support = sources.at[suppliers].set(pair)
+    roles = jnp.zeros((15, 6), jnp.uint32).at[suppliers, 0].set(
+        jnp.where(jnp.asarray(established), pair, jnp.uint32(0)))
+    protected = jnp.zeros(15, jnp.bool_).at[5].set(True)
+    protected = protected.at[10].set(second_protected).at[12:15].set(True)
+    owners = jnp.repeat(jnp.arange(3, dtype=jnp.int32), 5)
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    counts = jnp.sum(protected[:, None] & ((sources[:, None] & bits) != 0), 0)
+    values = connection_rules.Inputs(
+        cards=jnp.arange(15, dtype=jnp.int32), owners=owners,
+        observer=jnp.int32(0), giver=jnp.int32(0), target=jnp.int32(2),
+        kind=jnp.int32(0), focus=jnp.int32(11), domain=jnp.uint32(GREEN_TWO),
+        support=support, conditioned=support, sources=sources,
+        conditioned_sources=sources, visible=jnp.where(owners != 0, sources, 0),
+        gotten=protected, good=jnp.zeros(15, jnp.uint32), roles=roles,
+        ready=jnp.zeros((15, 3), jnp.uint32),
+        conditions=jnp.zeros(15, jnp.bool_),
+        restriction=jnp.full(15, (1 << 25) - 1, jnp.uint32),
+        touched=owners == 2, known_side=jnp.zeros(15, jnp.bool_),
+        duplicate=jnp.zeros(15, jnp.uint32),
+        required=jnp.zeros(3, jnp.uint32),
+        playable=jnp.uint32(sum(
+            1 << identity for identity in (0, 5, 10, 15, 20))),
+        dead=jnp.uint32(0), heights=jnp.zeros(5, jnp.int32), counts=counts)
+    # These are explicit component premises, not an invented replay history.
+    # The public builder must derive route kind, recognition and original IDs.
+    return connection_rules.Inputs(*(value[None, None] for value in values))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "established, second_protected, expected_role",
+    (((True, False), True, 1), ((True, True), True, 1),
+     ((False, False), True, 0), ((False, False), False, 2)),
+    ids=("play-before-prompt", "two-established-copies",
+         "two-prompts-ambiguous", "sole-prompt"))
+def test_supplier_priority_reuses_established_copies_without_ambiguous_prompts(
+        established, second_protected, expected_role):
+    """Reuse established copies while preserving ambiguity about new Prompts.
+
+    Args:
+        established: Original matching Play permissions on the two owners.
+        second_protected: Keep or remove Cathy's old eligible source.
+        expected_role: Existing Play1, Prompt2, or no recognized connection0.
+    """
+    # The same G2 question separates priority from arbitrary owner selection.
+    inputs = supplier_owner_priority_inputs(established, second_protected)
+    result = connection_rules.build(inputs)
+    expected_word = GREEN_TWO if expected_role else 0
+    assert int(result.recognized_masks[0, 0]) == expected_word
+    assert int(result.play_masks[0, 0]) == expected_word
+    assert result.routes.alive[0, 0].tolist() == [
+        bool(expected_role), False, False, False, False]
+    if expected_role:
+        assert result.routes.stage_roles[0, 0, 0].tolist() == [
+            expected_role, 0, 0, 0]
+        assert int(result.routes.stage_identity_masks[0, 0, 0, 0]) == GREEN_ONE
+        originals = [10, 5] if all(established) else [5]
+        assert result.routes.candidate_ids[0, 0, 0, 0].tolist() == (
+            originals + [-1] * (5 - len(originals)))

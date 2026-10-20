@@ -251,3 +251,108 @@ def test_response_learning_requires_complete_and_unique_original_explanation(gro
     for name in ("follows", "violations", "unresolved", "capacity_overflow"):
         assert getattr(preview, name)[:, 0].tolist() == getattr(update, name).tolist()
     _assert_original_response_progress(game, groups, groups == 1 and not incomplete)
+
+
+@pytest.mark.jax
+def test_positive_touch_still_learns_when_hidden_cards_cannot_exhaust_unsafe_copies():
+    """Retain necessary response learning when ordinary play remains unsafe."""
+    # Alice's old weak touch allows R1 or R2. Only R1 is playable, and Bob
+    # has just one possible R2 slot while both physical R2 copies remain.
+    # His concealed hand therefore cannot make Alice's touch safely playable.
+    game = _original_response_certificate_boundary(1)
+    masks, strength = (3, 0, 0, 0, 0), (1, 0, 0, 0, 0)
+    plan = record_support.touch_only_plan(game.state, (masks,) * 2, (strength,) * 2)
+    state = records.insert(game.state, plan, plan.classification.follows)
+    prepared = _project(_context(state, game.authority), state.clues)
+    assert prepared.unresolved.tolist() == [False]
+    game.state = state.replace(ready=prepared.ready, unresolved=prepared.unresolved)
+    assert int(game.state.ready.good_touch_masks[0, 1, 0, 0]) == 3
+    assert int(game.state.ready.support_masks[0, 1, 1, 0]) == 66
+
+    # The actual original R1 response must still identify Bob's R2 focus.
+    # Preview and selected execution agree, and the replacement has no duty.
+    preview = game.evaluate((5,))
+    update = game.advance(5)
+    assert update.follows.tolist() == [True]
+    assert update.violations.tolist() == [False]
+    assert update.capacity_overflow.tolist() == update.unresolved.tolist() == [False]
+    assert preview.follows[:, 0].tolist() == update.follows.tolist()
+    _assert_original_response_progress(game, 1, True)
+
+
+def _pooled_original_response_boundary():
+    """Prepare a later original Play supplier beside a competing Finesse.
+
+    Returns:
+        Actual Alice turn with two supplied original groups and derived facts.
+    """
+    # The real Y1 setup preserves Alice's original0 and Bob's original7, both
+    # physical R1 copies. Bob's two focus cards remain distinct Y2 and R2.
+    game = scenario_support.Scenario(
+        2, {0: (0, 5, 10, 15, 20), 1: (6, 1, 0, 18, 23)}, draws=(4,))
+    for action in (6, 19):
+        update = game.advance(action)
+        assert update.capacity_overflow.tolist() == [False]
+        assert update.unresolved.tolist() == [False]
+    assert int(game.authority.cur_player_idx[0].argmax()) == 0
+
+    # These are explicit original-record and literal component premises. The
+    # responding card remains R1/R2, so ordinary safety cannot explain its play.
+    words = jnp.asarray(
+        (3, 1024, 32768, 1048576, 16, 66, 66, 1, 262144, 8388608),
+        jnp.uint32)
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    membership = ((words[:, None] & bits) != 0).reshape((1, 2, 5, 25))
+    game.authority = game.authority.replace(
+        card_knowledge=membership.astype(game.authority.card_knowledge.dtype))
+    bank = _original_response_groups(2)
+    routes = bank.play_routes
+    routes = routes.replace(
+        stage_roles=routes.stage_roles.at[0, :, 0, 0, 0].set(1),
+        candidate_ids=routes.candidate_ids.at[0, :, 0, 0, 0, :2].set(
+            jnp.asarray((7, 0), routes.candidate_ids.dtype)),
+        candidate_enabled=routes.candidate_enabled.at[0, :, 0, 0, 0].set(3))
+    ids = game.state.hand_card_ids.reshape(-1)
+    state = game.state.replace(
+        literal_masks=game.state.literal_masks.at[0, ids].set(words),
+        clues=bank.replace(play_routes=routes))
+    prepared = _project(_context(state, game.authority), state.clues)
+    assert prepared.unresolved.tolist() == [False]
+    game.state = state.replace(
+        ready=prepared.ready, unresolved=prepared.unresolved)
+    return game
+
+
+@pytest.mark.jax
+def test_later_original_play_supplier_preserves_competing_finesse_meanings():
+    """Keep both focus meanings when another original Play explains the reply."""
+    # The first Play candidate is Bob's original7. Alice instead plays its
+    # second original0, which is also the newer group's sole Finesse candidate.
+    game = _pooled_original_response_boundary()
+    bank = game.state.clues
+    assert game.state.hand_card_ids[0, 1, 2].item() == 7
+    assert bank.play_routes.candidate_ids[0, 1, 0, 0, 0].tolist() == [
+        7, 0, -1, -1, -1]
+    assert bank.play_routes.stage_roles[0, 1, :2, 0, 0].tolist() == [1, 3]
+    assert game.state.ready.grounded_masks[0, 1, 0, 0].item() == 3
+    assert game.state.ready.good_touch_masks[0, 1, 0, 0].item() == 0
+    assert game.state.ready.support_masks[0, 1, 1, :2].tolist() == [66, 66]
+    preview = game.evaluate((5,))
+    selected = game.advance(5)
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == [False]
+    assert selected.capacity_overflow.tolist() == [False]
+    assert selected.unresolved.tolist() == [False]
+    for name in ("follows", "violations", "capacity_overflow", "unresolved"):
+        assert getattr(selected, name).tolist() == (
+            getattr(preview, name)[:, 0].tolist())
+
+    # Either original can finish the old Play. Neither explanation may claim
+    # that this response uniquely selects the newer focus's Red interpretation.
+    after = game.state.clues.play_routes
+    assert game.state.revealed_identities[0, 0].item() == 0
+    assert after.done[0, 1, :2, 0, 0].tolist() == [True, True]
+    assert after.fulfilled_by[0, 1, :2, 0, 0].tolist() == [0, 0]
+    assert after.candidate_ids[0, 1, 0, 0, 0].tolist() == [7, 0, -1, -1, -1]
+    assert after.alive[0, 1, 1, :2].tolist() == [True, True]
+    assert game.state.ready.support_masks[0, 1, 1, 1].item() == 66

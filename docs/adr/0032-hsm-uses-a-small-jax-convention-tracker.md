@@ -114,6 +114,16 @@ policy remains a bounded heuristic compatibility rule even where an exact
 physical counterfactual would question independence; it is not a universal
 qualified-source independence claim or a seed-specific exception.
 
+An independently strong promise with one live identity beside historical Trash
+can reserve that useful identity against another independently strong, uncertain
+card. Apply the same bounded refinement used for active response duties: reject
+target-dependent evidence, combine all exclusions, and require another live
+target alternative to survive. Keep the source's dead/live identity uncertainty,
+exact duplicate identities, and the last-copy Duplication guard unchanged. This
+extends the admitted useful-promise policy, not physical count inference or
+ordinary identity certainty. Weak touches and retired focus alternatives alone
+cannot supply this reservation.
+
 A clue may guarantee a useful identity while its supplier varies across that
 clue's compatible meanings. Reduce those local alternatives and pass only their
 shared guarantee and original dependencies to duplication. Original Prompt
@@ -171,6 +181,15 @@ explaining original group and another surviving supported local meaning.
 Ordinary or untrusted copies cannot erase learned identity; concrete visible-focus
 reads keep their stricter original guard. This is event-local attribution, not
 reconstruction of combinations across clues.
+
+Failure to prove an ordinary play in a foreign scope does not establish that
+the actor needed a Prompt or Finesse. For an independently positive card, the
+actor may see copies in the observer's concealed hand that exclude every
+remaining nonplayable alternative. Use public and jointly visible copy counts,
+pair-scoped Grounded domains, per-identity coverage and total hand capacity to
+retain that possible ordinary explanation. These conservative bounds only
+withhold response attribution; they do not prove a joint assignment or grant
+play permission. SELF reasoning and public response completion remain unchanged.
 
 Semantic nonresponse requires the frozen trusted-action verdict for both
 tentative Finesse elimination and conditional cursor advancement. Prospective

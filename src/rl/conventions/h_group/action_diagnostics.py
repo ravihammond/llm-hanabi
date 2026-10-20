@@ -152,6 +152,43 @@ def discard(facts, classification, available, hand_size):
     return _finish(result, classification, facts.active)
 
 
+def _clue_stage_roles(play, words, focus):
+    """Keep waiting labels supported by a surviving higher interpretation.
+
+    Args:
+        play: Original Play routes for each actual acting observer.
+        words: Packed focus identities for those routes [B, L].
+        focus: Original focus card IDs [B].
+
+    Returns:
+        Diagnostic stage roles with orphaned lower self-supply links omitted.
+    """
+    # A lower focus can share the higher reading's original response window.
+    # Compare every ordered candidate, so a different window cannot sustain it.
+    matching = (
+        play.stage_identity_masks[:, :, :, None, None]
+        == play.stage_identity_masks[:, None, None, :, :])
+    matching &= jnp.all(
+        play.candidate_ids[:, :, :, None, None, :]
+        == play.candidate_ids[:, None, None, :, :, :], axis=-1)
+    matching &= play.conditional[:, None, None, :, :]
+    matching &= play.stage_roles[:, None, None, :, :] == 3
+    matching &= play.alive[:, None, None, :, None]
+    matching &= (
+        play.identities[:, None, None, :, None]
+        > play.identities[:, :, None, None, None])
+    waiting = jnp.any(matching, axis=(-2, -1))
+
+    # Preserve every stored relationship. Only its public label changes when
+    # the higher reading failed and the focus supplies its own immediate rank.
+    self_supply = play.conditional & (play.stage_roles == 3)
+    self_supply &= play.stage_identity_masks == words[..., None]
+    self_supply &= jnp.any(
+        play.candidate_ids == focus[:, None, None, None], axis=-1)
+    self_supply &= focus[:, None, None] >= 0
+    return jnp.where(self_supply & ~waiting, 0, play.stage_roles)
+
+
 def _clue_meanings(result, columns):
     """Project all compatible named alternatives before final rule precedence.
 
@@ -172,14 +209,17 @@ def _clue_meanings(result, columns):
     saved = save.alive & recognized[:, None]
     words = jnp.uint32(1) << jnp.maximum(play.identities, 0).astype(jnp.uint32)
     save_words = jnp.uint32(1) << jnp.maximum(save.identities, 0).astype(jnp.uint32)
-    chained = jnp.any(play.stage_roles != 0, -1)
+    slots = jnp.maximum(result.context.focus_slots[games, columns], 0)
+    focus = result.context.clue.recipient_card_ids[games, slots]
+    roles = _clue_stage_roles(play, words, focus)
+    chained = jnp.any(roles != 0, -1)
     meanings = [provenance.union(jnp.where(alive & ~chained, words, 0), -1),
                 provenance.union(jnp.where(alive & chained, words, 0), -1)]
     meanings.extend(provenance.union(jnp.where(saved & (save.kinds == kind), save_words, 0), -1)
                     for kind in (3, 4, 5))
-    direct = jnp.any(alive & jnp.all(play.stage_roles <= 1, -1), -1)
-    prompt = jnp.any(alive & jnp.any(play.stage_roles == 2, -1), -1)
-    finesse = jnp.any(alive & jnp.any(play.stage_roles == 3, -1), -1)
+    direct = jnp.any(alive & jnp.all(roles <= 1, -1), -1)
+    prompt = jnp.any(alive & jnp.any(roles == 2, -1), -1)
+    finesse = jnp.any(alive & jnp.any(roles == 3, -1), -1)
     return jnp.stack(meanings, -1), (direct, prompt, finesse)
 
 

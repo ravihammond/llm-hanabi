@@ -1,11 +1,12 @@
 """Retain independent original supplier certificates and their reader evidence."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, record_geometry, support_lanes
+from . import duplicates, provenance, record_geometry, support_lanes, support_rules
 
 
 class SourceProofs(NamedTuple):
@@ -110,6 +111,7 @@ def _lane_stage(
     focus_reader,
     lookup,
     geometry=None,
+    active_only=False,
 ):
     """Calculate one independent original-stage certificate as a scalar packet.
 
@@ -127,6 +129,7 @@ def _lane_stage(
             visibility.
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
+        active_only: Require a current useful response duty.
 
     Returns:
         The selected card position or -1, followed by its scalar source packet.
@@ -148,6 +151,10 @@ def _lane_stage(
     remaining = route.candidate_enabled[index] >> route.cursor[index]
     unresolved = route.conditional[index] & route.stage_retired[index]
     unique &= ~unresolved | duplicates.singleton(remaining)
+    if active_only:
+        # Identity evidence survives retirement, but a useful obligation does
+        # not. The inactive lane remains a counterexample in the reduction.
+        unique &= ~route.retired & ~route.done[index] & ~route.stage_retired[index]
     card = positions[jnp.argmax(compatible)]
     dependency = focus_dependency | provenance.union(
         jnp.where((present & ~compatible)[:, None], proof[positions], 0), 0
@@ -175,6 +182,7 @@ def _lane(
     focus_reader,
     lookup=None,
     geometry=None,
+    active_only=False,
 ):
     """Project four independent stage certificates without full-card loop carry.
 
@@ -191,6 +199,7 @@ def _lane(
             visibility.
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
+        active_only: Restrict certificates to current useful response duties.
 
     Returns:
         Card-sized source packets with the original last-stage overwrite order.
@@ -199,7 +208,8 @@ def _lane(
     # them.
     if lookup is None and geometry is None:
         lookup = support_lanes.current_positions(cards)
-    indices, sources = jax.vmap(_lane_stage, in_axes=(0,) + (None,) * 9)(
+    stage = partial(_lane_stage, active_only=active_only)
+    indices, sources = jax.vmap(stage, in_axes=(0,) + (None,) * 9)(
         jnp.arange(4),
         route,
         cards,
@@ -419,9 +429,38 @@ def _prompt_sources(
     return _scatter_sources(cards.shape[0], indices, sources)
 
 
+def _focus_evidence(focus, cards, hidden, proof, geometry, active_only):
+    """Retain the original focus and every premise used to read its meaning.
+
+    Args:
+        focus: Original stable focus ID.
+        cards: Current stable card IDs.
+        hidden: Cards concealed in this reader scope.
+        proof: Dependencies behind current supported identities.
+        geometry: Optional prepared original focus geometry.
+        active_only: Include transitive evidence for useful-copy exclusions.
+
+    Returns:
+        Current focus membership, hidden dependencies, and visible readers.
+    """
+    # A visible focus supplies a reader; a concealed focus supplies a premise.
+    here = ((cards == focus) & (focus >= 0) if geometry is None
+            else record_geometry.focus_mask(geometry, cards))
+    visible = jnp.any(here & ~hidden)
+    original = provenance.card_bits(focus)
+    dependency = jnp.where(visible, jnp.uint32(0), original)
+    if active_only:
+        # Choosing a concealed meaning also reads the facts that narrowed it.
+        dependency |= provenance.union(
+            jnp.where((here & hidden)[:, None], proof, 0), 0
+        )
+    return here, dependency, jnp.where(visible, original, jnp.uint32(0))
+
+
 def group_proofs(
     routes, saves, focus, cards, revealed, raw, support, ground, proof,
     hidden, owned, original_proof, playable, lookup=None, geometry=None,
+    active_only=False,
 ):
     """Require the same supplier identity in every compatible focus alternative.
 
@@ -446,6 +485,7 @@ def group_proofs(
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional prepared positions and flags for this original
             record.
+        active_only: Return a separate proof pool for current useful duties.
 
     Returns:
         Supplier packets shared by all compatible original meanings.
@@ -453,15 +493,9 @@ def group_proofs(
     # Outer-hidden cards retain unary reader rules; only the modeled owner uses
     # complete contextual support when identifying an original candidate.
     readers = jnp.where(hidden, jnp.where(owned, support, raw), ground)
-    focus_here = (
-        (cards == focus) & (focus >= 0)
-        if geometry is None
-        else record_geometry.focus_mask(geometry, cards)
+    focus_here, dependency, visible_reader = _focus_evidence(
+        focus, cards, hidden, proof, geometry, active_only
     )
-    focus_visible = jnp.any(focus_here & ~hidden)
-    original = provenance.card_bits(focus)
-    dependency = jnp.where(focus_visible, jnp.uint32(0), original)
-    visible_reader = jnp.where(focus_visible, original, jnp.uint32(0))
     if geometry is None:
         revealed_id = revealed[jnp.maximum(focus, 0)]
         public = jnp.left_shift(
@@ -479,18 +513,58 @@ def group_proofs(
     if lookup is None and geometry is None:
         lookup = support_lanes.current_positions(cards)
     route_geometry = None if geometry is None else geometry.routes
-    results = jax.vmap(_lane, in_axes=(0,) + (None,) * 7 + (0,))(
+    lane = partial(_lane, active_only=active_only)
+    results = jax.vmap(lane, in_axes=(0,) + (None,) * 7 + (0,))(
         routes, cards, readers, proof, ~hidden, dependency, visible_reader,
         lookup, route_geometry,
     )
-    prefixes = jax.vmap(_prompt_sources, in_axes=(0,) + (None,) * 8 + (0,))(
-        routes, cards, raw & ground, original_proof, ~hidden, dependency,
-        visible_reader, playable, lookup, route_geometry,
-    )
-    results = choose(results, prefixes, require_same=False)
-    return without_save_counterexample(
+    if not active_only:
+        prefixes = jax.vmap(_prompt_sources, in_axes=(0,) + (None,) * 8 + (0,))(
+            routes, cards, raw & ground, original_proof, ~hidden, dependency,
+            visible_reader, playable, lookup, route_geometry,
+        )
+        results = choose(results, prefixes, require_same=False)
+    result = without_save_counterexample(
         intersect_lanes(results, compatible), saves, focus_domain
     )
+    # A departed focus cannot impose a useful obligation on a surviving card.
+    if active_only:
+        result = result._replace(masks=jnp.where(focus_here.any(), result.masks, 0))
+    return result
+
+
+def exclude_active_copies(support, proof, sources, strong, dead, bits):
+    """Apply independent duties and retained promises to useful alternatives.
+
+    Args:
+        support: Current identity words for the cards in this reader scope.
+        proof: Original dependencies behind those words.
+        sources: Separate certificates for active, unanimous response duties.
+        strong: Cards independently required to be useful.
+        dead: Publicly exhausted or already played identities.
+        bits: Stable original-card membership bits.
+
+    Returns:
+        Nonempty live refinements and the source evidence behind each exclusion.
+    """
+    # An identity certificate alone is not a useful promise. These packets came
+    # from active duties, and the source must actually have that exact identity.
+    certain = duplicates.singleton(sources.masks) & (support == sources.masks)
+    donors = jnp.where(certain, sources.masks & ~dead, 0)
+    footprint = sources.dependencies | sources.readers | proof | bits
+
+    # A separate strong touch can promise one useful identity beside historical
+    # Trash. It reserves that useful option without identifying its physical card
+    # or granting a new Play role. A retired focus without that promise cannot.
+    live = support & ~dead
+    mixed = strong & duplicates.singleton(live) & ((support & dead) != 0)
+    donors |= jnp.where(mixed, live, 0)
+    footprint = jnp.where(mixed[:, None], proof | bits, footprint)
+
+    # A pending duty shares the useful-copy rule with independent touch promises:
+    # it can refine alternatives without erasing an exact duplicate or its duty.
+    return support_rules.refine_useful_alternatives(
+        support, proof, donors, footprint, strong, dead, bits)
 
 
 def without_save_counterexample(proofs, saves, focus_domain):

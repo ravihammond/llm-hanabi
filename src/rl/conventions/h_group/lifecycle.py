@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import authority, card_rules, hsm_types, provenance, workers
+from . import authority, card_rules, hsm_types, literal, provenance, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -92,15 +92,15 @@ def _response_lookup(state, before, actors):
                            card_rules.playable_mask(before))
 
 
-def _first_candidates(routes, lookup):
-    """Read the original response window using only current literal evidence.
+def _remaining_candidates(routes, lookup):
+    """Read enabled original candidates using only current literal evidence.
 
     Args:
         routes: One observer's original group and lane arrays.
         lookup: Stable-card membership and frozen observer readiness.
 
     Returns:
-        The first compatible original candidate and remaining count per stage.
+        Compatible original membership after public removals and cursor progress.
     """
     # Cursor and enabled bits change membership, never the stored original IDs.
     ids = routes.candidate_ids
@@ -110,6 +110,21 @@ def _first_candidates(routes, lookup):
     remaining = (ids >= 0) & enabled & (positions >= routes.cursor[..., None])
     remaining &= (lookup.owners[safe] >= 0)
     remaining &= (lookup.literal[safe] & routes.stage_identity_masks[..., None]) != 0
+    return remaining
+
+
+def _first_candidates(routes, lookup):
+    """Read the first candidate in each ordered original response window.
+
+    Args:
+        routes: One observer's original group and lane arrays.
+        lookup: Stable-card membership and frozen observer readiness.
+
+    Returns:
+        The first compatible original candidate and remaining count per stage.
+    """
+    ids = routes.candidate_ids
+    remaining = _remaining_candidates(routes, lookup)
     first = jnp.argmax(remaining, axis=-1)
     card = jnp.take_along_axis(ids, first[..., None], axis=-1)[..., 0]
     safe_card = jnp.maximum(card, 0)
@@ -190,11 +205,49 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
                              routes.candidate_enabled)
 
 
-def _independent_play(state, game, observer, lookup, event, dead):
-    """Check ordinary play evidence without borrowing the explained response.
+def _possible_count_exhaustion(state, before, game, observer, actor, blockers):
+    """Check whether unseen outer cards could remove unsafe actor alternatives.
+
+    Args:
+        state: Frozen literal possibilities and occupied original cards.
+        before: Pre-response authority, masked before counting visible copies.
+        game: Game index of this response.
+        observer: Observer whose hand the actor can see.
+        actor: Player whose possible ordinary explanation is being considered.
+        blockers: Independently supported but nonplayable identity word.
+
+    Returns:
+        A conservative possibility used only to withhold response learning.
+    """
+    # The actor sees the observer's hand, but this observer cannot read its
+    # actual faces. Keep both hands concealed while counting remaining copies.
+    seats = jnp.arange(state.hand_card_ids.shape[1])
+    hidden = (seats == observer) | (seats == actor)
+    current = jax.tree.map(lambda value: value[game][None], before)
+    capacity = literal.remaining_copies(current, hidden[None, None])[0, 0]
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    needed = jnp.where((blockers & bits) != 0, capacity, 0)
+
+    # Pair-scoped Grounded keeps the actor's hand hidden too. Each unsafe
+    # identity needs all its remaining copies outside the actor's hand.
+    domains = state.ready.grounded_masks[game, actor, observer]
+    occupied = state.hand_card_ids[game, observer] >= 0
+    candidates = occupied[:, None] & ((domains[:, None] & bits) != 0)
+    coverable = jnp.all(needed <= jnp.sum(candidates, axis=0))
+    fits = jnp.sum(needed) <= jnp.sum(occupied)
+
+    # These marginal bounds may overestimate joint compatibility. That is safe
+    # only as a veto on attribution: they never establish an action permission,
+    # identity or supplier, and require no additional matching calculation.
+    return (observer != actor) & coverable & fits
+
+
+def _independent_play(state, before, game, observer, lookup, event, dead):
+    """Keep possible ordinary explanations separate from the explained response.
 
     Args:
         state: Original prepared facts and independently retained touch words.
+        before: Public piles and permitted visible hands before the response.
         game: Game index of this response job.
         observer: Original observer whose explanation is being evaluated.
         lookup: Current card slots and public playable identity word.
@@ -202,7 +255,7 @@ def _independent_play(state, game, observer, lookup, event, dead):
         dead: Original publicly dead identities.
 
     Returns:
-        Whether ordinary counts or independent accepted touch evidence permit it.
+        Whether ordinary evidence prevents attributing the play to a response.
     """
     # Full semantic support can contain the very Finesse being explained. Start
     # instead with ordinary Grounded, then meet only original stored touch words.
@@ -222,8 +275,14 @@ def _independent_play(state, game, observer, lookup, event, dead):
     known = (domain != 0) & ((domain & ~lookup.playable) == 0)
     duplicated = state.ready.duplicated_masks[game, observer, event.actor, slot]
     useful = domain & ~(dead | duplicated)
+    blockers = useful & ~lookup.playable
+    uncertain_counts = _possible_count_exhaustion(
+        state, before, game, observer, event.actor, blockers)
 
-    return known | (positive & (useful != 0) & ((useful & ~lookup.playable) == 0))
+    # A positive card may already be safely playable to its owner even when
+    # this observer cannot see the cards that exclude its unsafe alternatives.
+    return known | (positive & ((useful & lookup.playable) != 0)
+                    & ((blockers == 0) | uncertain_counts))
 
 
 def _explaining_lanes(routes, lookup, event):
@@ -244,7 +303,12 @@ def _explaining_lanes(routes, lookup, event):
     first = _first_candidates(routes, lookup)
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
     supports = current & routes.alive[..., None] & (first.count > 0)
-    supports &= (first.card == event.card_id) & ((routes.stage_identity_masks & identity) != 0)
+    # Established Plays retain alternative originals, not a first-card duty.
+    # Either can explain the reply; ordered Prompts and Finesses still cannot.
+    originals = _remaining_candidates(routes, lookup)
+    member = jnp.any(originals & (routes.candidate_ids == event.card_id), axis=-1)
+    responds = jnp.where(routes.stage_roles == 1, member, first.card == event.card_id)
+    supports &= responds & ((routes.stage_identity_masks & identity) != 0)
     named = (routes.stage_roles == 2) | (routes.stage_roles == 3)
     demonstrated = supports & named
     concrete = demonstrated & ~routes.conditional
@@ -329,7 +393,7 @@ def _retain_explanations(state, before, game, observer, routes, saves, lookup,
     """
     # Ordinary safe plays communicate no choice between existing explanations.
     enabled = trusted_follow & event.successful
-    enabled &= ~_independent_play(state, game, observer, lookup, event, dead)
+    enabled &= ~_independent_play(state, before, game, observer, lookup, event, dead)
     support, demonstrated, concrete = _explaining_lanes(routes, lookup, event)
     accepted = state.clues.accepted[game, observer]
     explains = accepted & jnp.any(demonstrated, axis=-1)
