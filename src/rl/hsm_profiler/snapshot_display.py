@@ -57,6 +57,31 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
     return tuple(rows)
 
 
+def _prediction_notes(card: dict) -> tuple[dict, ...]:
+    """Show the predicted owner note beside the observer's visible-trash fact.
+
+    Args:
+        card: Canonical card with an optional selected owner prediction.
+
+    Returns:
+        Display rows for that prediction, or no additional rows when absent.
+    """
+    # These labels describe two different viewpoints without changing either.
+    predicted = card.get("predicted_note")
+    if predicted is None:
+        return ()
+    incomplete = set(card.get("unresolved_evidence", ()))
+    note = _note(f"Predicted note ({predicted['kind']})", predicted["identities"],
+                 **({"unresolved": True} if "predicted_note" in incomplete else {}))
+    truth = {
+        "label": "Observer sees trash",
+        "possibilities": "yes" if card["observer_sees_trash"] else "no",
+        "identity_mask": 0,
+        **({"unresolved": True} if "observer_sees_trash" in incomplete else {}),
+    }
+    return note, truth
+
+
 def card_notes(card: dict) -> tuple[dict, ...]:
     """Arrange established meanings and their missing proof for presentation.
 
@@ -97,7 +122,7 @@ def card_notes(card: dict) -> tuple[dict, ...]:
             )
             if missing and not card.get("conditions"):
                 notes.append(_note("Conditional Finesse", [], unresolved=True))
-    return tuple(notes)
+    return tuple(notes) + _prediction_notes(card)
 
 
 def finesse_condition_text(condition: dict, names_by_seat: tuple[str, ...]) -> str:

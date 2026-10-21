@@ -5,6 +5,30 @@ from copy import deepcopy
 import pytest
 
 
+@pytest.mark.parametrize(("kind", "identities", "expected"), (
+    ("useful", ["W5"], "p5"),
+    ("duplicated", ["R2"], "[trash][r2]"),
+    ("trash", ["W1"], "[trash][p1]"),
+))
+def test_predicted_notes_use_their_own_disposition(kind, identities, expected):
+    """Format predicted beliefs independently of the observer's visible trash.
+
+    Args:
+        kind: Upstream classification of the selected predicted interpretation.
+        identities: Its explicit predicted identity alternatives.
+        expected: Ordinary live-note syntax for that prediction.
+    """
+    from hanabi_live.profiler_notes import format_card_note
+
+    # Seeing a dead card does not mean its owner believes that card is dead.
+    card = {
+        "meanings": {}, "note_identities": [], "known_trash": False,
+        "predicted_note": {"identities": identities, "kind": kind},
+        "observer_sees_trash": True,
+    }
+    assert format_card_note(card) == expected
+
+
 def test_same_rank_candidates_repeat_the_rank_for_each_colour() -> None:
     """Separate every possible card identity with a comma."""
     from hanabi_live.profiler_notes import format_card_note

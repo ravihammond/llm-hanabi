@@ -129,8 +129,8 @@ def test_admitted_play_save_cannot_turn_an_optional_supplier_into_good_touch():
 
 
 @pytest.mark.jax
-def test_genuinely_clued_expendable_duplicate_keeps_its_compact_identity():
-    """Keep a positive literal clue's G2 duplicate note without inventing GT."""
+def test_genuinely_clued_expendable_duplicate_preserves_uncertainty():
+    """Keep every possible Two in the side note without inventing Good Touch."""
     # The positive control uses real colored plays and the actual accepted
     # Rank2 clue. Its focused G2 independently supplies the older side's copy.
     scenario = _original_clued_expendable_duplicate_boundary()
@@ -140,19 +140,18 @@ def test_genuinely_clued_expendable_duplicate_keeps_its_compact_identity():
     assert int(state.literal_masks[0, 11]) == 2164802
     facts = state.ready
     support = int(facts.support_masks[0, 1, 1, 1])
-    assert support & 2048
-    assert support & ~(2162754 | 2048) == 0
+    assert support == 2164802
     assert int(facts.good_touch_masks[0, 1, 1, 1]) == 0
     assert int(facts.duplicated_masks[0, 1, 1, 1]) & 2048
     assert int(facts.good_touch_masks[0, 1, 1, 2]) == 2048
 
-    # Canonical inspection consumes those produced facts. The side has no
-    # useful GT, yet every supported alternative is dead or duplicated.
+    # Green2 is duplicated and the other four Twos are Trash. All five remain
+    # possible identities, so the discardable note must preserve each of them.
     boundary = scenario.inspect_cards()
     notes = boundary.card_note_masks[0, 1, 1]
     assert int(notes[hsm_types.CardNoteKind.GOOD_TOUCH]) == 0
     assert int(notes[hsm_types.CardNoteKind.DUPLICATED]) & 2048
-    assert int(boundary.note_identities[0, 1, 1]) == 2048
+    assert int(boundary.note_identities[0, 1, 1]) == 2164802
     assert bool(boundary.known_trash_by_card[0, 1, 1])
     assert state.capacity_overflow.tolist() == state.unresolved.tolist() == [False]
 
@@ -160,7 +159,7 @@ def test_genuinely_clued_expendable_duplicate_keeps_its_compact_identity():
 @pytest.mark.jax
 @pytest.mark.parametrize(
     "own_duplicate,foreign_duplicate,expected_note,expected_expendable",
-    ((2048, 0, 2048, True), (0, 2048, 0, False)),
+    ((2048, 0, 2164802, True), (0, 2048, 0, False)),
     ids=("foreign-absence-cannot-clear-own-proof", "foreign-proof-cannot-create-own-proof"),
 )
 def test_other_observers_cannot_supply_or_clear_the_inspected_duplicate_note(
@@ -170,7 +169,7 @@ def test_other_observers_cannot_supply_or_clear_the_inspected_duplicate_note(
     Args:
         own_duplicate: Declared G2 evidence for Bob, the inspecting observer.
         foreign_duplicate: Opposite evidence declared for the other observers.
-        expected_note: Independently specified compact identity for Bob.
+        expected_note: Independently specified compact identities for Bob.
         expected_expendable: Whether Bob's supplied facts establish expendability.
     """
     # The preceding tests establish real clue admission and duplicate production.

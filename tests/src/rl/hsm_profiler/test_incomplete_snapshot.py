@@ -118,6 +118,9 @@ def _host_boundary():
         ready_masks=np.zeros((1, 2, 1, 3), np.uint32),
         known_trash_by_card=np.zeros((1, 2, 1), bool),
         note_identities=np.zeros((1, 2, 1), np.uint32),
+        predicted_note_masks=np.zeros((1, 2, 1), np.uint32),
+        predicted_note_kinds=np.zeros((1, 2, 1), np.uint8),
+        observer_sees_trash=np.zeros((1, 2, 1), bool),
         observed_finesse_masks=np.zeros((1, 2, 1), np.uint32),
         conditional_finesses=conditions, early_game_active=np.asarray([True]),
         actions_available=np.asarray([False]),
@@ -134,7 +137,7 @@ def test_snapshot_distinguishes_unresolved_action_without_changing_complete_valu
     # Format one completed record first, then change only its proof status.
     authority, state, profiled = _host_boundary()
     complete = snapshot.project_snapshot(authority, state, profiled, [True, True], 3)
-    status = profiled.result._replace(unresolved=np.asarray([[True, False]]))
+    status = profiled.result.replace(unresolved=np.asarray([[True, False]]))
     unknown = snapshot.project_snapshot(
         authority, state, profiled._replace(result=status), [True, True], 3,
     )
@@ -195,7 +198,7 @@ def test_terminal_distinguishes_unresolved_action_from_exact_neutral():
     # Both actions are neutral first; only the discard then loses its proof.
     authority, state, profiled = _host_boundary()
     complete = snapshot.project_snapshot(authority, state, profiled, [True, True], 3)
-    status = profiled.result._replace(unresolved=np.asarray([[True, False]]))
+    status = profiled.result.replace(unresolved=np.asarray([[True, False]]))
     unknown = snapshot.project_snapshot(
         authority, state, profiled._replace(result=status), [True, True], 3,
     )

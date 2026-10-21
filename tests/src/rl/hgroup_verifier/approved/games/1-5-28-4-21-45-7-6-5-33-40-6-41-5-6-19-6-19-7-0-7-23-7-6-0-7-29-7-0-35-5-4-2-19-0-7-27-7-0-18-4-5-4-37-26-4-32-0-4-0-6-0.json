@@ -14416,8 +14416,10 @@
           "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
+              "Y1",
               "G1",
-              "W1"
+              "W1",
+              "B1"
             ]
           }
         },
@@ -134777,6 +134779,10 @@
               "conditions": [],
               "known_trash": true,
               "note_identities": [
+                "R3",
+                "Y3",
+                "G3",
+                "W3",
                 "B3"
               ],
               "literal_candidates": [
@@ -139311,6 +139317,10 @@
               "conditions": [],
               "known_trash": true,
               "note_identities": [
+                "R3",
+                "Y3",
+                "G3",
+                "W3",
                 "B3"
               ],
               "literal_candidates": [
@@ -167030,6 +167040,7 @@
               "conditions": [],
               "known_trash": true,
               "note_identities": [
+                "B1",
                 "B4"
               ],
               "literal_candidates": [

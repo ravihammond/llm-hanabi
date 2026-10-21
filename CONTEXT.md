@@ -58,8 +58,15 @@ A convention obligation to play a finesse card that takes priority over other ot
 Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception.
 
 **Compact card note**:
-A concise description that prioritizes legitimate Good Touch identities and preserves independently established Finesse notes. A Duplicated fallback requires a positive literal clue and nonempty retained knowledge containing only Duplicated or Trash possibilities. A Trash fallback requires all retained possibilities to be permanently useless. Diagnostic possibilities alone and negative clue information cannot create these identity notes; excluded identities never return through a fallback. Selecting note identities does not alter Play, Prompt, or Finesse obligations.
+A concise description that prioritizes legitimate Good Touch identities and independently established Finesse notes, then a nonbinding predicted side interpretation, then an ordinary Duplicated or Trash fallback. Ordinary fallback identities come only from nonempty retained knowledge: Duplicated requires a positive literal clue and exclusively Duplicated/Trash possibilities, while Trash requires exclusively permanently useless possibilities. An eligible fallback preserves every retained identity, including Trash; duplication or discardability alone does not narrow identity. Diagnostic sets, negative clues and predictions cannot create factual notes or change action obligations.
 _Avoid_: Complete diagnostic record
+
+**Predicted side interpretation**:
+An observer's nonbinding expectation of how a recipient interprets a newly side-touched card, which may differ from the card the observer sees. It remains distinct from factual identity knowledge and useful-copy claims and cannot justify actions or obligations.
+_Avoid_: Good Touch identity
+
+**Observer-visible Trash**:
+An observer's knowledge that a visible card's actual identity is Trash, even when their model of the card's owner still contains useful alternatives. It does not establish that the owner knows the card is Trash.
 
 **Diagnostic identity category**:
 A classification of grounded identities that may include identities excluded by convention inference. Profiler categories retain this broader scope even when a compact card note contains fewer identities.

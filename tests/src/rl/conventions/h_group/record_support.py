@@ -141,6 +141,7 @@ def touch_only_plan(state, touch_masks, touch_strength):
         play_routes=records.empty_play_routes((batch, observers)),
         save_routes=records.empty_save_routes((batch, observers)),
         touch_masks=masks, touch_strength=strength, touch_dependencies=dependencies,
+        predicted_touch_masks=jnp.zeros(shape, jnp.uint32),
         side_reserved_masks=jnp.zeros(shape, jnp.uint32),
         side_reserved_dependencies=jnp.zeros(shape + (2,), jnp.uint32),
         classification=hsm_types.HSMClassification(yes, no, no, no),

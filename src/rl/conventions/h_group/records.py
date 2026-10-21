@@ -162,6 +162,7 @@ def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
         play_routes=empty_play_routes(observers),
         save_routes=empty_save_routes(observers),
         touch_masks=jnp.zeros(touches, jnp.uint32),
+        predicted_touch_masks=jnp.zeros(touches, jnp.uint32),
         touch_strength=jnp.zeros(touches, jnp.uint8),
         touch_dependencies=jnp.zeros(touches + (2,), jnp.uint32),
         side_reserved_masks=jnp.zeros(touches, jnp.uint32),
@@ -210,7 +211,7 @@ def insert(state, plan, actual_clue):
     apply = actual_clue & ~overflow
     index = jnp.minimum(bank.count, hsm_types.MAX_CLUES - 1)
     shared = ("giver", "target", "kind", "value", "touched_card_ids")
-    observed = ("focus_card_ids", "accepted", "touch_masks",
+    observed = ("focus_card_ids", "accepted", "touch_masks", "predicted_touch_masks",
                 "touch_strength", "touch_dependencies", "side_reserved_masks",
                 "side_reserved_dependencies")
     replacing = (apply[:, None] & plan.accepted & (plan.focus_masks != 0))

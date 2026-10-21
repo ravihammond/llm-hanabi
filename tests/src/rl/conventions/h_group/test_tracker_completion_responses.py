@@ -8,18 +8,18 @@ from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import scenario_support
 
 
-def _original_blue_completion_response_boundary(fallback):
+def _original_blue_completion_response_boundary(side_and_focus):
     """Build Blue3 without removing the recipient's B4/B5 alternative.
 
     Args:
-        fallback: Cathy physically holds the lower B4 focus instead of B5.
+        side_and_focus: Cathy's physical Blue side and focused identities.
 
     Returns:
         Genuine Bob boundary after Alice's accepted Blue completion clue.
     """
     # Alice supplies each lower Blue rank. Bob's real unmarked W4 discard ends
     # Early Game and draws his original B4; later nonresponse is genuinely allowed.
-    side, focus = (24, 23) if fallback else (20, 24)
+    side, focus = side_and_focus
     scenario = scenario_support.Scenario(
         3, {0: (20, 21, 22, 0, 5), 1: (18, 1, 7, 11, 16),
             2: (2, 17, side, focus, 12)}, draws=(23, 10, 15, 6))
@@ -62,7 +62,8 @@ def test_actual_completion_response_preserves_its_permitted_original_focus(respo
     """
     # Sources conditional_side913/935/954 share one genuine admitted clue.
     # A correlated side table is retired; no response may manufacture its GT.
-    scenario = _original_blue_completion_response_boundary(response == "fallback")
+    cards = (24, 23) if response == "fallback" else (20, 24)
+    scenario = _original_blue_completion_response_boundary(cards)
     action = 9 if response == "supply" else 0
     preview = scenario.evaluate((action,))
     assert preview.capacity_overflow.tolist() == preview.unresolved.tolist() == [[False]]
@@ -96,3 +97,28 @@ def test_actual_completion_response_preserves_its_permitted_original_focus(respo
         assert play == ready == 1 << (23 if response == "fallback" else 24)
         if response == "supply":
             assert int(boundary.card_note_masks[0, 2, 2, hsm_types.CardNoteKind.GOOD_TOUCH]) == 0
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("side_and_focus", ((23, 24), (24, 23)))
+def test_completion_preserves_reserved_copy_when_checking_side_evidence(
+        side_and_focus):
+    """Keep the B4 reservation while admitting only a compatible useful side.
+
+    Args:
+        side_and_focus: Actual B4/B5 side and focus, in either physical order.
+    """
+    # Bob's original B4 supplies the completion; Cathy's focus can still be B4.
+    scenario = _original_blue_completion_response_boundary(side_and_focus)
+    bank = scenario.state.clues
+    group = int(bank.count[0]) - 1
+    assert scenario.state.unresolved.tolist() == [False]
+
+    # Alice sees the side. Once B4 is reserved, only a real B5 can support her
+    # new useful-side promise; rejecting B4 must preserve its independent proof.
+    expected_touch = 1 << 24 if side_and_focus[0] == 24 else 0
+    assert int(bank.touch_masks[0, 0, group, 2]) == expected_touch
+    assert int(bank.side_reserved_masks[0, 0, group, 2]) == 1 << 23
+    proof = int(bank.side_reserved_dependencies[0, 0, group, 2, 0])
+    assert proof & ((1 << 13) | (1 << 15)) == (1 << 13) | (1 << 15)
+    assert int(bank.focus_masks[0, 0, group]) & (1 << side_and_focus[1])

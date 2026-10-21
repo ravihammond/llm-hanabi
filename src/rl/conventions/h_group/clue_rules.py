@@ -801,7 +801,7 @@ def _retained_touches(context, new, useful, focus_masks, trusted, accepted,
         completed: Whether an original complete-stack meaning remains [B, O].
 
     Returns:
-        Touch masks, strengths, dependencies, and original side reservations.
+        Touch masks, strengths, dependencies, reservations, and side predictions.
     """
     # Clean touches narrow side cards independently of the focus's Play role.
     slots = jnp.arange(new.shape[-1])
@@ -824,8 +824,20 @@ def _retained_touches(context, new, useful, focus_masks, trusted, accepted,
     possibly_dead = (original & context.dead[:, None, None]) != 0
     waived = ~is_focus & completed[..., None] & (context.clue.kind == 0)[:, None, None]
     waived &= possibly_dead
-    masks = jnp.where(new & accepted[..., None] & ~waived, domains, 0).astype(jnp.uint32)
+    # Trust in the giver cannot override this observer's permitted evidence.
+    # A compatible word stays broad instead of copying the visible identity.
+    compatible = is_focus | ((domains & original) != 0)
+    eligible = new & accepted[..., None] & ~waived
+    masks = jnp.where(
+        eligible & compatible, domains, 0
+    ).astype(jnp.uint32)
     strength = _touch_strengths(context, masks, is_focus, trusted)
+
+    # A foreign observer can predict a mistaken interpretation without storing
+    # it as physical evidence. Missing source information proves no such mistake.
+    foreign = context.observer_ids != context.clue.target[:, None]
+    predicted = jnp.where(
+        eligible & ~compatible & (original != 0) & foreign[..., None], domains, 0)
 
     # Dependencies name original cards, so replacement draws cannot inherit them.
     ids = jnp.maximum(context.clue.recipient_card_ids, 0)
@@ -833,7 +845,7 @@ def _retained_touches(context, new, useful, focus_masks, trusted, accepted,
     dependencies = jnp.stack((jnp.where(ids < 32, bits, 0),
                               jnp.where(ids >= 32, bits, 0)), axis=-1)
     dependencies = jnp.where((masks != 0)[..., None], dependencies[:, None, :, :], 0)
-    return masks, strength, dependencies, reserved_masks, reserved_proof
+    return masks, strength, dependencies, reserved_masks, reserved_proof, predicted
 
 
 def empty_plan(batch_size, topology):
@@ -860,6 +872,7 @@ def empty_plan(batch_size, topology):
         accepted=jnp.zeros(observed, jnp.bool_), play_routes=records.empty_play_routes(observed),
         save_routes=records.empty_save_routes(observed),
         touch_masks=jnp.zeros(touched, jnp.uint32), touch_strength=jnp.zeros(touched, jnp.uint8),
+        predicted_touch_masks=jnp.zeros(touched, jnp.uint32),
         touch_dependencies=jnp.zeros(touched + (2,), jnp.uint32),
         side_reserved_masks=jnp.zeros(touched, jnp.uint32),
         side_reserved_dependencies=jnp.zeros(touched + (2,), jnp.uint32),
@@ -900,7 +913,7 @@ def analyze(state, authority, action_ids, legal, topology):
     save_routes = saved.routes.replace(alive=saved.routes.alive & accepted[..., None]
         & ((saved.routes.identity_masks & duplicates[..., None]) == 0))
     focus_masks = routes.masks | save_routes.masks
-    masks, strength, dependencies, reserved, reserved_proof = _retained_touches(
+    masks, strength, dependencies, reserved, reserved_proof, predicted = _retained_touches(
         context, touch.new, touch.useful, focus_masks, trusted, accepted,
         routes, save_routes, connected.completed_masks != 0)
     focus = jnp.take_along_axis(clue.recipient_card_ids[:, None, :],
@@ -912,5 +925,6 @@ def analyze(state, authority, action_ids, legal, topology):
         touched_card_ids=clue.touched_card_ids, focus_card_ids=focus,
         accepted=accepted, play_routes=routes, save_routes=save_routes,
         touch_masks=masks, touch_strength=strength, touch_dependencies=dependencies,
+        predicted_touch_masks=predicted,
         side_reserved_masks=reserved, side_reserved_dependencies=reserved_proof,
         classification=classification, trusted_touch=trusted)

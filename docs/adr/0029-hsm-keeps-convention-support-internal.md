@@ -59,6 +59,46 @@ hidden supplier, and a positive focus alternative cannot borrow an identity-only
 alternative's useful obligation. ADR 0032 specifies the retained source-policy
 compatibility and exact bounded qualification rules.
 
+## Predicted side interpretations
+
+A newly side-touched card can have a recognizable recipient interpretation
+that conflicts with an observer's permitted knowledge of the actual card.
+Retain that expectation separately as a nonbinding predicted side
+interpretation. Do not insert its incompatible identity restriction or useful-copy
+promise into factual evidence. The literal clue, valid focus meaning, existing
+touches and independently supported relationships remain intact; no card, clue,
+observer or reasoning scope is reset.
+
+Prediction admission belongs to the shared new-side calculation. Only a newly
+side-touched original card can acquire a prediction, at most once per Stable
+Card ID for each observer. A later clue cannot create another prediction for an
+already touched card or replace its factual meanings. Predictions follow their
+original cards through hand shifts and disappear when those cards depart;
+replacement draws inherit nothing.
+
+Projection refines the retained prediction against the modeled owner's current
+support and current public facts. The observer's sight of the actual card does
+not substitute for the owner's support. An empty prediction produces no predicted
+note and does not invalidate any factual evidence. Predictions supply no hard
+identity restriction, useful-copy supplier, duplicate proof, readiness, duty,
+action permission or violation. They do not enter matching, add deduction
+rounds, infer a concealed card from presumed clue legality or alter the frozen
+verdict.
+
+The shared inspection projection derives predicted identities and their note
+kind through a bounded Stable Card ID lookup. Ordinary knowledge preparation
+never carries or projects prediction masks. Inspection also distinguishes
+observer-visible Trash from the modeled owner's
+known Trash: seeing the actual W2 after W3 is played does not establish that
+Alice herself knows her side card is Trash. Presentation consumes these
+projected facts without a separate inference engine.
+
+One bounded uint32 prediction mask per original touch uses the existing
+observer, clue and hand dimensions. It adds 5,120 persistent bytes to a standard
+five-player game. Existing matching work, worker geometry, deduction passes and
+asymptotic bounds remain unchanged; runtime non-regression is measured against
+the accepted implementation containing the factual side-touch admission fix.
+
 ## Duplication, Good Touch and discards
 
 Duplication requires independent evidence of another available supported copy;
@@ -131,13 +171,30 @@ note tensors are not serialized. This amends ADR 0026's older v11 version while
 preserving its canonical snapshot authority, complete comparison and optional
 observer evidence. Training consumes compact arrays without JSON round-trips.
 
-Compact `note_identities` prioritize legitimate Good Touch and preserve
+Predictions add only sparse optional v12 fields. When a prediction is selected
+for display, `predicted_note` contains `identities` and `kind`, accompanied by
+an explicit `observer_sees_trash` boolean, including false. Other cards receive
+neither field. If refinement empties the prediction, both fields disappear and
+the ordinary factual fallback resumes. Existing factual categories and
+`note_identities` keep their meanings and values; a prediction never replaces
+them in the snapshot. Approved bytes, comparison and replay behavior remain
+unchanged.
+
+Factual `note_identities` prioritize legitimate Good Touch and preserve
 independently established Finesse identities. A Duplicated fallback needs a
 positive literal clue and nonempty retained support consisting only of
 Duplicated/Trash identities; negative information is not a touch. A Trash
-fallback needs nonempty support entirely consisting of Trash. Compact notes
-never union diagnostic identities excluded by retained knowledge. Selecting
-note identities changes neither Play/Prompt/Finesse duties nor diagnostic sets.
+fallback needs nonempty support entirely consisting of Trash. Either eligible
+fallback preserves the complete retained identity set, including Trash in mixed
+Duplicated/Trash support; duplication or discardability alone does not narrow
+identity. Compact notes never union diagnostic identities excluded by retained
+knowledge. Selecting note identities changes neither Play/Prompt/Finesse duties
+nor diagnostic sets.
+
+When choosing the displayed compact note, valid Good Touch and independently
+established Finesse take priority, followed by a separately labeled predicted
+note, then the ordinary factual Duplicated/Trash fallback. Showing a prediction
+does not turn it into a factual note or suppress independent Finesse evidence.
 Terminal output, capture, verification and live notes/verdicts consume the same
 snapshot. Host formatting adds no identity inference, physical-card fallback,
 independent state or alternate semantic implementation.

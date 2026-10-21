@@ -85,7 +85,7 @@ def test_regular_good_touch_has_priority_over_other_note_sources():
 @pytest.mark.parametrize(
     "supported,good,duplicated,trash,clued,expected",
     ((1081377, 32801, 1048576, 0, True, 32801),
-     (4, 0, 12, 2, True, 4), (6, 0, 4, 2, True, 4),
+     (4, 0, 12, 2, True, 4), (6, 0, 4, 2, True, 6),
      (1024, 0, 0, 1024, False, 1024), (0, 0, 4, 2, True, 0),
      (6, 0, 4, 2, False, 0)),
     ids=("gt-before-duplicate", "retained-r3", "dead-or-duplicate",
@@ -102,27 +102,27 @@ def test_eligible_notes_retain_only_justified_identities(
         clued: Whether original positive literal evidence exists.
         expected: Independently written original compact-note result.
     """
-    # This fixture keeps every original parameter and negative, including empty
-    # support. The obsolete pair of identical truth-bound arrays is removed.
+    # A discardable card keeps its supported Trash and Duplicated alternatives.
+    # Broader diagnostic identities and empty support cannot add possibilities.
     assert _compact(supported, good, duplicated, trash,
                     clued=clued).tolist() == [[[expected]]]
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("supported, good, expected",
-                         ((6 | (1 << 21), 1 << 21, 1 << 21), (6, 0, 4)),
-                         ids=("useful-B2", "duplicated-R3"))
+                         ((6 | (1 << 21), 1 << 21, 1 << 21), (6, 0, 6)),
+                         ids=("useful-B2", "expendable-R2-R3"))
 def test_original_compact_note_prefers_good_touch_then_duplicate(
     supported, good, expected,
 ):
-    """Preserve both original Blue2 and Red3 category priority examples.
+    """Prefer useful Blue2, then retain every expendable Red possibility.
 
     Args:
         supported: Original R2/R3 word, optionally retaining useful B2.
         good: Independently declared useful B2 or no Good Touch evidence.
-        expected: Original preferred B2 or duplicated R3 identity note.
+        expected: Preferred B2 or the complete expendable R2/R3 identity note.
     """
-    # Duplicate-semantics218 supplies these category facts directly. Reuse
-    # the tested producer while preserving its two exact original vectors.
+    # Useful evidence takes precedence, but discardability cannot identify R3
+    # when the same card could still be the publicly dead R2.
     assert _compact(supported, good=good, duplicated=4, trash=2,
                     clued=True).tolist() == [[[expected]]]

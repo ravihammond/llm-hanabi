@@ -12,6 +12,14 @@ def format_card_note(card: dict[str, Any]) -> str:
     Returns:
         Explicit upstream candidates with discardability or finesse markers.
     """
+    # A selected prediction describes the owner's expected interpretation. The
+    # observer's sight of the actual card cannot supply its discard marker.
+    prediction = card.get("predicted_note")
+    if prediction is not None:
+        candidates = format_identities(set(prediction["identities"]))
+        return (candidates if prediction["kind"] == "useful"
+                else f"[trash][{candidates}]")
+
     # The HSM already chose these candidates; diagnostic meanings cannot add any.
     candidates = format_identities(set(card["note_identities"]))
     if not candidates:

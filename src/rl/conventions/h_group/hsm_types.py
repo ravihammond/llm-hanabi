@@ -268,6 +268,7 @@ class ClueRecords:
         play_routes: Original Play alternatives and bounded supplier stages.
         save_routes: Original stage-free Five, Two and Critical Save alternatives.
         touch_masks: Retained touched-card identity restrictions [B, O, 64, H].
+        predicted_touch_masks: Nonbinding side interpretations [B, O, 64, H].
         touch_strength: Identity-only (0), weak (1), or strong (2) touch evidence.
         touch_dependencies: Original source cards in two uint32 words per touch.
         side_reserved_masks: Original completed-stack reservations [B, O, 64, H].
@@ -285,6 +286,7 @@ class ClueRecords:
     play_routes: PlayRoutes
     save_routes: SaveRoutes
     touch_masks: jax.Array
+    predicted_touch_masks: jax.Array
     touch_strength: jax.Array
     touch_dependencies: jax.Array
     side_reserved_masks: jax.Array
@@ -416,6 +418,7 @@ class CluePlan:
         play_routes: Original Play alternatives with ordered supplier stages.
         save_routes: Original stage-free Save alternatives for the same clue.
         touch_masks: Accepted identity restrictions [B, O, H].
+        predicted_touch_masks: Nonbinding side interpretations [B, O, H].
         touch_strength: Evidence strength per touched card [B, O, H].
         touch_dependencies: Two original-card words per touch [B, O, H, 2].
         side_reserved_masks: Original completed-stack reservations [B, O, H].
@@ -434,6 +437,7 @@ class CluePlan:
     play_routes: PlayRoutes
     save_routes: SaveRoutes
     touch_masks: jax.Array
+    predicted_touch_masks: jax.Array
     touch_strength: jax.Array
     touch_dependencies: jax.Array
     side_reserved_masks: jax.Array

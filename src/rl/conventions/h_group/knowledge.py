@@ -92,7 +92,7 @@ def _add_group(base, group, cards, bits):
     touched_here &= (touched[:, None, None, :] >= 0) & accepted[
         :, :, None, None
     ]
-    touched_here &= (masks[:, :, None, :] != 0) & (strength[:, :, None, :] != 0)
+    touched_here &= masks[:, :, None, :] != 0
     touch = provenance.union(
         jnp.where(touched_here, masks[:, :, None, :], 0), -1
     )
@@ -104,12 +104,18 @@ def _add_group(base, group, cards, bits):
     )
     permitted &= jnp.where(touch != 0, touch, hsm_types.FULL_IDENTITY_MASK)
     focus_active = jnp.where(focus_here, active[..., None], jnp.uint32(0))
-    useful = base.positive | touch | focus_active
+    # A touch can restrict identities without declaring any identity useful.
+    # Each original card has one touch slot, so its strength stays unambiguous.
+    touch_strength = jnp.max(
+        jnp.where(touched_here, strength[:, :, None, :], 0), axis=-1
+    )
+    positive_touch = jnp.where(touch_strength != 0, touch, 0)
+    useful = base.positive | positive_touch | focus_active
     # A retired identity remains possible without promising a useful supplier.
     # Require every remaining focus meaning to retain that useful obligation.
     allowed = base.raw & permitted
     focus_strong = (allowed != 0) & ((allowed & ~focus_active) == 0)
-    strong_touch = jnp.any(touched_here & (strength[:, :, None, :] == 2), -1)
+    strong_touch = touch_strength == 2
     evidence = base.dependencies | touch_proof
     evidence |= jnp.where(
         ((touch != 0) | focus_here)[..., None], bits[:, None], 0

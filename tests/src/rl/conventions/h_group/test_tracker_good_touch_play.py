@@ -204,6 +204,9 @@ def test_rank_one_side_touch_produces_playable_useful_facts():
     # Rank-one literal possibilities cover five currently playable colors.
     # The yellow physical side card is concealed from its owner throughout.
     rank_ones = sum(1 << identity for identity in (0, 5, 10, 15, 20))
+    group = int(scenario.state.clues.count[0]) - 1
+    assert (scenario.state.clues.touch_masks[0, :, group, 1].tolist()
+            == [rank_ones] * 2)
     assert int(scenario.state.ready.support_masks[0, 0, 0, 1]) == rank_ones
     assert int(scenario.state.ready.good_touch_masks[0, 0, 0, 1]) == rank_ones
     assert scenario.state.ready.role_masks[0, 0, 0, 1].tolist() == [0] * 6
