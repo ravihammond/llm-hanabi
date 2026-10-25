@@ -1,4 +1,4 @@
-"""Describe another player's possible mistake without changing established facts."""
+"""Publish receiver interpretations through the ordinary canonical card notes."""
 
 import pytest
 
@@ -30,8 +30,8 @@ def _alice_cards(snapshot):
 
 
 @pytest.mark.jax
-def test_hidden_five_predicts_a_note_without_asserting_a_useful_card():
-    """Let Donald predict W5 while retaining the actual side's trash category."""
+def test_hidden_five_preserves_receiver_notes_through_every_adapter():
+    """Let Donald model a useful W5 without creating a separate prediction."""
     # Cathy can see Donald's W5 and therefore establish Alice's side as trash.
     runtime = runtime_for(5)
     runtime.reset(4)
@@ -45,24 +45,27 @@ def test_hidden_five_predicts_a_note_without_asserting_a_useful_card():
     advance_following(runtime, (1,))
     report = runtime.inspect()
     side, focus = _alice_cards(report.snapshot)[1:3]
-    assert side.get("predicted_note") == {"identities": ["W5"], "kind": "useful"}
-    assert side["observer_sees_trash"]
     assert side["meanings"]["trash"] == ["W1", "W2", "W3"]
-    assert side["meanings"]["good_touch"] == []
-    assert side["note_identities"] == []
+    assert side["meanings"]["good_touch"] == ["W5"]
+    assert side["note_identities"] == ["W5"]
     assert not side["known_trash"]
     assert format_card_note(side) == "p5"
     assert focus["meanings"]["play"] == focus["ready"]["play"] == ["W4"]
+    assert report.snapshot == runtime.snapshot()
+    for hand in report.snapshot["hands"]:
+        for card in hand["cards"]:
+            assert "predicted_note" not in card
+            assert "observer_sees_trash" not in card
 
-    # Terminal rows keep the owner's prediction distinct from visible truth.
+    # Terminal and live adapters read the same ordinary owner interpretation.
     row = next(row for row in report.beliefs
                if row["seat"] == 0 and row["hand_slot"] == 1)
     notes = {note["label"]: note["possibilities"] for note in row["notes"]}
-    assert notes["Predicted note (useful)"] == "W5"
-    assert notes["Observer sees trash"] == "yes"
+    assert notes["Good Touch"] == "W5"
+    assert not any("Predicted" in label or "Observer sees" in label for label in notes)
 
     # Donald repeats the white clue; Emily then discards. Alice's own view
-    # still knows the side is trash, without inheriting Donald's prediction.
+    # still knows the side is trash, without inheriting Donald's hidden-hand view.
     advance_following(runtime, (16, 0))
     snapshot = runtime.snapshot()
     assert snapshot["observer_seat"] == 0
@@ -74,8 +77,8 @@ def test_hidden_five_predicts_a_note_without_asserting_a_useful_card():
 
 @pytest.mark.jax
 def test_learning_the_hidden_five_reveals_the_original_trash_note():
-    """Replace Donald's unsupported prediction after he learns his own W5."""
-    # The same white clue first creates the mistaken foreign interpretation.
+    """Update Donald's modeled owner knowledge after he learns his own W5."""
+    # The same white clue first admits the uncertain foreign interpretation.
     runtime = runtime_for(5)
     runtime.reset(4)
     advance_following(runtime, WHITE_SIDE_PREFIX)

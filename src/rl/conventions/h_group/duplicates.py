@@ -161,7 +161,7 @@ def _additional_physical_copies(words, capacity, eligible, identity_bits):
 def project(support, raw, ground, positive, strong, dependencies, card_bits,
             hidden, owned, capacity, dead, source_masks, source_dependencies,
             required_mask, cohort_dependencies, reserved_mask, reserved_dependencies,
-            *, target_indices=None):
+            *, target_indices=None, touch_marked=None):
     """Project requested duplicate identities from shared source evidence.
 
     Args:
@@ -183,12 +183,17 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         reserved_mask: Independent completed-stack or same-clue useful guarantees.
         reserved_dependencies: Original reservation evidence [25, 2].
         target_indices: Requested card positions, or None for every card.
+        touch_marked: Accepted receiver-belief marks, without identity promises.
 
     Returns:
         Duplicate identity words in the requested target order.
     """
     # One target/source reduction excludes both self-donation and circular facts.
     sources = _sources(support, raw, ground, positive, strong, hidden, owned, dead)
+    # A visible clued copy still exists when its owner mistakenly believes it
+    # useful. This local duplicate witness never becomes a hidden certificate.
+    if touch_marked is not None:
+        sources = jnp.where(~hidden & touch_marked, ground, sources)
     evidence = jnp.where(hidden[:, None], dependencies, card_bits)
     better = jax.lax.population_count(source_dependencies).sum(-1) < jax.lax.population_count(evidence).sum(-1)
     replace = singleton(source_masks) & ((sources == 0) | better)
@@ -222,7 +227,11 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
     eligible = independent_physical[:, :, None] & hidden[None, :, None] & ~held
     extra = _additional_physical_copies(support, capacity, eligible, bits)
     needed = jnp.maximum(jnp.maximum(hidden_count, occupied_count), hidden_count + extra)
-    available = (hidden_count > 0) & (needed < capacity)
-    coverage = provenance.union(jnp.where(visible | available, bits, 0), axis=-1)
+    # Visible targets have already been subtracted from hidden capacity. Hidden
+    # targets need one additional physical copy beside every independent need.
+    target_hidden = hidden if target_indices is None else hidden[target_indices]
+    room = needed + target_hidden[:, None].astype(jnp.int32) <= capacity
+    available = (visible | (hidden_count > 0)) & room
+    coverage = provenance.union(jnp.where(available, bits, 0), axis=-1)
     target_ground = ground if target_indices is None else ground[target_indices]
     return coverage & target_ground & ~dead

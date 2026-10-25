@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority as public_authority
-from . import clue_sources, hsm_types, knowledge, literal, scope_records
+from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
 
 
 class ConditionedSupport(NamedTuple):
@@ -20,6 +20,7 @@ class ConditionedSupport(NamedTuple):
     original_supplier_readers: jax.Array | None
     original_required_masks: jax.Array
     feasible: jax.Array
+    simplified: jax.Array
 
 
 class ScopeQueue(NamedTuple):
@@ -185,7 +186,7 @@ def _compact_actor_queue(state, clue, original, pair, ledger):
 def _actor_owner_output(
     state, original, queue, words, feasible, literal_feasible
 ):
-    """Project one changed hand while preserving every original failure gate.
+    """Project one changed hand with the shared scope simplification policy.
 
     Args:
         state: Tracker state containing current card IDs and original clue
@@ -199,7 +200,7 @@ def _actor_owner_output(
             recipient/actor pair.
 
     Returns:
-        Owner-hand support and all-scope feasibility with every gate applied.
+        Owner support, physical feasibility and temporary simplification flags.
     """
     # Begin with the changed recipient, then reapply the original whole-view
     # checks before returning only the owner hands callers consume.
@@ -230,18 +231,22 @@ def _actor_owner_output(
     consistent = consistent.at[index].set(changed_consistent)
     all_feasible &= ~retained[..., None] | consistent
 
-    # A foreign owner cannot borrow a failed SELF view, even when SELF has
-    # no occupied cards left to trigger the consistency check above.
-    own = (queue.games, queue.columns, queue.observers)
-    all_feasible &= all_feasible[own][..., None]
+    # Use the same SELF dependency closure as full-observer preparation. Its
+    # physical baseline is already available, so no extra graph is needed.
+    simplified = scope_recovery.decisions(
+        original.simplified, ~all_feasible, jnp.all(ordinary, -1),
+        original.observer_ids)
 
     # Publish only the hands callers consume after all scope gates agree.
     hand = state.hand_card_ids.shape[-1]
     output = knowledge._owner_hands(original.support, hand)
     changed = jnp.take_along_axis(words, queue.indices[..., :hand], -1)
     output = output.at[index].set(changed)
-    permitted = ~retained[..., None] | all_feasible
-    return jnp.where(permitted[..., None], output, 0), all_feasible
+    ground = jnp.take_along_axis(queue.inputs.ground, queue.indices[..., :hand], -1)
+    grounded = original.physical.grounded_masks.at[index].set(ground)
+    output = jnp.where(simplified[..., None], grounded, output)
+    feasible = all_feasible | simplified
+    return jnp.where(feasible[..., None], output, 0), feasible, simplified
 
 
 def _condition_actor(state, authority, clue, original):
@@ -263,13 +268,15 @@ def _condition_actor(state, authority, clue, original):
         state, authority, clue, original
     )
     queue = _compact_actor_queue(state, clue, original, pair, ledger)
-    words, proof, _ = _replay_actor(original, queue, state.clues)
+    words, proof, _, simplified = _replay_actor(original, queue, state.clues)
     words, _, feasible = _match_actor(original, queue, words, proof)
-    support, feasible = _actor_owner_output(
-        state, original, queue, words, feasible, literal_feasible
+    support, feasible, simplified = _actor_owner_output(
+        state, original, queue, words, feasible & ~simplified, literal_feasible
     )
     return ConditionedSupport(
-        support, None, None, state.ready.required_masks, feasible
+        support, None, None,
+        scope_recovery.clear(state.ready.required_masks, simplified), feasible,
+        simplified
     )
 
 
@@ -460,7 +467,7 @@ def _replay_stages(original, queue, bank):
         bank: Unchanged original convention records.
 
     Returns:
-        Queued support, proof and certificate pools after four exact stages.
+        Support, proof, certificates and simplifications after four stages.
     """
     # Start from the same unary premises as a full preparation, never its final
     # answer: adding four rounds to the final answer would change semantics.
@@ -477,14 +484,14 @@ def _replay_stages(original, queue, bank):
     # Unchanged observers borrow their prepared ordinary evidence. Only the
     # changed SELF frame needs new counts; owned positions are fixed geometry.
     ordinary_sources = _choose_self(changed, changed_counts, frozen_counts)
+    physical = jnp.all(original.physical.feasible, -1)
 
     def stage(current, number):
         """Advance changed SELF before every affected foreign reader uses it.
 
         Args:
-            current: Queued support, dependencies, and certificates from the
-                prior
-                stage.
+            current: Queued support, dependencies, certificates and
+                simplifications from the prior stage.
             number: Zero-based stage selecting the matching saved original SELF
                 facts.
 
@@ -493,35 +500,40 @@ def _replay_stages(original, queue, bank):
         """
         # Advance changed SELF first. Each foreign reader then imports either
         # that result or its own original SELF result from this same stage.
-        previous, proof, sources = current
+        previous, proof, sources, simplified = current
         own, own_proof, candidate = _advance(
             previous[:, :1], proof[:, :1], self_queue, bank, original.geometry)
         own_sources = clue_sources.choose(
             knowledge.select_inputs(sources, (slice(None), slice(0, 1))),
             candidate, require_same=False)
-        frozen = original.self_support[number, foreign.games, foreign.columns]
-        frozen_proof = original.self_dependencies[
-            number, foreign.games, foreign.columns]
-        inputs = jnp.where(changed[..., None], own, frozen)
-        input_proof = jnp.where(
-            changed[..., None, None], own_proof, frozen_proof)
+        own, own_proof, own_sources, own_simplified = scope_recovery.stage(
+            own, own_proof, own_sources, self_queue.inputs,
+            simplified[:, :1], physical)
+        inputs, input_proof = _choose_self(changed, (own, own_proof), (
+            original.self_support[number, foreign.games, foreign.columns],
+            original.self_dependencies[number, foreign.games, foreign.columns]))
         frozen_sources = knowledge.select_inputs(
             original.self_sources, (number, foreign.games, foreign.columns))
         inputs_sources = _choose_self(changed, own_sources, frozen_sources)
         previous_sources = knowledge.select_inputs(
             sources, (slice(None), slice(1, None)))
-        words, evidence, foreign_sources = _advance_foreign(
-            (previous[:, 1:], proof[:, 1:], previous_sources), foreign, bank,
-            inputs, input_proof, inputs_sources, owned, ordinary_sources,
+        foreign_simplified = simplified[:, 1:] | (changed & own_simplified)
+        counts = scope_recovery.clear_sources(
+            ordinary_sources, changed & own_simplified)
+        words, evidence, foreign_sources, foreign_simplified = _advance_foreign(
+            (previous[:, 1:], proof[:, 1:], previous_sources, foreign_simplified),
+            foreign, bank, inputs, input_proof, inputs_sources, owned, counts, physical,
             original.geometry)
         sources = jax.tree.map(
             lambda left, right: jnp.concatenate((left, right), 1),
             own_sources, foreign_sources)
         return (jnp.concatenate((own, words), 1),
-                jnp.concatenate((own_proof, evidence), 1), sources), None
+                jnp.concatenate((own_proof, evidence), 1), sources,
+                jnp.concatenate((own_simplified, foreign_simplified), 1)), None
 
+    simplified = original.simplified[queue.games, queue.columns, queue.owners]
     return jax.lax.scan(
-        stage, (words, evidence, knowledge.empty_sources(words.shape)),
+        stage, (words, evidence, knowledge.empty_sources(words.shape), simplified),
         jnp.arange(4))[0]
 
 
@@ -534,13 +546,14 @@ def _advance_foreign(
     own_sources,
     owned,
     ordinary_sources,
+    physical,
     geometry=None,
 ):
     """Replay one foreign phase using its exact original or changed SELF stage.
 
     Args:
-        current: Foreign support, dependencies, and source certificates to
-            advance.
+        current: Foreign support, dependencies, certificates and simplifications
+            to advance.
         queue: Affected scopes with their original indices and matching
             premises.
         bank: Immutable original clue records for the current games.
@@ -550,13 +563,14 @@ def _advance_foreign(
         owned: Positions belonging to the SELF hand being imported.
         ordinary_sources: Count-source certificates from immutable SELF
             premises.
+        physical: Whether each game's original physical frames are possible.
         geometry: Optional prepared original-card positions and route metadata.
 
     Returns:
-        Foreign support, dependencies, and sources after this exact stage.
+        Foreign support, dependencies, sources and simplifications for this stage.
     """
     # Both actor-only and full-observer overlays call this same rule producer.
-    words, evidence, sources = current
+    words, evidence, sources, simplified = current
     sources = knowledge.import_self_sources(
         sources, own_sources, owned, ordinary_sources
     )
@@ -564,11 +578,9 @@ def _advance_foreign(
     words, evidence, candidate = _advance(
         words, evidence, queue, bank, geometry
     )
-    return (
-        words,
-        evidence,
-        clue_sources.choose(sources, candidate, require_same=False),
-    )
+    sources = clue_sources.choose(sources, candidate, require_same=False)
+    return scope_recovery.stage(
+        words, evidence, sources, queue.inputs, simplified, physical)
 
 
 def _replay_actor(original, queue, bank):
@@ -581,7 +593,7 @@ def _replay_actor(original, queue, bank):
         bank: Immutable original clue records for the current games.
 
     Returns:
-        Recipient support, dependencies, and sources after all four stages.
+        Recipient support, dependencies, sources and simplifications after four stages.
     """
     # No new SELF inference is introduced by a clue to another player's hand.
     words = queue.inputs.raw & queue.inputs.ground
@@ -592,13 +604,14 @@ def _replay_actor(original, queue, bank):
     ordinary_sources = knowledge.select_inputs(
         original.self_count_sources, (queue.games, queue.columns)
     )
+    physical = jnp.all(original.physical.feasible, -1)
 
     def stage(current, number):
         """Import this original stage before advancing the changed recipient.
 
         Args:
-            current: Recipient support, dependencies, and sources from the prior
-                stage.
+            current: Recipient support, dependencies, sources and simplifications
+                from the prior stage.
             number: Zero-based stage selecting the original actor SELF facts.
 
         Returns:
@@ -622,15 +635,17 @@ def _replay_actor(original, queue, bank):
             sources,
             owned,
             ordinary_sources,
+            physical,
             original.geometry,
         )
         return updated, None
 
-    initial = words, proof, knowledge.empty_sources(words.shape)
+    simplified = original.simplified[queue.games, queue.columns, queue.owners]
+    initial = words, proof, knowledge.empty_sources(words.shape), simplified
     return jax.lax.scan(stage, initial, jnp.arange(4))[0]
 
 
-def _match_final(original, queue, words, evidence):
+def _match_final(original, queue, words, evidence, simplified):
     """Match changed SELF before affected foreign frames read final SELF masks.
 
     Args:
@@ -638,9 +653,10 @@ def _match_final(original, queue, words, evidence):
         queue: Candidate affected-scope geometry.
         words: Candidate support after the fourth local stage.
         evidence: Candidate dependencies after that same stage.
+        simplified: Scope decisions already made during candidate deduction.
 
     Returns:
-        Exact final queued support, evidence and per-frame feasibility.
+        Final queued support, evidence, feasibility and simplification decisions.
     """
     # The same final SELF barrier serves both unchanged and changed observers.
     own_queue, foreign = _slice_queue(queue, slice(0, 1)), _slice_queue(
@@ -653,23 +669,32 @@ def _match_final(original, queue, words, evidence):
         own_queue.valid,
         own_queue.inputs.capacity,
     )
+    physical = jnp.all(original.physical.feasible, -1)
+    own, own_proof, _, own_simplified = scope_recovery.stage(
+        own, own_proof, None, own_queue.inputs, simplified[:, :1], physical,
+        ~own_feasible)
     frozen = original.support[foreign.games, foreign.columns, foreign.observers]
     frozen_proof = original.dependencies[
         foreign.games, foreign.columns, foreign.observers
     ]
     changed = foreign.observers == own_queue.observers
+    foreign_simplified = simplified[:, 1:] | (changed & own_simplified)
     inputs = jnp.where(changed[..., None], own, frozen)
     input_proof = jnp.where(changed[..., None, None], own_proof, frozen_proof)
-    words, evidence = _import_self(
-        words[:, 1:], evidence[:, 1:], foreign, inputs, input_proof
-    )
+    words, evidence, _, foreign_simplified = scope_recovery.stage(
+        words[:, 1:], evidence[:, 1:], None, foreign.inputs,
+        foreign_simplified, physical)
+    words, evidence = _import_self(words, evidence, foreign, inputs, input_proof)
     words, evidence, feasible = knowledge._match_jobs(
         words, evidence, foreign.indices, foreign.valid, foreign.inputs.capacity
     )
+    words, evidence, _, foreign_simplified = scope_recovery.stage(
+        words, evidence, None, foreign.inputs, foreign_simplified, physical, ~feasible)
     return (
         jnp.concatenate((own, words), 1),
         jnp.concatenate((own_proof, evidence), 1),
         jnp.concatenate((own_feasible, feasible), 1),
+        jnp.concatenate((own_simplified, foreign_simplified), 1),
     )
 
 
@@ -724,14 +749,14 @@ def _condition_context(state, authority, clue, original, physical, ledger):
         raw=jnp.broadcast_to(base.raw[:, :, None], ground.shape), ground=ground)
     if original.observer_ids.shape[1] == 1:
         queue = _actor_queue(state, original, inputs, clue)
-        words, evidence, sources = _replay_actor(original, queue, state.clues)
+        words, evidence, sources, simplified = _replay_actor(original, queue, state.clues)
         words, evidence, feasible = _match_actor(
             original, queue, words, evidence)
     else:
         queue = _queue(state, original, inputs, clue)
-        words, evidence, sources = _replay_stages(original, queue, state.clues)
-        words, evidence, feasible = _match_final(
-            original, queue, words, evidence)
+        words, evidence, sources, simplified = _replay_stages(original, queue, state.clues)
+        words, evidence, feasible, simplified = _match_final(
+            original, queue, words, evidence, simplified)
     retained = base.retained[queue.games, queue.columns]
     words = jnp.where(
         retained[..., None], words, queue.inputs.raw & queue.inputs.ground)
@@ -750,7 +775,8 @@ def _condition_context(state, authority, clue, original, physical, ledger):
     all_feasible &= ordinary_feasible[:, None, None]
     context = original._replace(
         physical=physical, base=base, inputs=inputs, support=support,
-        dependencies=proof, sources=combined_sources, feasible=all_feasible)
+        dependencies=proof, sources=combined_sources, feasible=all_feasible,
+        simplified=original.simplified.at[index].set(simplified))
     return knowledge.validate_context(context)
 
 
@@ -787,6 +813,7 @@ def condition_prepared(state, authority, clue, topology, original):
         knowledge._owner_hands(conditioned.support, topology.hand_size),
         readers,
         original_readers,
-        state.ready.required_masks,
+        scope_recovery.clear(state.ready.required_masks, conditioned.simplified),
         conditioned.feasible,
+        conditioned.simplified,
     )

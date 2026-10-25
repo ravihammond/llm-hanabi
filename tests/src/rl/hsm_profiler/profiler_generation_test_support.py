@@ -250,7 +250,7 @@ def reorder_boundary_cards(authority, state, seat: int, order: tuple[int, ...]):
     cached = {}
     for name in (
         "grounded_masks", "support_masks", "good_touch_masks", "duplicated_masks",
-        "role_masks", "ready_masks", "condition_flags",
+        "role_masks", "ready_masks", "condition_flags", "useful_copy_guaranteed",
     ):
         values = getattr(state.ready, name)
         cached[name] = values.at[:, :, seat].set(jnp.take(values[:, :, seat], slots, axis=2))

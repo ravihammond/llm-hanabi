@@ -55,8 +55,8 @@ def test_original_green_prompts_keep_their_order_and_readiness() -> None:
 
 
 @pytest.mark.jax
-def test_original_prompt_response_resolves_only_the_supported_three_meanings() -> None:
-    """Learn G3 and side B3 from the actual G1 response without early plays."""
+def test_original_prompt_response_preserves_possible_ordinary_explanations() -> None:
+    """Keep Emily's Three alternatives when Donald could have an ordinary play."""
 
     # Reset the genuine runtime independently; another test's selected answer
     # cannot become an accidental prerequisite for this response history.
@@ -69,8 +69,9 @@ def test_original_prompt_response_resolves_only_the_supported_three_meanings() -
     assert (focus["card_id"], side["card_id"]) == (30, 33)
     assert focus["meanings"]["play"] == ["G3", "B3"]
 
-    # The trusted original Prompt supplies the distinguishing evidence before
-    # its card leaves; both original Emily cards keep their own identities.
+    # Emily cannot see her own cards. Donald can, so those cards could remove
+    # his unsafe alternatives and permit an ordinary Green1 play. Its successful
+    # response therefore does not prove which Three explanation he followed.
     advance_following(runtime, (6,))
     after = runtime.inspect().snapshot
     assert after["boundary"] == 34
@@ -78,9 +79,9 @@ def test_original_prompt_response_resolves_only_the_supported_three_meanings() -
     learned_focus = after["hands"][4]["cards"][1]
     learned_side = after["hands"][4]["cards"][2]
     assert (learned_focus["card_id"], learned_side["card_id"]) == (30, 33)
-    assert learned_focus["meanings"]["good_touch"] == ["G3"]
-    assert learned_focus["meanings"]["play"] == ["G3"]
-    assert learned_side["meanings"]["good_touch"] == ["B3"]
+    assert learned_focus["meanings"]["good_touch"] == ["G3", "B3"]
+    assert learned_focus["meanings"]["play"] == ["G3", "B3"]
+    assert learned_side["meanings"]["good_touch"] == ["G3", "B3"]
 
     # Knowing either three does not complete its missing two on the fireworks.
     assert all(values == [] for card in (learned_focus, learned_side)
@@ -139,14 +140,17 @@ def test_refocusing_the_intermediate_green_keeps_the_completed_original_prefix()
     assert before["actions"][44]["violations"] is False
     advance_following(runtime, (44,))
 
-    # Giver, supplier-owner and focus-owner read their actual cached scopes.
+    # Donald knows his own response needed the Green chain. Other observers
+    # retain the possible ordinary explanation and both Three identities.
     # Refocusing original15 never advances the unplayed final Green3 itself.
+    expected_focus = {0: (1 << 12) | (1 << 22), 3: 1 << 12,
+                      4: (1 << 12) | (1 << 22)}
     for observer in (0, 3, 4):
         roles = runtime.state.ready.role_masks[0, observer]
         ready = runtime.state.ready.ready_masks[0, observer]
         assert int(roles[3, 0, 0]) == 1 << 11
         assert int(ready[3, 0, 0]) == 1 << 11
-        assert int(roles[4, 1, 0]) == 1 << 12
+        assert int(roles[4, 1, 0]) == expected_focus[observer]
         assert int(ready[4, 1, 0]) == 0
         first = original_stage(runtime.state, observer, 30, 12, 10)
         assert 32 in first["candidates"]

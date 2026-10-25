@@ -75,7 +75,8 @@ def _original_prefix_admission_inputs(case):
         visible=jnp.where(cards // 5 != 0, concrete, jnp.uint32(0)),
         gotten=(cards >= 5) & (cards < 10), good=zeros,
         roles=jnp.zeros((15, 6), jnp.uint32), ready=jnp.zeros((15, 3), jnp.uint32),
-        conditions=flags, restriction=jnp.full(15, (1 << 25) - 1, jnp.uint32),
+        conditions=flags, useful_copy_guaranteed=flags,
+        restriction=jnp.full(15, (1 << 25) - 1, jnp.uint32),
         touched=cards == 10, known_side=flags, duplicate=zeros,
         required=jnp.zeros(3, jnp.uint32), playable=jnp.uint32(playable),
         dead=jnp.uint32(dead), heights=jnp.full(5, int(dead != 0), jnp.int32),
@@ -135,7 +136,7 @@ def test_original_prompt_admission_consumes_each_card_and_preserves_frozen_reade
         tuple(1 << identity for identity in identities), (True,) * 5,
         tuple(int(count) for count in scope.capacity))
     assert physical.feasible
-    assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane)) is safe
+    assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane)[0]) is safe
 
     # The actual reader consumer restores the outer-hidden original windows.
     # Learning G1/W1 does not erase the four original safe-One colours, just as
@@ -299,7 +300,7 @@ def test_each_original_actor_prefix_keeps_its_local_red_constraint_and_physical_
     assert physical.feasible
     for original in attempts:
         lane = _original_actor_prefix_lane(original)
-        assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane))
+        assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane)[0])
         wrong = 5 if require_red else 0
         word = jnp.uint32(1 << wrong)
         changed = facts._replace(sources=facts.sources.at[original].set(word),
@@ -308,7 +309,7 @@ def test_each_original_actor_prefix_keeps_its_local_red_constraint_and_physical_
         counterexample = matching_oracle.support(
             tuple(changed.conditioned_sources[:10].tolist()), (True,) * 10, tuple(capacity))
         assert counterexample.feasible
-        assert not bool(jax.jit(connection_rules._prefix_safe)(changed, lane))
+        assert not bool(jax.jit(connection_rules._prefix_safe)(changed, lane)[0])
         assert lane.candidates[0].tolist() == [original, 9, -1, -1, -1]
         assert int(facts.support[original]) == 1082401
 

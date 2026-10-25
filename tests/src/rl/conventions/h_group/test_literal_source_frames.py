@@ -95,8 +95,8 @@ def test_explicit_literal_red_one_keeps_the_independent_yellow_source():
 
 
 @pytest.mark.jax
-def test_incompatible_visible_meaning_reports_failure_without_erasing_literal_cards():
-    """Expose a supplied Y2 meaning that contradicts original Bob5's literalY1."""
+def test_incompatible_visible_meaning_simplifies_without_erasing_literal_cards():
+    """Withdraw a supplied Y2 meaning that contradicts Bob5's literal Y1."""
     # Source grouped_omission_reuse34[infeasible] supplies an impossible visible
     # meaning. Only Alice's component record is inconsistent here; Bob retains
     # the independently valid Y1 record as an observer-isolation control.
@@ -105,13 +105,15 @@ def test_incompatible_visible_meaning_reports_failure_without_erasing_literal_ca
     assert scenario.state.hand_card_ids[0, :, 0].tolist() == [0, 5]
     assert scenario.state.literal_masks[0, (0, 5)].tolist() == [39, 32]
     assert scenario.state.clues.play_routes.identities[0, :, 0, 0].tolist() == [6, 5]
-    assert result.unresolved.tolist() == [True]
+    assert result.unresolved.tolist() == [False]
+    assert facts.simplified.tolist() == [[[True, True], [False, False]]]
 
     # Physical possibilities still come from real cards and literal inputs.
-    # The failed interpretation supplies no semantic permissions or negatives.
+    # Simplification retains them without supplying rejected semantic claims.
     assert int(facts.grounded_masks[0, 0, 0, 0]) == 39
     assert int(facts.grounded_masks[0, 0, 1, 0]) == 32
-    for field in ("support_masks", "good_touch_masks", "duplicated_masks",
+    assert facts.support_masks[0, 0].tolist() == facts.grounded_masks[0, 0].tolist()
+    for field in ("good_touch_masks", "duplicated_masks",
                   "role_masks", "ready_masks"):
         assert not bool(getattr(facts, field)[0, 0].any()), field
 
@@ -120,8 +122,8 @@ def test_incompatible_visible_meaning_reports_failure_without_erasing_literal_ca
     assert int(facts.role_masks[0, 1, 1, 0, 0]) == 32
     verdict = scenario.evaluate((5,))
     assert verdict.follows.tolist() == [[False]]
-    assert verdict.violations.tolist() == [[False]]
-    assert verdict.unresolved.tolist() == [[True]]
+    assert verdict.violations.tolist() == [[True]]
+    assert verdict.unresolved.tolist() == [[False]]
     assert verdict.capacity_overflow.tolist() == [[False]]
 
 

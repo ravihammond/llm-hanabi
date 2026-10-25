@@ -116,9 +116,6 @@ class ProfilerEvidence(NamedTuple):
         meaning_identities: The five admitted clue identity categories.
         observed_finesse_masks: Original SELF observation identity words by card.
         note_identities: Supported preferred compact card notes.
-        predicted_note_masks: Selected nonbinding owner-note identity words.
-        predicted_note_kinds: Useful, duplicated or trash prediction categories.
-        observer_sees_trash: Visible foreign cards that are publicly dead.
         completeness: Calculation status for every consumed field.
     """
 
@@ -157,9 +154,6 @@ class ProfilerEvidence(NamedTuple):
     meaning_identities: ClueMeaningMasks
     observed_finesse_masks: jax.Array
     note_identities: jax.Array
-    predicted_note_masks: jax.Array
-    predicted_note_kinds: jax.Array
-    observer_sees_trash: jax.Array
     completeness: ProfileCompleteness
 
 
@@ -229,9 +223,6 @@ def assemble_profile(answers, boundary):
         required_finesse_card_ids=boundary.required_finesse_card_ids,
         prioritized_finesse_card_id=boundary.prioritized_finesse_card_id,
         observed_finesse_masks=boundary.observed_finesse_masks,
-        predicted_note_masks=boundary.predicted_note_masks,
-        predicted_note_kinds=boundary.predicted_note_kinds,
-        observer_sees_trash=boundary.observer_sees_trash,
         note_identities=boundary.note_identities, completeness=complete)
     return ProfiledClassification(answers.classification, evidence)
 

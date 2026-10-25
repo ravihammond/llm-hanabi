@@ -13,7 +13,7 @@ from rl.conventions.h_group import (
     records, save_rules,
 )
 from rl.conventions.h_group.rule_hierarchy import RuleKind
-from tests.src.rl.conventions.h_group import scenario_support
+from tests.src.rl.conventions.h_group import record_support, scenario_support
 from tests.src.rl.hsm_profiler.profiler_generation_test_support import catalogue_for
 
 
@@ -37,13 +37,15 @@ def original_diagnostic_context(active):
     words = jnp.zeros((1, 3, 3, 5), jnp.uint32)
     support = conditioning.ConditionedSupport(
         words, words, words, jnp.zeros((1, 3, 3), jnp.uint32),
-        jnp.ones((1, 3), jnp.bool_))
+        jnp.ones((1, 3), jnp.bool_), jnp.zeros((1, 3, 3), jnp.bool_))
+    ready = record_support.prepared_state(3).ready
     return clue_rules.ClueContext(
         clue, support, jnp.zeros((1, 3, 3, 5), jnp.bool_),
         jnp.zeros((1, 3, 3, 5), jnp.bool_), words,
         jnp.zeros((1, 3, 3, 5, 2), jnp.uint32),
         jnp.asarray(((0, 4, 1),), jnp.int32), jnp.zeros((1,), jnp.uint32),
-        jnp.asarray(((1, 0, 2),), jnp.int32))
+        jnp.asarray(([3, 2, 2, 2, 1] * 5,), jnp.int32),
+        jnp.asarray(((1, 0, 2),), jnp.int32), ready, ready)
 
 
 def original_diagnostic_routes(mode, poison_column=0, poison_role=3):

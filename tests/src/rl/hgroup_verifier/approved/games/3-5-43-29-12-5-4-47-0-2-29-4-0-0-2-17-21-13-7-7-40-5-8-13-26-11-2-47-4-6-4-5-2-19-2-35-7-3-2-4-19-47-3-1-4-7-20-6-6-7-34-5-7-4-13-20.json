@@ -91604,9 +91604,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "R3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -96226,9 +96224,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "R3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -100015,7 +100011,8 @@
               "W4"
             ],
             "critical_save": [
-              "G4"
+              "G4",
+              "B4"
             ]
           }
         },
@@ -104927,7 +104924,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -105004,7 +105000,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -105470,7 +105465,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -105544,9 +105538,7 @@
                 "trash": [
                   "R2"
                 ],
-                "duplicated": [
-                  "R3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -105879,7 +105871,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -105953,7 +105944,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -106037,7 +106027,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4"
                 ]
               },
@@ -110043,7 +110032,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W3"
                 ]
@@ -114598,7 +114586,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -118871,7 +118858,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -122651,7 +122637,8 @@
             "five_save": [
               "R5",
               "Y5",
-              "G5"
+              "G5",
+              "B5"
             ]
           }
         },
@@ -127152,7 +127139,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -127230,7 +127216,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -127708,7 +127693,6 @@
                   "W1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -127783,9 +127767,7 @@
                 "trash": [
                   "R2"
                 ],
-                "duplicated": [
-                  "R3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -128225,7 +128207,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
                   "R4",
                   "W4"
                 ]
@@ -141110,7 +141091,8 @@
                 "good_touch": [
                   "R5",
                   "Y5",
-                  "G5"
+                  "G5",
+                  "B5"
                 ],
                 "play": [
                   "R5"
@@ -141120,7 +141102,8 @@
                 "five_save": [
                   "R5",
                   "Y5",
-                  "G5"
+                  "G5",
+                  "B5"
                 ],
                 "two_save": [],
                 "critical_save": [],
@@ -141139,7 +141122,8 @@
               "note_identities": [
                 "R5",
                 "Y5",
-                "G5"
+                "G5",
+                "B5"
               ],
               "literal_candidates": [
                 "R5",
@@ -212458,12 +212442,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3",
-                  "G4"
+                  "G3"
                 ],
                 "play": [
-                  "G3",
-                  "G4"
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -212483,8 +212465,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3",
-                "G4"
+                "G3"
               ],
               "literal_candidates": [
                 "G1",

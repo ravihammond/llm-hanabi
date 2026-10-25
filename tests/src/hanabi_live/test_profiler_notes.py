@@ -5,26 +5,28 @@ from copy import deepcopy
 import pytest
 
 
-@pytest.mark.parametrize(("kind", "identities", "expected"), (
-    ("useful", ["W5"], "p5"),
-    ("duplicated", ["R2"], "[trash][r2]"),
-    ("trash", ["W1"], "[trash][p1]"),
+@pytest.mark.parametrize(("meaning", "identities", "discardable", "expected"), (
+    ("good_touch", ["W5"], False, "p5"),
+    ("duplicated", ["R2"], True, "[trash][r2]"),
+    ("trash", ["W1"], True, "[trash][p1]"),
 ))
-def test_predicted_notes_use_their_own_disposition(kind, identities, expected):
-    """Format predicted beliefs independently of the observer's visible trash.
+def test_receiver_notes_use_the_canonical_disposition(
+    meaning, identities, discardable, expected,
+):
+    """Format receiver beliefs from the ordinary upstream card fields.
 
     Args:
-        kind: Upstream classification of the selected predicted interpretation.
-        identities: Its explicit predicted identity alternatives.
-        expected: Ordinary live-note syntax for that prediction.
+        meaning: Upstream classification of the receiver's interpretation.
+        identities: Its explicit current identity alternatives.
+        discardable: Upstream verdict that all possibilities are expendable.
+        expected: Ordinary live-note syntax for that canonical interpretation.
     """
     from hanabi_live.profiler_notes import format_card_note
 
-    # Seeing a dead card does not mean its owner believes that card is dead.
+    # The adapter presents the owner facts without reinterpreting visible cards.
     card = {
-        "meanings": {}, "note_identities": [], "known_trash": False,
-        "predicted_note": {"identities": identities, "kind": kind},
-        "observer_sees_trash": True,
+        "meanings": {meaning: identities}, "note_identities": identities,
+        "known_trash": discardable,
     }
     assert format_card_note(card) == expected
 

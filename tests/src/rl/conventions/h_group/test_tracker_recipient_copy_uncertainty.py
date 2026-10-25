@@ -31,7 +31,7 @@ def test_second_five_save_keeps_red_five_in_emilys_new_card():
     # The new Chop could be Red while the older Five is Yellow or Green.
     # Seeing the older physical R5 must not settle that choice for Emily.
     clue = next(row for row in before["actions"] if row["action_id"] == 47)
-    assert clue["meaning_identities"]["five_save"] == ["R5", "Y5", "G5"]
+    assert clue["meaning_identities"]["five_save"] == ["R5", "Y5", "G5", "B5"]
     assert clue["meaning_identities"]["delayed_play"] == ["R5"]
     assert game.advance(47) == {"follows": True, "violations": False}
     assert_runtime_complete(game)

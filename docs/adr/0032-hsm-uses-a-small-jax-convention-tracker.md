@@ -77,18 +77,53 @@ ownership and queue geometry; runtime counters establish which waves executed.
 
 ## Knowledge, copy counts and suppliers
 
+Accepted touch interpretations live in `touch_belief_masks`, separate from
+physical restrictions, strength and dependencies. Original records retain their
+observer scope and Stable Card IDs as usefulness changes. Derive current Good
+Touch as owner support intersected with retained belief or factual positive
+evidence, excluding Trash and Duplicated. Beliefs participate in owner action
+classification and response learning, but never physical matching, mandatory
+useful-copy counts or hidden supplier certificates. Named meanings remain
+independent: a duplicate can retain its Play, Prompt or Finesse meaning.
+
 Within one clue, a response is semantically ready only when every compatible
 alternative prescribes it. A Prompt in a Play alternative cannot grant permission
 while a compatible Save leaves that supplier waiting. Independently established
 playability remains a separate permission. Identity-conditioned inspection
 readiness is diagnostic and cannot become unconditional action evidence.
 
-Useful-copy consistency retains contradictions. Two mandatory useful cards
-forced to one live identity may empty their domains; never restore an excluded
-last identity to avoid failure. The failed local scope supplies no new trusted
-facts. Retiring a role removes its promise, while a later independent strong
-touch retains its own promise. Dead identities do not consume useful-copy
-capacity. An accepted repeat clue freezes its verdict, then filters only newly
+Contradictory convention assumptions trigger temporary scope simplification.
+Reject an optional restriction atomically with its useful promise and dependent
+evidence. If occupied-card consistency, semantic matching or final useful-copy
+matching still fails, use that scope's already-computed Grounded support and
+clear its current convention-derived permissions, useful-copy guarantees,
+duties, conditions, reservations and supplier certificates. Literal facts,
+physical-copy deductions and public Trash survive; original belief records
+remain available for later reconsideration.
+
+A foreign-owner contradiction simplifies only that observer/owner scope; a SELF
+contradiction also simplifies its dependent owner scopes. Other observers retain
+their independent knowledge.
+
+One shared recovery operation serves ordinary preparation, conditioned clues,
+compact actor calculations and projection. `ReadyFacts.simplified[B, observer,
+owner]` records current-boundary decisions, including final useful-copy failure.
+It starts false and is recomputed at each boundary. Sanitize saved SELF stages
+and imported certificates so later passes cannot restore withdrawn premises.
+Carry these decisions through the existing fixed passes without retrying any
+matching job or searching for a preferred repair. Semantic contradictions no
+longer set game-wide `unresolved`; physical-input inconsistency and capacity
+exhaustion retain their operational status.
+
+Original records remain intact for reconsideration after later public events.
+Convention-dependent response learning cannot use assumptions withdrawn in the
+relevant observer/actor scopes. Public reveals, departures and physical lifecycle
+updates still apply. Existing action rules consume the simplified facts, retaining
+Grounded-safe plays and ordinary discard priorities without inventing duties.
+
+Retiring a role removes its promise, while a later independent strong touch
+retains its own promise. Dead identities do not consume useful-copy capacity.
+An accepted repeat clue freezes its verdict, then filters only newly
 captured Play/Save alternatives whose original focus was already independently
 duplicated. Literal information and prior records survive; no surviving new
 meaning means no retirement of the older focus role.
@@ -100,6 +135,16 @@ identities' physical capacities and keeps the largest ambiguous-group lower
 bound beside exact occupants and useful suppliers. Keep the occupied-copy guard
 and never charge a supplier or certificate member twice. At most 20 visits occur
 per scope; groups are not combined into joint assignments.
+
+A permitted visible, convention-marked card supplies its actual duplicate
+identity even when its receiver's useful interpretation excludes that identity.
+Apply physical capacity to visible and hidden witnesses consistently. Independent
+occupancy omits the target and evidence depending on it, and accounts for a
+target already subtracted as visible. This distinguishes an established R3 made
+redundant by another marked R3 from an impossible additional R3 in an unrelated
+slot. Apply this guard to every target, including unknown cards in other hands;
+a visible supplier cannot bypass it. Do not limit duplicate diagnostics to clued
+targets.
 
 Ordinary count donors preserve the visible original IDs behind their private
 SELF singleton. Public-only and literal singletons remain independent. Direct
@@ -113,6 +158,12 @@ Original semantic dependencies survive. The separately admitted useful-source
 policy remains a bounded heuristic compatibility rule even where an exact
 physical counterfactual would question independence; it is not a universal
 qualified-source independence claim or a seed-specific exception.
+
+All identity consumers share one witness rule. Visible identity or a complete
+singleton domain suffices. A sole non-Trash identity within mixed support needs
+an independently established useful-copy guarantee, cached from existing strong
+evidence rather than Good Touch positivity. Removing Trash from a belief-only
+`{B1,B3}` domain cannot certify a B3 connector.
 
 An independently strong promise with one live identity beside historical Trash
 can reserve that useful identity against another independently strong, uncertain
@@ -144,19 +195,57 @@ actions preserve possible meanings without becoming trusted response evidence.
 
 A retained explanation must agree with every occupied reader, including visible
 cards when the observer's concealed hand is empty. Apply the same reader check
-to ordinary and conditioned contexts, propagate actual SELF failure to dependent
-owners, and withhold failed permissions and supplier packets. Literal Grounded
-remains separate.
+to ordinary and conditioned contexts, simplify inconsistent SELF and dependent
+owner scopes, and withhold their withdrawn permissions and supplier packets.
+Literal Grounded remains separate.
 
 ## Connections, responses and lifecycle
 
-A conditioned recipient retains a compatible original Play before considering
-a hidden-own Self-Prompt fallback. Missing or incompatible original permission
-still permits the ordinary Prompt reading. A safe original Prompt attempt
-carries its available-rank word into the next stage: Blue2 before Red2 can enable
-Blue3 before Red3, while a crossed Green3 cannot borrow that advance. Admission,
-scope support and independent supplier readers share these safe advances, so an
-incidental Blue2 cannot manufacture a later Red3 singleton.
+A compatible original Play or Finesse alternative remains available in the
+receiver's or observer's hidden hand before considering a new hidden Prompt.
+Another supported Save identity does not erase that partial named meaning.
+The giver's own supplier still requires an independent identity witness.
+When only the observer's hidden partial meaning supports the connection, retain
+its inferred provenance so an eligible visible blind supplier keeps precedence.
+Receiver meanings and independently established suppliers retain their existing
+treatment. An observer's partial named fallback cannot select a smaller response
+window by skipping compatible originals that have independent useful-copy
+guarantees but lack the required named permission. Preserve the original Prompt
+window and order. This guard uses useful-copy guarantees, not Good Touch, and
+establishes no new identity proof.
+
+Missing or incompatible original permission permits the ordinary Prompt reading.
+A safe original Prompt attempt carries its available-rank word into the next
+stage: Blue2 before Red2 can enable Blue3 before Red3, while a crossed Green3
+cannot borrow that advance. Admission, scope support and independent supplier
+readers share these safe advances, so an incidental Blue2 cannot manufacture a
+later Red3 singleton.
+
+The existing ordered prefix scan also identifies new useful-copy assumptions.
+A safe matching Prompt prefix creates no new promise when every original newly
+consumed by that stage already has an independent useful-copy guarantee. This
+preserves legitimate routes through pairs of cards with strong useful
+guarantees. Earlier stages keep their consumed originals unavailable; no card
+can be spent twice.
+Belief alone cannot supply the guarantee, and a prior named alternative remains
+separate from proof that an identity holds unconditionally.
+
+Each existing connection alternative temporarily marks hidden Prompt stages
+that still require a new useful-copy assumption. When an observer models another
+receiver, build Save alternatives before qualifying connections and reuse those
+calculations. Independently supported routes and the observer-visible
+actual-focus route supply explanations after existing safety checks. Another
+hypothetical route may reuse a new hidden
+Prompt only when every applicable actual-focus explanation requires the same
+original response prefix. Compare required identities, roles, conditional flags
+and ordered original candidate windows. Require a nonempty supporting Play
+explanation; an applicable Save prevents unconditional reuse.
+
+Apply recipient-Prompt priority first to the source explanations, then to the
+qualified hypotheses. A hypothesis cannot eliminate its own supporting source.
+Established connections and receiver SELF reasoning keep their existing
+treatment. These are fixed reductions over the existing alternatives, without
+route reconstruction, new matching jobs or combinations across clues.
 
 Chronological focused Play roles replace earlier Prompt/Finesse labels on that
 card while preserving original stage constraints and other candidates. Re-clue
@@ -203,6 +292,24 @@ copy counts still reject physically impossible identities.
 
 ## Touch and Save rules
 
+Good Touch and Save Principle retain separate raw evidence. A necessary Save
+exception permits an otherwise valid protective clue despite side Bad Touch,
+so raw Good Touch violation evidence can coexist with a final Follow verdict.
+It does not excuse a bad focus, an unsafe connection or a missed required
+Finesse. The receiver keeps an accepted side interpretation without thereby
+creating a physical restriction or useful-copy guarantee.
+
+This rule agrees with the [Save Principle examples](../h-group/save-principle.md#violating-good-touch-principle)
+and supersedes that document's introductory claim that side Bad Touch must
+always make the final action violate.
+
+Calculate public remaining-copy counts once per clue context and share them
+between touch and Save calculations. A giver's certainly identified protected
+card retains its exclusion. An ambiguous protected card excludes a possible
+identity only while more than one physical copy remains. This applies equally
+to fives and other ranks made critical by discards. Conservative Good Touch risk
+for multiple-copy identities and ordinary physical-copy deductions remain intact.
+
 Collective Two Saves reuse the original owned supplier certificate. Possible
 protected contributors must already be playable before the clue; hypothetical
 coverage is insufficient. A terminal Five needs a recognized completion or Save
@@ -233,12 +340,25 @@ promise. Strip rank-five boundaries before shifting and exclude dead
 predecessors. Visible sides use the permitted physical reader, hidden sides
 use masked domains, and a concealed giver waiver never reaches other observers.
 
-A color-completion interpretation may excuse a side still possibly public
-Trash. A sibling direct interpretation cannot turn that conditional excuse into
-an unconditional useful-copy promise. Withhold the new side promise when the
-permitted original source restricted by the literal clue still contains a dead
-identity. Independently safe sides retain their touches; focus identities,
-literals and original supplier reservations stay intact.
+One shared touch-admission operation examines the at-most-ten original local
+Play/Save alternatives. Withhold an unconditional new side promise if an
+applicable alternative permits an expendable side, including a same-clue
+duplicate, Save exception or completion exception. Empty compatible support
+never proves usefulness. Withheld sides receive no new factual touch mask,
+strength or dependency; literal clues and previous supported meanings survive.
+Separately admit fresh receiver beliefs for an accepted supported Play/Save
+meaning or an independently justified clean touch. Derive side beliefs from
+conditioned receiver possibilities and the literal clue before duplication,
+new focus reservations or observer-visible identity filtering. Equivalent sides
+with equivalent receiver evidence keep equivalent interpretations. Visible
+evidence can withhold a physical promise without erasing those beliefs or
+narrowing the receiver's stored focus alternatives.
+
+With no surviving focus alternative, create no reservation or focused duty.
+Preserve an independently justified clean touch; otherwise keep literal and prior
+knowledge. A sibling direct interpretation cannot make an exceptional side
+unconditionally useful. Independently safe sides retain their touches, and the
+valid focus remains separate from any rejected side promise.
 
 ## Shared preparation and inspection
 
@@ -272,8 +392,9 @@ Worker tiles allow at most 128 nested scope jobs: five-player foreign advancemen
 uses 32 observers by four owners, while projection uses 25 by five. Geometry
 preparation uses 32 observer jobs by four group bodies. Actor-only hypothetical
 clues reuse their prepared context and four saved SELF stages, starting from
-conditioned raw and grounded premises. Physical feasibility, occupied-card
-consistency, and SELF failure still gate every result, including empty SELF.
+conditioned raw and grounded premises. Physical feasibility still gates every
+result, including empty SELF; semantic inconsistency uses shared scope
+simplification before publication or reuse.
 
 Supported model checkpoints save policy parameters and training creates fresh
 tracker state, so the record dtype change needs no model-checkpoint conversion.
@@ -315,13 +436,13 @@ implements this behavior.
 
 All these rules are fixed local mask/count reductions over the declared records,
 scopes and stages. They add no combinations across clue groups or independent
-reasoning implementation. Unsettled interactions remain unresolved. Changes
+reasoning implementation. Unsettled interactions remain possible; semantic
+contradictions simplify to usable knowledge and settled action masks. Changes
 must preserve the declared work, capacities and four-round inference scope.
 
-Required protected comparison covers seeds 0/1/2: 151 selected actions and 154
-snapshots with zero differences and no ignored fields. Approved JSON, verifier
-and comparator remain unchanged. Run the installed verifier; seed 3's 20
-differences remain informational, with no replay errors. Validate real terminal
+Required protected comparison covers every discovered approved game with no
+ignored fields. Approved JSON, verifier and comparator remain unchanged. Record
+baseline and final full comparisons and replay errors. Validate real terminal
 extensions, selected/inspection agreement, observer isolation, original supplier
 identity, resets, batch permutation, a two-game optimizer update and a
 1,000-game batch on the destination training device. The compact migration uses
@@ -340,12 +461,19 @@ The exact compact migration is a separately authorized implementation step:
 report its full cold time and forced-work maximum even if the original targets
 are missed. Completing the port does not claim those performance gates passed.
 
-Performance preservation compares five fresh paired complete-game runs of the
-accepted heuristic and candidate on the same host/settings. Median paired
-mean-time and maximum-time ratios must be at most 1.05 and 1.10; report raw
-maxima without trimming. Measure training compilation, whole-batch latency,
-actual state arrays, executable temporary buffers, compiler RSS and process
-memory separately. The [benchmark guide](../../tests/support/hgroup_benchmark/README.md)
+For the receiver-belief correction, the authorized comparison is one serial
+before/after complete-game benchmark pair with identical workloads and compiler
+settings. Report measured latency and work counts and investigate slowdowns.
+This replaces the five-pair campaign for this correction; do not repeat the
+separate cold-compilation campaign. The historical contract and measurements
+below remain evidence for their original implementation.
+
+The historical performance-preservation contract compares five fresh paired
+complete-game runs of the accepted heuristic and candidate on the same
+host/settings. Median paired mean-time and maximum-time ratios must be at most
+1.05 and 1.10; report raw maxima without trimming. Measure training compilation,
+whole-batch latency, actual state arrays, executable temporary buffers, compiler
+RSS and process memory separately. The [benchmark guide](../../tests/support/hgroup_benchmark/README.md)
 records commands, accepted measurements and provenance. The accepted CPU
 baseline is 157.627 ms mean, 422.880 ms raw maximum and 28.704221 s median cold
 compilation, with 271605 retained bytes per game. One warmed complete

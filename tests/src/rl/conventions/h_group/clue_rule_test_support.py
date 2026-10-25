@@ -126,13 +126,15 @@ def _two_save_blocker_operation(players):
         shared = prospective.prepare_actor(
             state, boundary, legal & ~boundary.terminal, topology)
         clue = authority.decode_clue(shared.state, boundary, actions, legal, topology)
-        context = clue_rules._context(shared.state, boundary, clue, topology, shared.prepared)
-        touch = clue_rules._touch_values(shared.state, context)
-        immediate, future = clue_rules._direct_masks(shared.state, boundary, context)
+        context = clue_rules._context(shared.state, boundary, clue, topology,
+                                      shared.prepared, shared.original_ready)
+        candidate = shared.state.replace(ready=context.ready)
+        touch = clue_rules._touch_values(candidate, context)
+        immediate, future = clue_rules._direct_masks(candidate, boundary, context)
         inputs = clue_rules._connection_inputs(
-            shared.state, boundary, context, immediate | future, touch.known_side)
+            candidate, boundary, context, immediate | future, touch.known_side)
         masks = save_rules._two_blockers(
-            inputs, shared.original_ready, clue_rules._all_chop_slots(shared.state))
+            inputs, context.original_ready, clue_rules._all_chop_slots(candidate))
         return (masks & (jnp.uint32(1) << identity)) != 0
 
     return blocked

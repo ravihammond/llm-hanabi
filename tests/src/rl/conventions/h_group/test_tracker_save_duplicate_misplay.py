@@ -1,4 +1,4 @@
-"""Keep a necessary protective Save despite its foreseeable duplicate-side play."""
+"""Keep receiver play permissions separate from a Save's physical side promises."""
 
 import jax
 import jax.numpy as jnp
@@ -58,7 +58,7 @@ def _actual_protective_rank_two_before_cathys_response():
         Actual Cathy boundary with the accepted original protective clue.
     """
     # The giver sees the duplicate side. Save Principle preserves the necessary
-    # protection even though the receiver's useful B2 inference may misplay.
+    # protection without making the side's possible B2 unconditionally useful.
     game = _public_playable_blue_two_before_the_original_save()
     preview, diagnostic = clue_rule_test_support.inspect_clue(game, 26)
     facts = dict(zip(action_diagnostics.ACTION_FACT_NAMES, diagnostic.facts[0].tolist()))
@@ -77,16 +77,22 @@ def _actual_protective_rank_two_before_cathys_response():
 
 
 @pytest.mark.jax
-def test_necessary_save_keeps_the_receivers_foreseeable_duplicate_side_play():
-    """Freeze Following from receiver Good Touch before the actual R2 misplay."""
-    # The Blue2 is genuinely playable. Cathy's physical R2 cannot leak
-    # into her legitimate R2/B2 support or remove her independently useful B2.
+def test_necessary_save_preserves_the_receivers_mistaken_good_touch_play():
+    """Accept Cathy's ordinary Blue2 reading before revealing the actual Red2."""
+    # Blue2 is playable, but the necessary Save permits a duplicated R2 side.
+    # Cathy retains both physical identities without a useful-copy promise,
+    # while her receiver interpretation still regards the Blue2 as useful.
     game = _actual_protective_rank_two_before_cathys_response()
     assert int(game.authority.player_hands[0, 2, 1].argmax()) == 1
     assert int(game.authority.fireworks[0, 0].sum()) == 0
     assert int(game.authority.fireworks[0, 4].sum()) == 1
     assert int(game.state.literal_masks[0, 11]) == 2097154
     assert int(game.state.ready.support_masks[0, 2, 2, 1]) == 2097154
+    group = int(game.state.clues.count[0]) - 1
+    assert int(game.state.clues.save_routes.masks[0, 2, group]) & (1 << 6)
+    assert int(game.state.clues.touch_masks[0, 2, group, 1]) == 0
+    assert int(game.state.clues.touch_strength[0, 2, group, 1]) == 0
+    assert not bool(game.state.clues.touch_dependencies[0, 2, group, 1].any())
     report = game.inspect_cards()
     assert int(report.card_note_masks[0, 2, 1, CardNoteKind.DUPLICATED]) == 2
     assert int(report.card_note_masks[0, 2, 1, CardNoteKind.GOOD_TOUCH]) == 1 << 21
@@ -98,8 +104,8 @@ def test_necessary_save_keeps_the_receivers_foreseeable_duplicate_side_play():
     assert preview.follows.tolist() == [[True]]
     assert preview.violations.tolist() == [[False]]
 
-    # Public failure consumes the same original side, but cannot rewrite the
-    # pre-action permission into a violation after learning its real identity.
+    # Public failure consumes the same original side. The Follow verdict came
+    # from Cathy's knowledge and cannot be revised using the revealed identity.
     selected = game.advance(6)
     for name in ("follows", "violations", "capacity_overflow", "unresolved"):
         assert getattr(selected, name).tolist() == getattr(preview, name)[:, 0].tolist()

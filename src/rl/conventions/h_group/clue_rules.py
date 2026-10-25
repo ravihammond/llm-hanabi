@@ -9,16 +9,20 @@ import jax
 import jax.numpy as jnp
 
 from . import authority as public_authority
+from . import duplicates as duplicate_rules
 from . import (
     card_rules,
     conditioning,
     connection_rules,
     hsm_types,
+    identity_witness,
     prospective,
     provenance,
     records,
     save_rules,
+    scope_recovery,
     support_lanes,
+    touch_retention,
 )
 
 
@@ -33,7 +37,10 @@ class ClueContext(NamedTuple):
     witnesses: jax.Array
     focus_slots: jax.Array
     dead: jax.Array
+    remaining: jax.Array
     observer_ids: jax.Array
+    ready: hsm_types.ReadyFacts
+    original_ready: hsm_types.ReadyFacts
 
 
 class TouchFacts(NamedTuple):
@@ -103,19 +110,6 @@ def _contained(values, allowed):
     """
     # An empty failed domain never becomes proof by vacuous containment.
     return (values != 0) & ((values & ~allowed) == 0)
-
-
-def _singleton(values):
-    """Recognize one independently supported identity without choosing it.
-
-    Args:
-        values: Packed identity words.
-
-    Returns:
-        Boolean words containing exactly one set bit.
-    """
-    # Removing the lowest set bit empties exactly the singleton words.
-    return (values != 0) & ((values & (values - jnp.uint32(1))) == 0)
 
 
 def _target(values, clue):
@@ -217,15 +211,43 @@ def _sources(state, authority, clue, dead, readers, support, observer_ids):
     sources = jnp.where(visible, sources & physical[:, None, :, :], sources)
 
     # Foreign hidden possibilities do not establish what the giver actually saw.
-    live = sources & ~dead[:, None, None, None]
-    positive = (state.ready.good_touch_masks != 0)
-    positive |= jnp.any(state.ready.role_masks[..., :3] != 0, axis=-1)
-    witness = jnp.where(visible | _singleton(sources), sources,
-                        jnp.where(positive & _singleton(live), live, 0))
+    witness = identity_witness.witnessed(
+        sources, visible, dead[:, None, None, None],
+        state.ready.useful_copy_guaranteed)
     return sources, witness
 
 
-def _context(state, authority, clue, topology, prepared):
+def _candidate_facts(state, conditioned, original_ready):
+    """Withdraw original permissions rejected by the candidate calculation.
+
+    Args:
+        state: Original passed-response boundary with compact knowledge.
+        conditioned: Candidate support and its observer/owner simplifications.
+        original_ready: Frozen pre-pass knowledge used for priorities and Saves.
+
+    Returns:
+        Candidate state, frozen priorities, and coherent original source readers.
+    """
+    # A simplified candidate already contains its conditioned Grounded hand.
+    # Healthy scopes keep their original permissions and pre-pass priorities.
+    ground = jnp.where(conditioned.simplified[..., None],
+                       conditioned.support_masks, state.ready.grounded_masks)
+    ready = scope_recovery.ready(state.ready.replace(grounded_masks=ground),
+                                  conditioned.simplified)
+    # Withdrawing old meanings does not move new literal deductions backward
+    # in time: original readiness must retain the pre-clue Grounded domain.
+    original = scope_recovery.ready(original_ready, conditioned.simplified)
+    readers = conditioned.original_supplier_readers
+    if readers is not None:
+        # The final reader axis names the modeled owner whose old semantic
+        # traversal produced this packet. Replace that packet atomically.
+        readers = jnp.where(ready.simplified[:, :, None, None, :],
+                             conditioned.supplier_readers, readers)
+        conditioned = conditioned._replace(original_supplier_readers=readers)
+    return state.replace(ready=ready), original, conditioned
+
+
+def _context(state, authority, clue, topology, prepared, original_ready):
     """Prepare a narrow conditioned frame without manufacturing permissions.
 
     Args:
@@ -234,12 +256,14 @@ def _context(state, authority, clue, topology, prepared):
         clue: Public selected clue.
         topology: Static player and hand dimensions.
         prepared: Shared original observer frames for this operation.
+        original_ready: Frozen pre-pass priorities and Save readiness.
 
     Returns:
         Shared candidate facts retaining all original permission references.
     """
     # Literal conditioning changes both touched and untouched recipient cards.
     conditioned = conditioning.condition_prepared(state, authority, clue, topology, prepared)
+    state, original_ready, conditioned = _candidate_facts(state, conditioned, original_ready)
     ids = state.hand_card_ids
     positive = state.literal_positive[jnp.arange(ids.shape[0])[:, None, None],
                                       jnp.maximum(ids, 0)]
@@ -253,7 +277,9 @@ def _context(state, authority, clue, topology, prepared):
                                   state.ready.support_masks, prepared.observer_ids)
 
     return ClueContext(clue, conditioned, gotten, trash, sources, witnesses,
-                       _focus_slots(state, clue, gotten), dead, prepared.observer_ids)
+                       _focus_slots(state, clue, gotten), dead,
+                       card_rules.remaining_copies(authority), prepared.observer_ids,
+                       state.ready, original_ready)
 
 
 def _existing_counts(context):
@@ -285,13 +311,19 @@ def _recipient_useful(state, context):
     Returns:
         Useful recipient identities before masking known or excused side cards.
     """
-    # The giver's own protected uncertainty survives every observer's learning.
+    # An ambiguous protected card can collide with another useful copy only
+    # when two physical copies remain. A last copy instead resolves that old
+    # ambiguity; an independently certain protected identity remains excluded.
     clue = context.clue
     games = jnp.arange(context.gotten.shape[0])[:, None]
     observers = jnp.arange(context.gotten.shape[1])[None, :]
     giver_support = state.ready.support_masks[games, observers, clue.giver[:, None]]
     giver_gotten = context.gotten[games, observers, clue.giver[:, None]]
-    giver_possible = provenance.union(jnp.where(giver_gotten, giver_support, 0), axis=-1)
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    multiple = provenance.union(jnp.where(context.remaining > 1, bits, 0), -1)
+    excluded = jnp.where(duplicate_rules.singleton(giver_support), giver_support,
+                         giver_support & multiple[:, None, None])
+    giver_possible = provenance.union(jnp.where(giver_gotten, excluded, 0), axis=-1)
     useful = _target(context.conditioned.support_masks, clue)
     useful &= clue.identity_mask[:, None, None] & ~context.dead[:, None, None]
     return useful & ~_target(state.ready.duplicated_masks, clue) & ~giver_possible[..., None]
@@ -342,7 +374,10 @@ def _focus_has_pending_finesse(state, context):
     cards = state.hand_card_ids.reshape((batch, -1))
     positions = jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
     lookup = jnp.zeros((batch, observers, hsm_types.MAX_CARDS + 1), jnp.uint32)
-    words = state.ready.support_masks.reshape((batch, observers, -1))
+    # Retained original routes cannot revive a focus or supplier whose owner
+    # scope withdrew its convention assumptions during this candidate query.
+    words = jnp.where(state.ready.simplified[..., None], 0, state.ready.support_masks)
+    words = words.reshape((batch, observers, -1))
     lookup = lookup.at[games[..., None], columns[..., None], positions[:, None]].set(words)
     bank = state.clues
     routes = jax.tree.map(lambda value: value[games, context.observer_ids], bank.play_routes)
@@ -394,7 +429,7 @@ def _prepare_touch_inputs(state, context):
     covered = _contained(_target(context.conditioned.support_masks, clue),
                          context.dead[:, None, None] | reserved[..., None]
                          | _target(state.ready.duplicated_masks, clue))
-    redundant = (_singleton(reserved) & ((source & reserved) != 0)
+    redundant = (duplicate_rules.singleton(reserved) & ((source & reserved) != 0)
                  & jnp.any(side, axis=-1) & jnp.all(~side | covered, axis=-1))
     # Reserving the focus can excuse another possible copy of that identity.
     # It cannot turn unrelated Trash first learned from this clue into old Trash.
@@ -522,9 +557,7 @@ def _possible_save_masks(state, authority, context, future_masks, useful):
     useful_focus = jnp.take_along_axis(useful, focus, axis=-1)[..., 0]
 
     # Public copy counts rule out entire Save classes before any supplier work.
-    played = authority.fireworks.reshape((-1, 25)).astype(jnp.int32)
-    discarded = authority.discard_pile.sum(axis=1).reshape((-1, 25)).astype(jnp.int32)
-    remaining = jnp.asarray([3, 2, 2, 2, 1] * 5) - discarded - played
+    remaining = context.remaining
     identities = jnp.arange(25)
     rank = identities % 5
     heights = authority.fireworks.sum(axis=-1).astype(jnp.int32)
@@ -591,7 +624,8 @@ def _connection_inputs(state, authority, context, domain, known_side):
         _card_words(context.sources), _card_words(conditioned_sources), _card_words(visible),
         _card_words(context.gotten), _card_words(state.ready.good_touch_masks),
         _card_words(state.ready.role_masks), _card_words(state.ready.ready_masks),
-        _card_words(state.ready.condition_flags), _card_words(jnp.broadcast_to(restriction, shape)),
+        _card_words(state.ready.condition_flags), _card_words(state.ready.useful_copy_guaranteed),
+        _card_words(jnp.broadcast_to(restriction, shape)),
         _card_words(jnp.broadcast_to(touched, shape)), _card_words(jnp.broadcast_to(is_target & known_side[:, :, None], shape)),
         _card_words(state.ready.duplicated_masks), context.conditioned.original_required_masks,
         playable, dead, heights.astype(jnp.int32), _existing_counts(context))
@@ -620,7 +654,7 @@ def _protective_masks(state, context, connected, saved):
     focus += jnp.maximum(context.focus_slots, 0)
     source = _card_words(context.sources)
     others = jnp.arange(source.shape[-1]) != focus[..., None]
-    repeated = provenance.union(jnp.where(others & _singleton(source), source, 0), -1)
+    repeated = provenance.union(jnp.where(others & duplicate_rules.singleton(source), source, 0), -1)
     play = connected.recognized_masks & ~repeated
     on_chop = context.focus_slots == _chop_slots(state, context.clue)[:, None]
     return jnp.where(on_chop, saved.masks | play, 0)
@@ -689,15 +723,18 @@ def _minimum_value(context, connected, touch):
 def _interpret(state, authority, clue, topology, prepared, original_ready):
     """Run the same bounded clue rules for selected and hypothetical questions."""
     # Permission and duplicate facts remain those of the shared original bank.
-    context = _context(state, authority, clue, topology, prepared)
+    context = _context(state, authority, clue, topology, prepared, original_ready)
+    state = state.replace(ready=context.ready)
+    original_ready = context.original_ready
     touch_inputs = _prepare_touch_inputs(state, context)
     known_side, useful = _touch_sides(touch_inputs)
     immediate, future = _direct_masks(state, authority, context)
     inputs = _connection_inputs(state, authority, context, immediate | future, known_side)
-    connected = connection_rules.build(inputs)
     candidates, remaining = _possible_save_masks(state, authority, context, future, useful)
     saved = save_rules.build(candidates, clue, inputs, original_ready,
                              _all_chop_slots(state), remaining)
+    # Reuse the existing Saves when deciding what an observed clue requires.
+    connected = connection_rules.build(inputs, saved.masks)
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
                           prepared=touch_inputs)
     touch = _complete_touch(context, connected, touch)
@@ -727,127 +764,6 @@ def inspect_prepared(state, authority, action_ids, legal, topology, prepared, or
     return result.classification, result.minimum_value, diagnostics
 
 
-def _reservation(routes, saves, focus_ids):
-    """Intersect reserved identities and collect their original supplier proof."""
-    # Every admitted interpretation must reserve the same identity before a
-    # side card can exclude it. Save alternatives reserve only their focus.
-    identity = jnp.maximum(routes.identities, 0).astype(jnp.uint32)
-    words = jnp.uint32(1) << identity
-    prefix = ((jnp.uint32(1) << (identity % 5 + 1)) - 1) << (5 * (identity // 5))
-    chained = jnp.any(routes.stage_roles != 0, -1)
-    play = jnp.where(routes.alive, jnp.where(chained, prefix, words),
-                     jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
-    saved = jnp.uint32(1) << jnp.maximum(saves.identities, 0).astype(jnp.uint32)
-    saved = jnp.where(saves.alive, saved, jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
-    options = jnp.concatenate((play, saved), -1)
-    reserved = jax.lax.reduce(options, jnp.uint32(hsm_types.FULL_IDENTITY_MASK),
-                              jax.lax.bitwise_and, (options.ndim - 1,))
-
-    # Dependencies retain the entire original supplier set, not a narrowed side
-    # card or a replacement draw. A true side supplier remains a dependency.
-    candidates = routes.candidate_ids
-    member = routes.alive[..., None, None] & (routes.stage_roles[..., None] != 0)
-    bits = provenance.card_bits(jnp.where(member, candidates, -1))
-    dependencies = provenance.union(bits, axis=(-4, -3, -2))
-    dependencies |= provenance.card_bits(focus_ids)
-    return reserved, dependencies
-
-
-def _touch_strengths(context, masks, is_focus, trusted):
-    """Keep an uncertain old supplier from forcing another useful side copy.
-
-    Args:
-        context: Original observer-masked source domains and protected cards.
-        masks: Compatible newly learned touch identities [B, O, H].
-        is_focus: Original focus positions in those recipient hands.
-        trusted: Frozen clean-touch trust of the actual giver [B].
-
-    Returns:
-        Zero, weak positive evidence, or a mandatory useful-copy touch strength.
-    """
-    # A waiting higher-rank source can follow an independently known owned
-    # predecessor. Keep that original possibility beside a new side touch;
-    # unrelated protected uncertainty must not weaken a fresh useful promise.
-    games = jnp.arange(masks.shape[0])[:, None]
-    columns = jnp.arange(masks.shape[1])[None, :]
-    index = (games, columns, context.observer_ids)
-    original = jnp.where(context.gotten[index], context.sources[index], 0)
-    possible = provenance.union(original, axis=-1) & ~context.dead[:, None]
-    certain = provenance.union(jnp.where(_singleton(original), original, 0), -1)
-    certain &= ~context.dead[:, None]
-    waiting = (certain & ~jnp.uint32(support_lanes.FIVES)) << jnp.uint32(1)
-    possible &= waiting
-    # Only the observer's permitted side reader can overlap the pending rank.
-    # A broader recipient note never substitutes for a visible card identity.
-    sources = _target(context.sources, context.clue) & masks
-    overlapping_side = ~is_focus & ((sources & possible[..., None]) != 0)
-    strong = trusted[:, None, None] & ~overlapping_side
-    return jnp.where(masks != 0, jnp.where(strong, 2, 1), 0).astype(jnp.uint8)
-
-
-def _retained_touches(context, new, useful, focus_masks, trusted, accepted,
-                      routes, saves, completed):
-    """Retain each observer's compatible touch identities under frozen trust.
-
-    Args:
-        context: Original recipient and observer focus geometry.
-        new: Original newly touched flags [B, O, H].
-        useful: Candidate useful identities [B, O, H].
-        focus_masks: Accepted Play and Save focus alternatives [B, O].
-        trusted: Original giver clean-touch trust [B].
-        accepted: Frozen Follow admission flags [B, O].
-        routes: Accepted original Play alternatives and supplier reservations.
-        saves: Accepted original stage-free Save alternatives.
-        completed: Whether an original complete-stack meaning remains [B, O].
-
-    Returns:
-        Touch masks, strengths, dependencies, reservations, and side predictions.
-    """
-    # Clean touches narrow side cards independently of the focus's Play role.
-    slots = jnp.arange(new.shape[-1])
-    is_focus = slots == context.focus_slots[..., None]
-    domains = _target(context.conditioned.support_masks, context.clue)
-    domains &= jnp.where(is_focus, focus_masks[..., None], jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
-    domains = jnp.where(trusted[:, None, None], domains & useful,
-                        jnp.where((domains & context.dead[:, None, None]) != 0, 0, domains))
-    focus_ids = jnp.take_along_axis(context.clue.recipient_card_ids[:, None],
-        jnp.maximum(context.focus_slots, 0)[..., None], -1)[..., 0]
-    reserved, reserved_proof = _reservation(routes, saves, focus_ids)
-    reserving = new & accepted[..., None] & ~is_focus
-    reserving &= trusted[:, None, None] & completed[..., None]
-    reserved_masks = jnp.where(reserving, domains & reserved[..., None], 0)
-    domains &= ~jnp.where(reserving, reserved[..., None], 0)
-    reserved_proof = jnp.where((reserved_masks != 0)[..., None], reserved_proof[..., None, :], 0)
-    # Completion can waive a possibly dead side, so its direct sibling cannot
-    # promise that side unconditionally. Independently safe sides keep their touch.
-    original = _target(context.sources, context.clue) & context.clue.identity_mask[:, None, None]
-    possibly_dead = (original & context.dead[:, None, None]) != 0
-    waived = ~is_focus & completed[..., None] & (context.clue.kind == 0)[:, None, None]
-    waived &= possibly_dead
-    # Trust in the giver cannot override this observer's permitted evidence.
-    # A compatible word stays broad instead of copying the visible identity.
-    compatible = is_focus | ((domains & original) != 0)
-    eligible = new & accepted[..., None] & ~waived
-    masks = jnp.where(
-        eligible & compatible, domains, 0
-    ).astype(jnp.uint32)
-    strength = _touch_strengths(context, masks, is_focus, trusted)
-
-    # A foreign observer can predict a mistaken interpretation without storing
-    # it as physical evidence. Missing source information proves no such mistake.
-    foreign = context.observer_ids != context.clue.target[:, None]
-    predicted = jnp.where(
-        eligible & ~compatible & (original != 0) & foreign[..., None], domains, 0)
-
-    # Dependencies name original cards, so replacement draws cannot inherit them.
-    ids = jnp.maximum(context.clue.recipient_card_ids, 0)
-    bits = jnp.left_shift(jnp.uint32(1), (ids % 32).astype(jnp.uint32))
-    dependencies = jnp.stack((jnp.where(ids < 32, bits, 0),
-                              jnp.where(ids >= 32, bits, 0)), axis=-1)
-    dependencies = jnp.where((masks != 0)[..., None], dependencies[:, None, :, :], 0)
-    return masks, strength, dependencies, reserved_masks, reserved_proof, predicted
-
-
 def empty_plan(batch_size, topology):
     """Allocate neutral compact outputs for inactive clue worker jobs.
 
@@ -872,7 +788,7 @@ def empty_plan(batch_size, topology):
         accepted=jnp.zeros(observed, jnp.bool_), play_routes=records.empty_play_routes(observed),
         save_routes=records.empty_save_routes(observed),
         touch_masks=jnp.zeros(touched, jnp.uint32), touch_strength=jnp.zeros(touched, jnp.uint8),
-        predicted_touch_masks=jnp.zeros(touched, jnp.uint32),
+        touch_belief_masks=jnp.zeros(touched, jnp.uint32),
         touch_dependencies=jnp.zeros(touched + (2,), jnp.uint32),
         side_reserved_masks=jnp.zeros(touched, jnp.uint32),
         side_reserved_dependencies=jnp.zeros(touched + (2,), jnp.uint32),
@@ -891,7 +807,8 @@ def analyze(state, authority, action_ids, legal, topology):
 
     Returns:
         Frozen actual-giver classification and each observer's retained meanings.
-        Unsupported calculation families set unresolved and cannot create trust.
+        Unrecognized meanings retain literal knowledge; physical input failure
+        remains unresolved and cannot create trust.
     """
     # Decode public geometry once, then share one candidate support preparation.
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
@@ -905,7 +822,7 @@ def analyze(state, authority, action_ids, legal, topology):
     accepted = jnp.broadcast_to(classification.follows[:, None], connected.play_masks.shape)
     # A repeat clue may follow without promising another useful copy. Read the
     # original independent duplicate facts before learning anything from it.
-    duplicates = _target(shared.original_ready.duplicated_masks, clue)
+    duplicates = _target(context.original_ready.duplicated_masks, clue)
     duplicates = jnp.take_along_axis(
         duplicates, jnp.maximum(context.focus_slots, 0)[..., None], -1)[..., 0]
     routes = connected.routes.replace(alive=connected.routes.alive & accepted[..., None]
@@ -913,9 +830,9 @@ def analyze(state, authority, action_ids, legal, topology):
     save_routes = saved.routes.replace(alive=saved.routes.alive & accepted[..., None]
         & ((saved.routes.identity_masks & duplicates[..., None]) == 0))
     focus_masks = routes.masks | save_routes.masks
-    masks, strength, dependencies, reserved, reserved_proof, predicted = _retained_touches(
-        context, touch.new, touch.useful, focus_masks, trusted, accepted,
-        routes, save_routes, connected.completed_masks != 0)
+    masks, strength, dependencies, reserved, reserved_proof, beliefs = touch_retention.retain(
+        context, touch, focus_masks, trusted, accepted, routes, save_routes,
+        connected.completed_masks, _target(context.original_ready.duplicated_masks, clue))
     focus = jnp.take_along_axis(clue.recipient_card_ids[:, None, :],
                                 jnp.maximum(context.focus_slots, 0)[..., None], axis=-1)[..., 0]
     focus = jnp.where(clue.active[:, None], focus, -1)
@@ -925,6 +842,6 @@ def analyze(state, authority, action_ids, legal, topology):
         touched_card_ids=clue.touched_card_ids, focus_card_ids=focus,
         accepted=accepted, play_routes=routes, save_routes=save_routes,
         touch_masks=masks, touch_strength=strength, touch_dependencies=dependencies,
-        predicted_touch_masks=predicted,
+        touch_belief_masks=beliefs,
         side_reserved_masks=reserved, side_reserved_dependencies=reserved_proof,
         classification=classification, trusted_touch=trusted)

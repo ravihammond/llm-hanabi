@@ -1,4 +1,4 @@
-"""Keep independent outside evidence when recipient-only identity inputs fail."""
+"""Keep independent outside evidence when recipient interpretations simplify."""
 
 from functools import partial
 
@@ -68,8 +68,8 @@ def _retain_private_recipient_pairs(game):
 
 
 @pytest.mark.jax
-def test_recipient_hall_failure_preserves_independent_outside_evidence_without_new_trust():
-    """Keep the contradiction scoped while blocking unsupported learning."""
+def test_recipient_hall_failure_simplifies_without_erasing_outside_evidence():
+    """Keep a clue usable when the recipient's old private meanings conflict."""
     # The private constraints fit before Rank2. Independent actual Rank1
     # evidence remains positive, preventing blanket fact erasure from passing.
     game = _independent_outside_boundary()
@@ -86,24 +86,27 @@ def test_recipient_hall_failure_preserves_independent_outside_evidence_without_n
     assert clue.touched_card_ids.tolist() == [[5, 6, 7, -1, -1]]
     group = int(game.state.clues.count[0])
     selected = game.advance(16)
-    assert selected.follows.tolist() == selected.violations.tolist() == [False]
-    assert selected.unresolved.tolist() == [True]
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == [False]
+    assert selected.unresolved.tolist() == [False]
     assert selected.capacity_overflow.tolist() == [False]
-    assert game.state.clues.accepted[0, :, group].tolist() == [False, False]
-    assert not bool(game.state.clues.touch_strength[0, :, group].any())
+    assert game.state.clues.accepted[0, :, group].tolist() == [True, True]
 
     # Three contextual R2 cards cannot fit two copies. Ordinary card reasoning
     # remains possible, and the independent outside observer keeps its evidence.
     context = _CONTEXT_TWO(game.state, game.authority)
     assert bool(context.physical.feasible.all())
-    assert context.feasible.tolist() == [[[True, True], [False, False]]]
-    assert not bool(game.state.ready.support_masks[0, 1].any())
+    assert context.feasible.tolist() == [[[True, True], [True, True]]]
+    assert game.state.ready.simplified.tolist() == [[[False, False], [True, True]]]
+    assert (game.state.ready.support_masks[0, 1].tolist()
+            == game.state.ready.grounded_masks[0, 1].tolist())
     for name in names:
         assert getattr(game.state.ready, name)[0, 0, 0, 0].tolist() == outside[name], name
     assert int(game.state.hand_card_ids[0, 0, 0]) == 1
     assert not bool(game.state.ready.good_touch_masks[0, 1].any())
     assert not bool(game.state.ready.role_masks[0, 1].any())
     result = game.evaluate((5,))
-    assert result.follows.tolist() == result.violations.tolist() == [[False]]
-    assert result.unresolved.tolist() == [[True]]
+    assert result.follows.tolist() == [[False]]
+    assert result.violations.tolist() == [[True]]
+    assert result.unresolved.tolist() == [[False]]
     assert result.capacity_overflow.tolist() == [[False]]

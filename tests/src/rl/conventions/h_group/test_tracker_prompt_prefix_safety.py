@@ -803,15 +803,15 @@ def _original_identity_only_prefix_overlap(case):
 
 @pytest.mark.jax
 @pytest.mark.parametrize("case", ("first", "second", "both", "conflict"))
-def test_identity_only_prefix_overlaps_preserve_readers_or_report_an_explicit_conflict(case):
+def test_identity_only_prefix_overlaps_preserve_readers_or_simplify_conflicts(case):
     """Keep neutral original identities separate from duties and contradictions.
 
     Args:
         case: Retired identity focus on either candidate, both, or disjoint aliases.
     """
     # Source prefix_reader_overlap50 keeps identity-only focuses on existing
-    # prefix originals. Source route_prefixes118 requires failure only once an
-    # explicit shared unary intersection is empty, without deriving joint worlds.
+    # prefix originals. Disjoint retained identities require simplification
+    # without deriving joint worlds or changing the original clue records.
     before, after, boundary, original_group = _original_identity_only_prefix_overlap(case)
     topology = Topology.standard(2)
     contexts = [knowledge.prepare_context(state, boundary, topology)
@@ -849,8 +849,12 @@ def test_identity_only_prefix_overlaps_preserve_readers_or_report_an_explicit_co
         # disjoint retained identities. It claims no possible public admission.
         assert int(before.literal_masks[0, 0]) == (1 << 25) - 1
         assert int(contexts[1].base.raw[0, 0, 0]) == 0
-        assert contexts[1].feasible[0, 0].tolist() == [False, False]
-        for field in ("support_masks", "good_touch_masks", "duplicated_masks", "role_masks",
-                      "ready_masks", "condition_flags", "required_masks"):
+        assert contexts[1].feasible[0, 0].tolist() == [True, True]
+        assert results[1].ready.simplified.tolist() == [[[True, True], [False, False]]]
+        np.testing.assert_array_equal(results[1].ready.support_masks[0, 0],
+                                      results[1].ready.grounded_masks[0, 0])
+        for field in ("good_touch_masks", "duplicated_masks", "role_masks",
+                      "ready_masks", "condition_flags", "useful_copy_guaranteed",
+                      "required_masks"):
             assert not bool(getattr(results[1].ready, field)[0, 0].any())
-        assert results[1].unresolved.tolist() == [True]
+        assert results[1].unresolved.tolist() == [False]

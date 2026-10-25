@@ -123,6 +123,7 @@ def _first_candidates(routes, lookup):
     Returns:
         The first compatible original candidate and remaining count per stage.
     """
+    # Keep the original response order after absent or incompatible cards leave.
     ids = routes.candidate_ids
     remaining = _remaining_candidates(routes, lookup)
     first = jnp.argmax(remaining, axis=-1)
@@ -246,7 +247,7 @@ def _independent_play(state, before, game, observer, lookup, event, dead):
     """Keep possible ordinary explanations separate from the explained response.
 
     Args:
-        state: Original prepared facts and independently retained touch words.
+        state: Original prepared facts, touch restrictions and receiver beliefs.
         before: Public piles and permitted visible hands before the response.
         game: Game index of this response job.
         observer: Original observer whose explanation is being evaluated.
@@ -258,30 +259,42 @@ def _independent_play(state, before, game, observer, lookup, event, dead):
         Whether ordinary evidence prevents attributing the play to a response.
     """
     # Full semantic support can contain the very Finesse being explained. Start
-    # instead with ordinary Grounded, then meet only original stored touch words.
+    # instead with Grounded, then meet only retained factual touch restrictions.
     slot = jnp.maximum(lookup.slots[jnp.maximum(event.card_id, 0)], 0)
     domain = state.ready.grounded_masks[game, observer, event.actor, slot]
     bank = state.clues
     masks = bank.touch_masks[game, observer]
-    touched = bank.accepted[game, observer, :, None]
-    touched &= bank.touched_card_ids[game] == event.card_id
-    touched &= (event.card_id >= 0) & (masks != 0)
+    original = bank.accepted[game, observer, :, None]
+    original &= bank.touched_card_ids[game] == event.card_id
+    original &= event.card_id >= 0
+
+    # Optional touches rejected during preparation remain in the original
+    # records. They cannot erase an independently retained play explanation.
+    retained = state.ready.support_masks[game, observer, event.actor, slot]
+    touched = original & ((masks & retained) != 0)
     excluded = provenance.union(jnp.where(touched, ~masks, jnp.uint32(0)), (0, 1))
     domain &= ~excluded
-    positive = jnp.any(touched & (bank.touch_strength[game, observer] != 0))
+    factual_positive = touched & (bank.touch_strength[game, observer] != 0)
+    positive = provenance.union(jnp.where(factual_positive, masks, 0), (0, 1))
+
+    # Beliefs justify an ordinary play without restricting physical identity.
+    # Retain their original alternatives, rather than borrowing a narrowing
+    # from the very Prompt or Finesse whose necessity is being considered.
+    beliefs = bank.touch_belief_masks[game, observer]
+    positive |= provenance.union(jnp.where(original, beliefs, 0), (0, 1))
 
     # Duplicate alternatives can be ignored only after independent positivity
     # exists; identity knowledge by itself never manufactures that permission.
     known = (domain != 0) & ((domain & ~lookup.playable) == 0)
     duplicated = state.ready.duplicated_masks[game, observer, event.actor, slot]
-    useful = domain & ~(dead | duplicated)
+    useful = domain & positive & ~(dead | duplicated)
     blockers = useful & ~lookup.playable
     uncertain_counts = _possible_count_exhaustion(
         state, before, game, observer, event.actor, blockers)
 
     # A positive card may already be safely playable to its owner even when
     # this observer cannot see the cards that exclude its unsafe alternatives.
-    return known | (positive & ((useful & lookup.playable) != 0)
+    return known | (((useful & lookup.playable) != 0)
                     & ((blockers == 0) | uncertain_counts))
 
 
@@ -591,12 +604,21 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
             lookup.literal[game], lookup.ready[game, observer],
             lookup.priority[game, observer], lookup.playable[game])
         selected = jax.tree.map(lambda value: value[game], event)
+
+        # A Grounded-safe action can Follow without confirming withdrawn
+        # conventions in either the actor's SELF view or this observer's model.
+        usable = ~state.ready.simplified[game, observer, selected.actor]
+        usable &= ~state.ready.simplified[game, selected.actor, selected.actor]
+        trusted = trusted_follow[game] & usable
         routes, saves = _retain_explanations(state, before, game, observer, routes, saves,
-            facts, selected, trusted_follow[game], dead[game])
+            facts, selected, trusted, dead[game])
         routes = _establish_deferred(state, before, game, observer, routes, facts,
-                                      selected, trusted_follow[game])
+                                      selected, trusted)
+
+        # Only semantic nonresponse uses this gate. Public matching responses
+        # and original-card departures still advance their recorded progress.
         progress = _advance_routes(routes, state.clues.focus_card_ids[game, observer],
-                                    facts, selected, trusted_follow[game] | hypothetical)
+                                    facts, selected, (trusted_follow[game] | hypothetical) & usable)
         return progress, saves.alive
 
     result, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))

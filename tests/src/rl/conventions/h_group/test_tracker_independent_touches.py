@@ -50,13 +50,12 @@ def _independent_red_touch_context(strong):
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("strong,expected", ((False, True), (True, False)))
-def test_absent_focus_meanings_preserve_the_independent_original_touch(strong, expected):
-    """Retain weak evidence without inventing a second useful Red1.
+@pytest.mark.parametrize("strong", (False, True), ids=("weak-side", "conflicting-promises"))
+def test_absent_focus_meanings_preserve_the_independent_original_touch(strong):
+    """Keep independent weak evidence and simplify conflicting useful promises.
 
     Args:
         strong: Whether the new original touch makes another useful promise.
-        expected: Hand-worked compatibility beside the existing useful Red1.
     """
     # The source supplies independent touch premises, rather than a publicly
     # admissible G2 clue touching R1. Keep that distinction at the current seam.
@@ -66,6 +65,32 @@ def test_absent_focus_meanings_preserve_the_independent_original_touch(strong, e
     assert not bool(game.state.clues.save_routes.alive.any())
     assert context.base.raw[0, 0, :3].tolist() == [1, 1, 66]
     assert context.base.strong[0, 0, :3].tolist() == [True, strong, False]
-    assert bool(context.feasible[0, 0, 0]) is expected
-    assert context.support[0, 0, 0, :3].tolist() == (
-        [1, 1, 66] if expected else [0, 0, 0])
+    assert bool(context.physical.feasible.all())
+    assert bool(context.feasible.all())
+    assert bool(context.simplified[0, 0, 0]) is strong
+    assert context.support[0, 0, 0, :3].tolist() == [1, 1, 66]
+
+    # Impossible useful-copy promises withdraw together. Their physically
+    # possible original cards and immutable records still survive for later
+    # reconsideration; a rejected unrelated focus supplies no repair evidence.
+    result = knowledge.project_ready(context, game.state.clues, Topology.standard(2))
+    assert result.unresolved.tolist() == [False]
+    assert bool(result.ready.simplified[0, 0, 0]) is strong
+    if strong:
+        assert bool((context.support[0, 0, 0] == context.inputs.ground[0, 0, 0]).all())
+        assert not bool(context.dependencies[0, 0, 0].any())
+        assert not bool(context.sources.masks[0, 0, 0].any())
+        for field in ("good_touch_masks", "role_masks", "ready_masks", "required_masks"):
+            assert not bool(getattr(result.ready, field)[0, 0, 0].any())
+    else:
+        assert not bool(context.simplified.any())
+        # Each literal singleton independently supplies an R1, even though
+        # only one has a mandatory useful promise. Both can be duplicated
+        # without losing their retained positive evidence or requiring repair.
+        assert context.base.positive[0, 0, :2].tolist() == [1, 1]
+        assert result.ready.duplicated_masks[0, 0, 0, :2].tolist() == [1, 1]
+        assert result.ready.good_touch_masks[0, 0, 0, :2].tolist() == [0, 0]
+        assert not bool(result.ready.role_masks[0, 0, 0, :2].any())
+    assert game.state.clues.touch_masks[0, 0, :2, :2].tolist() == [[1, 0], [0, 1]]
+    assert game.state.clues.touch_strength[0, 0, :2, :2].tolist() == [
+        [2, 0], [0, 2 if strong else 1]]

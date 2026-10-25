@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance, records, workers
+from . import connection_qualification, identity_witness, provenance, records, workers
 
 
 class Inputs(NamedTuple):
@@ -32,6 +32,7 @@ class Inputs(NamedTuple):
     roles: jax.Array
     ready: jax.Array
     conditions: jax.Array
+    useful_copy_guaranteed: jax.Array
     restriction: jax.Array
     touched: jax.Array
     known_side: jax.Array
@@ -57,7 +58,13 @@ class Supplier(NamedTuple):
 
 
 class Lane(NamedTuple):
-    """Keep one complete focus identity and four ordered prerequisite stages."""
+    """Keep one route and temporary hidden assumptions outside retained records.
+
+    Attributes:
+        assumed: Hidden Prompt stages provisionally requiring a new useful-copy
+            promise. Prefix consumption clears flags backed by old guarantees;
+            the Prompt identity and response role themselves remain unchanged.
+    """
 
     identity: jax.Array
     valid: jax.Array
@@ -66,6 +73,7 @@ class Lane(NamedTuple):
     roles: jax.Array
     candidates: jax.Array
     conditional: jax.Array
+    assumed: jax.Array | bool = False
 
 
 class Result(NamedTuple):
@@ -133,10 +141,8 @@ def _witness(facts, restriction):
     # Literal restrictions may isolate a hidden guarantee without creating a role.
     domain = facts.sources & restriction
     visible = (facts.owners != facts.giver) & (facts.owners != facts.observer)
-    live = domain & ~facts.dead
-    positive = (facts.good != 0) | jnp.any(facts.roles[:, :3] != 0, axis=-1)
-    return jnp.where(visible | _singleton(domain), domain,
-                     jnp.where(positive & _singleton(live), live, 0))
+    return identity_witness.witnessed(
+        domain, visible, facts.dead, facts.useful_copy_guaranteed)
 
 
 def _established(facts):
@@ -156,8 +162,8 @@ def _established(facts):
                      jnp.where(_contained(facts.support, retained), retained, 0))
 
 
-def _recipient_supplier(facts, required, established, eligible):
-    """Find one owner whose old permission covers a conditioned supplier.
+def _retained_supplier(facts, required, established, eligible):
+    """Reuse a hidden owner's named alternative as a conditioned supplier.
 
     Args:
         facts: Original and conditioned observer-safe card words.
@@ -166,24 +172,42 @@ def _recipient_supplier(facts, required, established, eligible):
         eligible: Original protected non-focus candidate flags.
 
     Returns:
-        A possible established supplier, retaining its separate giver validity.
+        A compatible named supplier with separate giver validity and provenance.
     """
-    # Recipient alternatives can preserve a role without certifying the giver.
+    # Both hidden hands retain their original named alternatives even when
+    # another supported identity remains a Save. This creates no giver proof.
     retained = facts.roles[:, 0] | facts.roles[:, 2]
-    permission = established | jnp.where(facts.owners == facts.target, retained, 0)
     domain = jnp.where((facts.owners == facts.giver) | (facts.owners == facts.target),
                        facts.conditioned, facts.conditioned_sources)
     guarantee = jnp.where(facts.owners == facts.giver, _witness(facts, jnp.uint32((1 << 25) - 1)),
                           jnp.uint32((1 << 25) - 1))
-    choices = eligible & ((permission & domain & guarantee & required) != 0)
+    compatible = eligible & ((domain & guarantee & required) != 0)
+    own = facts.owners == facts.observer
+
+    # A partial named reading cannot skip another independently useful original
+    # in the observer's Prompt window. Keep that entire original response order;
+    # a receiver belief alone does not establish this competing useful promise.
+    useful = compatible & own & facts.useful_copy_guaranteed
+    preserve_prompt = jnp.any(useful & ((retained & required) == 0))
+    preserve_prompt &= facts.observer != facts.giver
+    hidden_owner = (facts.owners == facts.target) | (own & ~preserve_prompt)
+    permission = established | jnp.where(hidden_owner, retained, 0)
+    choices = compatible & ((permission & required) != 0)
     players = facts.required.size
     owner_choices = jnp.any(choices.reshape((players, -1)), axis=-1)
     unique = jnp.sum(owner_choices) == 1
     owner = jnp.argmax(owner_choices)
     candidates = _candidates(facts.cards[::-1], (choices & (facts.owners == owner))[::-1])
+
+    # A partial observer reading remains a hypothesis: an existing visible
+    # blind source can still take precedence. Recipient and independently
+    # established suppliers retain their original provenance.
+    inferred = unique & (owner == facts.observer) & (owner != facts.target)
+    inferred &= facts.observer != facts.giver
+    inferred &= ~jnp.any(choices & ((established & required) != 0))
     return Supplier(jnp.where(unique, 1, 0), candidates, jnp.bool_(False),
                      jnp.int32(0), jnp.bool_(False), jnp.bool_(False),
-                     jnp.zeros(players, jnp.bool_), jnp.bool_(False))
+                     jnp.zeros(players, jnp.bool_), inferred)
 
 
 def _preferred_owners(proven, collective, eligible, old_play, guaranteed):
@@ -283,10 +307,10 @@ def _clued_supplier(facts, identity, focus_identity):
     hidden = _candidates(facts.cards[::-1], (jnp.where(inferred_play, old_play, eligible) & own)[::-1])
     inferred = Supplier(jnp.where(inferred_play, 1, 2), hidden, jnp.bool_(False),
                          count, jnp.bool_(False), jnp.bool_(True), possible, jnp.bool_(True))
-    fallback = _recipient_supplier(facts, required, established, eligible)
+    fallback = _retained_supplier(facts, required, established, eligible)
     fallback = fallback._replace(owner_count=count, possible_owners=possible)
     # Preserve an already established Play's original recognition certificate.
-    # Otherwise an old compatible recipient Play takes precedence over a Prompt.
+    # Otherwise an old compatible hidden-owner Play precedes a new Prompt.
     use_inferred = infer & (count == 0) & (inferred_play | (fallback.role == 0))
     alternative = jax.tree.map(lambda a, b: jnp.where(use_inferred, a, b), inferred, fallback)
     resolved = jax.tree.map(lambda a, b: jnp.where(jnp.sum(preferred) == 1, a, b), direct, alternative)
@@ -367,9 +391,14 @@ def _lane(facts, identity):
     valid = (identity < 25) & (rank >= facts.heights[color]) & jnp.all(~active | (suppliers.role != 0))
     giver_valid = jnp.all(~active | suppliers.giver_valid)
     masks = jnp.where(active, jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32)), 0)
+    # Mark hidden Prompts provisionally. Ordered consumption later distinguishes
+    # old useful originals from newly promised useful copies. A visible blind
+    # replacement above has its own proof and clears this flag.
+    assumed = active & suppliers.inferred & (suppliers.role == 2)
     return Lane(safe.astype(jnp.int8), valid, giver_valid, masks,
                  jnp.where(active, suppliers.role, 0).astype(jnp.uint8),
-                 jnp.where(active[:, None], suppliers.candidates, -1), active & suppliers.conditional)
+                 jnp.where(active[:, None], suppliers.candidates, -1),
+                 active & suppliers.conditional, assumed)
 
 
 def _lower_fallback(facts, lanes):
@@ -384,6 +413,11 @@ def _lower_fallback(facts, lanes):
     """
     # Each lower identity has at most one prerequisite rank in any higher lane.
     focus = facts.cards[facts.focus]
+    # Neutral native lanes may omit inferred stages. Normalize that scalar
+    # default before mapping the same fixed lane operation over their arrays.
+    assumed = jnp.asarray(lanes.assumed, jnp.bool_)
+    assumed = assumed.reshape(assumed.shape + (1,) * (lanes.roles.ndim - assumed.ndim))
+    lanes = lanes._replace(assumed=jnp.broadcast_to(assumed, lanes.roles.shape))
 
     def attach(lane):
         """Copy the common fallback window only when every alternative agrees."""
@@ -400,7 +434,8 @@ def _lower_fallback(facts, lanes):
         roles = jnp.zeros(4, jnp.uint8).at[0].set(3)
         windows = jnp.full((4, 5), -1, jnp.int32).at[0].set(candidates)
         conditional = jnp.zeros(4, jnp.bool_).at[0].set(True)
-        replacement = Lane(lane.identity, lane.valid, jnp.bool_(True), masks, roles, windows, conditional)
+        replacement = Lane(lane.identity, lane.valid, jnp.bool_(True), masks,
+                           roles, windows, conditional, jnp.zeros(4, jnp.bool_))
         return jax.tree.map(lambda old, new: jnp.where(use, new, old), lane, replacement)
 
     return jax.vmap(attach)(lanes)
@@ -520,7 +555,7 @@ def _prefix_safe(facts, lane):
         lane: Complete candidate route with at most four rank stages.
 
     Returns:
-        Whether the route's original attempt order remains safe.
+        Route safety and per-stage flags for new hidden useful-copy promises.
     """
     # The giver keeps original self-knowledge while the recipient reads the clue.
     restored = jnp.where(facts.owners == facts.giver, facts.support,
@@ -528,11 +563,28 @@ def _prefix_safe(facts, lane):
                                    facts.conditioned, facts.conditioned_sources))
 
     def stage(carry, values):
-        """Check one rank before making it available to the next stage."""
+        """Check one rank before making it available to the next stage.
+
+        Args:
+            carry: Already consumed originals, unavailable ranks and safety.
+            values: Required identity, role, ordered candidates and provisional
+                hidden useful-copy assumption for this stage.
+
+        Returns:
+            Updated consumption and safety, plus this stage's new-promise flag.
+        """
+        # Earlier stages keep their original cards; this rank can consume only
+        # an available candidate that is safe in its own response order.
         consumed, unavailable, safe = carry
-        required, role, candidates = values
+        required, role, candidates, assumed = values
         prompt_used, prompt_ranks, prompt_safe = _prompt_prefix(
             facts, candidates, required, consumed, unavailable)
+        # Reusing an already useful original may infer its identity and Prompt
+        # role without promising another useful copy. Earlier stages have spent
+        # their originals; every newly attempted card needs its own guarantee.
+        used = prompt_used & ~consumed
+        already_promised = prompt_safe & jnp.any(used)
+        already_promised &= jnp.all(~used | facts.useful_copy_guaranteed)
         member = candidates[:, None] == facts.cards[None, :]
         eligible = member & ~consumed[None, :] & ((restored[None, :] & required) != 0)
         choices = jnp.any(eligible, axis=-1) & (candidates >= 0)
@@ -544,65 +596,23 @@ def _prefix_safe(facts, lane):
         unavailable = jnp.where(is_prompt, prompt_ranks, unavailable)
         stage_safe = jnp.where(is_prompt, prompt_safe, (role != 1) | found)
         safe &= (role == 0) | stage_safe
-        return (consumed, unavailable | required, safe), None
+        return (consumed, unavailable | required, safe), assumed & ~already_promised
 
     initial = jnp.zeros(facts.cards.shape, jnp.bool_), facts.dead, jnp.bool_(True)
-    (_, _, safe), _ = jax.lax.scan(stage, initial, (lane.masks, lane.roles, lane.candidates))
-    return safe
-
-
-def _honor_recipient_prompts(facts, lanes):
-    """Reserve a valid recipient Prompt before admitting a lower new focus.
-
-    Args:
-        facts: Original card protection and recipient ownership.
-        lanes: Complete focus interpretations that passed both safety checks.
-
-    Returns:
-        Interpretations preserving the connecting rank on its prompted card.
-    """
-    # A fresh focus cannot take the identity promised by its own older Prompt.
-    # Established retouches retain their previous independent Play permission.
-    older = facts.gotten & (facts.cards >= 0) & (facts.owners == facts.target)
-    older &= jnp.arange(facts.cards.size) != facts.focus
-    member = lanes.candidates[..., None] == facts.cards
-    present = (lanes.candidates >= 0) & jnp.any(member, axis=-1)
-    recipient = jnp.any(member & older, axis=-1)
-    owned = jnp.any(present, axis=-1) & jnp.all(~present | recipient, axis=-1)
-    prompt = (lanes.roles == 2) & ~lanes.conditional & owned
-    promised = provenance.union(jnp.where(prompt, lanes.masks, 0), axis=-1)
-    bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
-
-    def retain(reserved, values):
-        """Keep a higher explanation before reserving its connecting ranks.
-
-        Args:
-            reserved: Identities promised by surviving higher interpretations.
-            values: Focus bit, validity, recognition and Prompt identity word.
-
-        Returns:
-            Updated reservations and whether this interpretation survives.
-        """
-        # A rejected explanation cannot create a promise for a later decision.
-        bit, valid, recognized, promise = values
-        keep = valid & ((bit & reserved) == 0)
-        reserve = keep & recognized & ~facts.gotten[facts.focus]
-        return reserved | jnp.where(reserve, promise, 0), keep
-
-    # Focus identities arrive sorted; descending order honors the higher route
-    # first. This remains a fixed five-interpretation calculation per observer.
-    values = (bits[::-1], lanes.valid[::-1], lanes.giver_valid[::-1], promised[::-1])
-    _, retained = jax.lax.scan(retain, jnp.uint32(0), values)
-    return lanes._replace(valid=retained[::-1])
+    assumed = jnp.broadcast_to(lane.assumed, lane.roles.shape)
+    values = (lane.masks, lane.roles, lane.candidates, assumed)
+    (_, _, safe), assumed = jax.lax.scan(stage, initial, values)
+    return safe, assumed
 
 
 # Full-observer admission and actor-only questions share this scalar program.
 # Reuse its trace without changing the caller's bounded parallel worker queue.
 @jax.jit
-def _build_observer(*values):
+def _build_observer(saved_masks, *values):
     """Build five local focus alternatives and preserve rejected safety evidence.
 
     Args:
+        saved_masks: Existing admitted Save identities for this observer.
         *values: Array fields of one observer's immutable Inputs record.
 
     Returns:
@@ -617,30 +627,33 @@ def _build_observer(*values):
     lanes = _lower_fallback(facts, lanes)
     completed = jax.vmap(_completed, in_axes=(None, 0))(facts, lanes)
     stage_safe = jax.vmap(_stage_safe, in_axes=(None, 0, 0))(facts, lanes, completed)
-    prefix_safe = jax.vmap(_prefix_safe, in_axes=(None, 0))(facts, lanes)
+    prefix_safe, assumed = jax.vmap(_prefix_safe, in_axes=(None, 0))(facts, lanes)
     safe = stage_safe & prefix_safe
     bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
     unsafe = provenance.union(jnp.where(lanes.valid & ~safe, bits, 0), 0)
-    lanes = lanes._replace(valid=lanes.valid & safe)
-    lanes = _honor_recipient_prompts(facts, lanes)
+    lanes = lanes._replace(valid=lanes.valid & safe, assumed=assumed)
+    lanes = connection_qualification.qualify(facts, lanes, saved_masks)
     recognized = provenance.union(jnp.where(lanes.valid & lanes.giver_valid, bits, 0), 0)
     completed_mask = provenance.union(jnp.where(lanes.valid & completed, bits, 0), 0)
     return lanes, recognized, unsafe, completed_mask
 
 
-def build(inputs):
+def build(inputs, saved_masks=None):
     """Run bounded observer jobs and construct immutable original route records.
 
     Args:
         inputs: Inputs fields beginning with game and observer axes.
+        saved_masks: Admitted Save words, or no Save alternatives when omitted.
 
     Returns:
         Original PlayRoutes and compact masks for the shared clue classifier.
     """
     # Tile observers as homogeneous jobs; different games never share a frame.
     shape = inputs.domain.shape
+    if saved_masks is None:
+        saved_masks = jnp.zeros(shape, jnp.uint32)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in inputs]
-    result = workers.map_jobs(_build_observer, *queued)
+    result = workers.map_jobs(_build_observer, saved_masks.reshape(-1), *queued)
 
     def restore(value):
         """Restore the original game and observer coordinates after the tile."""

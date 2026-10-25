@@ -30,6 +30,7 @@ from . import (
     record_geometry,
     role_projection,
     scope_records,
+    scope_recovery,
 )
 
 
@@ -45,6 +46,7 @@ class BaseFacts(NamedTuple):
 
     raw: jax.Array
     positive: jax.Array
+    belief: jax.Array
     strong: jax.Array
     dependencies: jax.Array
     retained: jax.Array
@@ -65,6 +67,7 @@ class PreparedContext(NamedTuple):
     self_count_sources: clue_sources.SourceProofs
     feasible: jax.Array
     observer_ids: jax.Array
+    simplified: jax.Array
     geometry: record_geometry.GroupGeometry | None = None
 
 
@@ -83,24 +86,32 @@ def _add_group(base, group, cards, bits):
         flags.
     """
     # Stable IDs keep a replacement card outside its predecessor's promises.
-    accepted, focus, meanings, active, touched, masks, strength, evidence = (
+    accepted, focus, meanings, active, touched, masks, strength, evidence, beliefs = (
         group
     )
     focus_here = (cards[:, None, :] == focus[..., None]) & accepted[..., None]
     focus_here &= (focus >= 0)[..., None] & (meanings != 0)[..., None]
+    permitted = jnp.where(
+        focus_here, meanings[..., None], hsm_types.FULL_IDENTITY_MASK
+    )
     touched_here = cards[:, None, :, None] == touched[:, None, None, :]
     touched_here &= (touched[:, None, None, :] >= 0) & accepted[
         :, :, None, None
     ]
+    # Receiver beliefs survive exceptions that withhold a physical restriction.
+    belief = base.belief | provenance.union(
+        jnp.where(touched_here, beliefs[:, :, None, :], 0), -1)
     touched_here &= masks[:, :, None, :] != 0
+    # An extra touch cannot overturn earlier knowledge or its own valid focus.
+    # Admit its restriction, useful promise and proof together, or none of them.
+    touched_here &= (
+        masks[:, :, None, :] & (base.raw & permitted)[..., None]
+    ) != 0
     touch = provenance.union(
         jnp.where(touched_here, masks[:, :, None, :], 0), -1
     )
     touch_proof = provenance.union(
         jnp.where(touched_here[..., None], evidence[:, :, None, :, :], 0), -2
-    )
-    permitted = jnp.where(
-        focus_here, meanings[..., None], hsm_types.FULL_IDENTITY_MASK
     )
     permitted &= jnp.where(touch != 0, touch, hsm_types.FULL_IDENTITY_MASK)
     focus_active = jnp.where(focus_here, active[..., None], jnp.uint32(0))
@@ -124,6 +135,7 @@ def _add_group(base, group, cards, bits):
     return BaseFacts(
         allowed,
         useful,
+        belief,
         base.strong | strong_touch | focus_strong,
         evidence,
         retained,
@@ -152,6 +164,7 @@ def _base_facts(state, observer_ids):
     base = BaseFacts(
         raw,
         zeros,
+        zeros,
         zeros != 0,
         jnp.zeros(raw.shape + (2,), jnp.uint32),
         jnp.zeros((batch, observers), jnp.bool_),
@@ -165,6 +178,7 @@ def _base_facts(state, observer_ids):
         clues.touch_masks,
         clues.touch_strength,
         clues.touch_dependencies,
+        clues.touch_belief_masks,
     ]
     rows = [jnp.moveaxis(value[games, observer_ids], 2, 0) for value in fields]
     rows.insert(4, jnp.moveaxis(clues.touched_card_ids, 1, 0))
@@ -580,8 +594,8 @@ def scope_indices(observer_ids, players):
     return own, (games[..., None], columns[..., None], foreign)
 
 
-def _round(support, proof, sources, inputs, bank, games, observers,
-           observer_ids, ordinary_sources, geometry=None):
+def _round(support, proof, sources, simplified, inputs, bank, games, observers,
+           observer_ids, ordinary_sources, physical, geometry=None):
     """Advance SELF first, retaining the least-dependent source certificates.
 
     Args:
@@ -589,6 +603,7 @@ def _round(support, proof, sources, inputs, bank, games, observers,
             card.
         proof: Original-card dependencies behind the current support words.
         sources: Original supplier certificates aligned with these scopes.
+        simplified: Scope decisions carried from earlier deduction passes.
         inputs: Immutable card, literal, ownership, and capacity premises.
         bank: Immutable original clue records for the current games.
         games: Game indices aligned with the queued scopes.
@@ -596,10 +611,11 @@ def _round(support, proof, sources, inputs, bank, games, observers,
         observer_ids: Actual observer seats for the local observer columns.
         ordinary_sources: Count-source certificates from immutable SELF
             premises.
+        physical: Whether each game's ordinary physical frames are possible.
         geometry: Optional prepared original-card positions and route metadata.
 
     Returns:
-        Support, dependencies, and sources after one SELF-then-foreign round.
+        Support, dependencies, sources and simplifications after one round.
     """
     # Every foreign scope reads precisely this stage's SELF facts and sources.
     own_index, index = scope_indices(observer_ids, support.shape[2])
@@ -609,6 +625,10 @@ def _round(support, proof, sources, inputs, bank, games, observers,
         games[own_index], observers[own_index], geometry)
     own_sources = clue_sources.choose(
         select_inputs(sources, own_index), candidate, require_same=False)
+    own, own_proof, own_sources, own_simplified = scope_recovery.stage(
+        own, own_proof, own_sources, own_inputs, simplified[own_index], physical)
+    simplified = scope_recovery.close(
+        simplified.at[own_index].set(own_simplified), observer_ids)
     support, proof = (support.at[own_index].set(own),
                       proof.at[own_index].set(own_proof))
     sources = put_sources(sources, own_index, own_sources)
@@ -616,13 +636,18 @@ def _round(support, proof, sources, inputs, bank, games, observers,
         support[index], proof[index], own, own_proof, own_inputs.owned)
     previous = import_self_sources(select_inputs(sources, index),
         select_inputs(own_sources, (slice(None), slice(None), None)),
-        own_inputs.owned[:, :, None], ordinary_sources)
+        own_inputs.owned[:, :, None], scope_recovery.clear_sources(
+            ordinary_sources, own_simplified[..., None]))
     words, evidence, candidate = map_scopes(
         scope_records.advance, words, evidence, select_inputs(inputs, index),
         bank, games[index], observers[index], geometry)
-    sources = put_sources(sources, index, clue_sources.choose(
-        previous, candidate, require_same=False))
-    return support.at[index].set(words), proof.at[index].set(evidence), sources
+    candidate = clue_sources.choose(previous, candidate, require_same=False)
+    words, evidence, candidate, foreign_simplified = scope_recovery.stage(
+        words, evidence, candidate, select_inputs(inputs, index),
+        simplified[index], physical)
+    sources = put_sources(sources, index, candidate)
+    return (support.at[index].set(words), proof.at[index].set(evidence), sources,
+            simplified.at[index].set(foreign_simplified))
 
 
 def _semantic_scope(support, proof, indices, valid, capacity):
@@ -712,45 +737,57 @@ def _match_jobs(support, proof, indices, valid, capacity):
     )
 
 
-def _semantic_jobs(support, proof, hidden, capacity, observer_ids):
+def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical):
     """Match SELF before matching foreign scopes with its resulting knowledge.
 
     Args:
         support: Current convention-supported identity words for each scope
             card.
         proof: Original-card dependencies behind the current support words.
-        hidden: Occupied cards concealed from the observer or modeled owner.
-        capacity: Remaining physical copies for each of the 25 identities.
+        inputs: Immutable scope premises and existing Grounded support.
         observer_ids: Actual observer seats for the local observer columns.
+        simplified: Scope decisions retained through the four deduction passes.
+        physical: Whether each game's physical frames are possible.
 
     Returns:
-        Final support, dependencies, and feasibility after the SELF barrier.
+        Support, dependencies, feasibility and simplifications after matching.
     """
     # This final barrier uses exactly P graphs per observer, without re-solving.
     players = support.shape[2]
     own_index, foreign = scope_indices(observer_ids, players)
-    indices, valid = _semantic_geometry(support.shape, hidden, observer_ids)
+    indices, valid = _semantic_geometry(support.shape, inputs.hidden, observer_ids)
     own, own_proof, own_feasible = _match_jobs(
         support[own_index],
         proof[own_index],
         indices[own_index],
         valid[own_index],
-        capacity[own_index],
+        inputs.capacity[own_index],
     )
+    own, own_proof, _, own_simplified = scope_recovery.stage(
+        own, own_proof, None, select_inputs(inputs, own_index),
+        simplified[own_index], physical, ~own_feasible)
+    simplified = scope_recovery.close(
+        simplified.at[own_index].set(own_simplified), observer_ids)
     support = support.at[own_index].set(own)
     proof = proof.at[own_index].set(own_proof)
+    words, evidence, _, _ = scope_recovery.stage(
+        support[foreign], proof[foreign], None, select_inputs(inputs, foreign),
+        simplified[foreign], physical)
     words, evidence = _import_self(
-        support[foreign], proof[foreign], own, own_proof, hidden[own_index]
+        words, evidence, own, own_proof, inputs.hidden[own_index]
     )
     words, evidence, foreign_feasible = _match_jobs(
-        words, evidence, indices[foreign], valid[foreign], capacity[foreign]
+        words, evidence, indices[foreign], valid[foreign], inputs.capacity[foreign]
     )
+    words, evidence, _, foreign_simplified = scope_recovery.stage(
+        words, evidence, None, select_inputs(inputs, foreign),
+        simplified[foreign], physical, ~foreign_feasible)
     support = support.at[foreign].set(words)
     proof = proof.at[foreign].set(evidence)
     feasible = jnp.ones(support.shape[:-1], jnp.bool_)
     feasible = feasible.at[own_index].set(own_feasible)
     feasible = feasible.at[foreign].set(foreign_feasible)
-    return support, proof, feasible
+    return support, proof, feasible, simplified.at[foreign].set(foreign_simplified)
 
 
 def _owner_hands(words, hand):
@@ -836,30 +873,16 @@ def working_inputs(state, authority, base, ground, physical, observer_ids):
 
 
 def validate_context(context):
-    """Keep impossible SELF evidence from certifying dependent owner scopes.
+    """Simplify contradictory scopes before dependent owners consume them.
 
     Args:
         context: Completed ordinary or conditioned temporary reader scopes.
 
     Returns:
-        The same context with explicit failure and no failed retained support.
+        Physically usable scopes with inconsistent convention claims withdrawn.
     """
-    # Matching only fits concealed cards. An empty observer can still see a
-    # contradiction on another occupied card, so check those readers as well.
-    retained = context.base.retained[..., None]
-    occupied = context.inputs.cards >= 0
-    consistent = jnp.all(~occupied | (context.support != 0), axis=-1)
-    feasible = context.feasible & (~retained | consistent)
-
-    # Every modeled owner relies on this observer's SELF explanation, even if
-    # that empty hand has no card domain through which failure could be copied.
-    own, _ = scope_indices(context.observer_ids, context.support.shape[2])
-    feasible &= feasible[own][..., None]
-    permitted = ~retained | feasible
-    return context._replace(
-        support=jnp.where(permitted[..., None], context.support, 0),
-        feasible=feasible,
-    )
+    # Ordinary and conditioned calculations share the same recovery policy.
+    return scope_recovery.validate(context)
 
 
 # Selected clues and the next boundary reuse this compiled preparation body.
@@ -904,13 +927,14 @@ def prepare_context(state, authority, topology, observer_ids=None):
     ordinary_sources = self_count_sources(own_inputs)
     foreign_sources = select_inputs(
         ordinary_sources, (slice(None), slice(None), None))
+    physical_valid = jnp.all(physical.feasible, -1)
 
     def round_step(current, unused):
         """Remember this exact SELF stage before the next round can change it.
 
         Args:
-            current: Support, dependencies, and sources from the preceding
-                round.
+            current: Support, dependencies, sources and simplification decisions
+                from the preceding round.
             unused: Unused scan input; the number of rounds is fixed at four.
 
         Returns:
@@ -918,24 +942,25 @@ def prepare_context(state, authority, topology, observer_ids=None):
         """
         # Each foreign owner reads the SELF result produced in this same round.
         del unused
-        words, evidence, sources = _round(
+        words, evidence, sources, simplified = _round(
             *current, inputs, state.clues, games, observers, observer_ids,
-            foreign_sources, geometry)
+            foreign_sources, physical_valid, geometry)
         own_sources = select_inputs(sources, own_index)
-        return ((words, evidence, sources),
+        return ((words, evidence, sources, simplified),
                 (words[own_index], evidence[own_index], own_sources))
 
-    (words, evidence, sources), stages = jax.lax.scan(
-        round_step, (support, proof, empty_sources(support.shape)),
+    (words, evidence, sources, simplified), stages = jax.lax.scan(
+        round_step, (support, proof, empty_sources(support.shape),
+                     jnp.zeros(support.shape[:-1], jnp.bool_)),
         None, length=4)
-    words, evidence, feasible = _semantic_jobs(
-        words, evidence, inputs.hidden, inputs.capacity, observer_ids)
+    words, evidence, feasible, simplified = _semantic_jobs(
+        words, evidence, inputs, observer_ids, simplified, physical_valid)
     retained = base.retained[:, :, None, None]
     words = jnp.where(retained, words, support)
     evidence = jnp.where(retained[..., None], evidence, proof)
     context = PreparedContext(physical, base, inputs, words, evidence, sources,
                               stages[0], stages[1], stages[2], ordinary_sources,
-                              feasible, observer_ids, geometry)
+                              feasible, observer_ids, simplified, geometry)
     return validate_context(context)
 
 
@@ -1092,6 +1117,7 @@ def _source_projections(
         context.support,
         context.dependencies,
         owners,
+        jnp.broadcast_to(context.base.belief[:, :, None] != 0, shape),
         *context.inputs,
         *sources,
         cohorts.mask,
@@ -1103,13 +1129,14 @@ def _source_projections(
         value.reshape((-1,) + value.shape[len(prefix) :]) for value in args
     ]
 
-    def project(support, proof, owner, *values):
+    def project(support, proof, owner, touch_marked, *values):
         """Read one scope's qualified original sources and collective evidence.
 
         Args:
             support: Current semantic identity words for all original cards.
             proof: Original dependencies behind those semantic words.
             owner: Modeled owner whose hand needs duplicate answers.
+            touch_marked: Accepted receiver beliefs, used only for visible copies.
             *values: Aligned premises, suppliers and already merged
                 reservations.
 
@@ -1139,6 +1166,7 @@ def _source_projections(
             values[19],
             values[20],
             target_indices=owner * hand + jnp.arange(hand),
+            touch_marked=touch_marked,
         )
 
     return workers.map_jobs(project, *queued).reshape(prefix + (hand,))
@@ -1160,7 +1188,7 @@ def observed_self(context, bank):
     own = select_inputs(context.inputs, index)
     games, _ = jnp.indices(context.observer_ids.shape)
     observers = context.observer_ids
-    return map_scopes(
+    sources = map_scopes(
         observed_sources.collect,
         context.support[index],
         context.dependencies[index],
@@ -1169,6 +1197,7 @@ def observed_self(context, bank):
         games,
         observers,
     )
+    return scope_recovery.clear_sources(sources, scope_recovery.withheld(context)[index])
 
 
 def _observed_jobs(context, bank):
@@ -1190,7 +1219,8 @@ def _observed_jobs(context, bank):
     )
     safe = ~provenance.intersects(observed.readers, concealed[..., None, :])
     observed = observed._replace(masks=jnp.where(safe, observed.masks, 0))
-    return clue_sources.choose(context.sources, observed, require_same=False)
+    sources = clue_sources.choose(context.sources, observed, require_same=False)
+    return scope_recovery.clear_sources(sources, scope_recovery.withheld(context))
 
 
 def _role_jobs(
@@ -1217,13 +1247,15 @@ def _role_jobs(
         Three role fields, or five fields for semantic supplier preparation.
     """
     # Original records are shared across all modeled owners of one observer.
-    return observer_scopes.project(
+    projected = observer_scopes.project(
         context,
         bank,
         diagnostics=diagnostics,
         include_guarantees=include_guarantees,
         owner_only=owner_only,
     )
+    return jax.tree.map(
+        lambda value: scope_recovery.clear(value, scope_recovery.withheld(context)), projected)
 
 
 def project_diagnostics(context, bank):
@@ -1259,6 +1291,8 @@ def project_ready(context, bank, topology):
     """
     # Physical, semantic and collective graphs are each shared at this boundary.
     cohorts = _cohort_jobs(context)
+    context = scope_recovery.repair(context, ~cohorts.feasible)
+    cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
     roles, ready, conditions, reserved_mask, reserved_dependencies = _role_jobs(
         context, bank, include_guarantees=True, owner_only=True)
@@ -1266,6 +1300,9 @@ def project_ready(context, bank, topology):
                                     reserved_mask, reserved_dependencies)
     support = _owner_hands(context.support, topology.hand_size)
     positive = _owner_hands(context.inputs.positive, topology.hand_size)
+    # Belief words classify the owner's possibilities without entering any
+    # matching premise or creating a mandatory useful-copy certificate.
+    positive |= context.base.belief.reshape(support.shape)
     good = support & positive & ~context.inputs.dead[..., None] & ~duplicate
     # Retirement and ordinary readiness are pointwise. Select the consumed hand
     # before applying them instead of building answers for every foreign card.
@@ -1273,12 +1310,15 @@ def project_ready(context, bank, topology):
     role_words, ready_words = role_projection.finish(
         role_words, ready_words, support, good,
         context.inputs.playable[..., None], context.inputs.dead[..., None])
-    permitted = ~context.base.retained[..., None] | context.feasible
+    withheld = scope_recovery.withheld(context)
+    permitted = ~withheld
     # Independent source packets can outlive a failed support calculation.
     # Publish no semantic permission from that scope; literal Grounded stays.
-    selected = (support, good, duplicate, conditions)
-    selected = [jnp.where(permitted[..., None], value, jnp.zeros_like(value))
-                for value in selected]
+    selected = [support] + [scope_recovery.clear(value, withheld)
+                           for value in (good, duplicate, conditions)]
+    # Receiver beliefs cannot establish this independent useful-copy promise.
+    guaranteed = scope_recovery.clear(
+        _owner_hands(context.inputs.strong, topology.hand_size), withheld)
     role_words = jnp.where(permitted[..., None, None], role_words, 0)
     ready_words = jnp.where(permitted[..., None, None], ready_words, 0)
     owned = provenance.union(jnp.where(
@@ -1289,10 +1329,9 @@ def project_ready(context, bank, topology):
         jnp.where(only_owned, bits, 0), -1)
     required = jnp.where(permitted, required, 0)
     facts = hsm_types.ReadyFacts(context.physical.grounded_masks, *selected[:3],
-                                role_words, ready_words, selected[3], required)
-    semantic_failure = ~context.feasible & context.base.retained[:, :, None]
+                                role_words, ready_words, selected[3], guaranteed, required,
+                                context.simplified)
     failed = jnp.any(~context.physical.feasible, -1)
-    failed |= jnp.any(semantic_failure | ~cohorts.feasible, axis=(1, 2))
     return KnowledgeResult(facts, failed)
 
 

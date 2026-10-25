@@ -98,20 +98,23 @@ def test_retired_yellow_focus_does_not_spend_another_useful_copy():
 
 
 @pytest.mark.jax
-def test_retirement_cannot_erase_an_independent_useful_yellow_promise():
-    """Reject two useful Y2 demands even when one original role has retired."""
+def test_conflicting_useful_promises_simplify_without_erasing_retired_identity():
+    """Withdraw conflicting useful Y2 demands while retaining physical copies."""
     # Source conditional_queries57[independent-positive] adds a separate strong
     # touch to the retired focus. Ending the old role cannot erase this new
-    # independent premise or permit both originals to spend one useful Y2.
+    # independent premise from the records. Their joint contradiction instead
+    # withdraws the current scope's convention assumptions.
     game, context = _yellow_charge_boundary(True)
     assert game.state.clues.play_routes.retired[0, 0, 0, :2].tolist() == [False, True]
     assert context.base.raw[0, :, :3].tolist() == [[1, 64, 64]] * 2
     assert context.base.strong[0, :, 1:3].tolist() == [[True, True]] * 2
-    assert not bool(context.feasible[0, 0, 0])
-    assert context.support[0, 0, 0, :3].tolist() == [0, 0, 0]
+    assert bool(context.feasible[0, 0, 0])
+    assert bool(context.simplified[0, 0, 0])
+    assert context.support[0, 0, 0, :3].tolist() == [1, 64, 64]
     result = knowledge.project_ready(context, game.state.clues, Topology.standard(2))
-    assert result.unresolved.tolist() == [True]
+    assert result.unresolved.tolist() == [False]
     assert result.ready.grounded_masks[0, 0, 0, :3].tolist() == [1, 64, 64]
+    assert result.ready.support_masks.tolist() == result.ready.grounded_masks.tolist()
     assert not bool(result.ready.good_touch_masks.any())
     assert not bool(result.ready.role_masks.any())
     assert not bool(result.ready.ready_masks.any())

@@ -41,19 +41,27 @@ must not create one.
 Speed and predictable work take priority over complete inference for interacting
 clues, suppliers and conditional relationships. Apply explicit bounded deduction
 rules while preserving original correlations and observer scopes. Unsettled
-questions remain unresolved. Failure to prove permission is not a Violation;
-failure to find a useful-copy witness is not proof of Duplication. Unresolved
-evidence creates no trusted fact or obligation. Existing relationships survive
-until public lifecycle rules or proved contradictions permit their removal.
+alternatives remain possible without becoming facts or obligations. Failure to
+find a useful-copy witness is not proof of Duplication. Contradictory convention
+assumptions undergo the bounded scope simplification in ADR 0032; existing
+action rules classify the resulting knowledge. Original relationships remain
+available for reconsideration rather than being deleted by simplification.
+
+Simplification reuses already-computed Grounded support and the existing fixed
+passes. It adds no matching jobs, retries, per-target repair searches or products
+of local alternatives. Temporary scope markers also sanitize cached stages and
+imported evidence before they can restore a withdrawn assumption. Semantic
+contradiction cannot make a physically valid game globally unresolved; genuine
+physical-input inconsistency and required storage exhaustion remain operational
+failures.
 
 This incompleteness applies to conditional inference. Preserve exact ordinary
 card counts, Grounded, public Trash, independent duplicate rules, established
 obligations and discard priorities. Freeze the original verdict before learning
 from an action. Public reveals condition original Stable Card IDs before
 removal; replacement draws inherit no evidence. Four bounded deduction passes
-do not certify a fixed point or complete joint compatibility. Required storage
-failure and an unresolved proof remain distinct; optional inference allocation
-failure cannot manufacture a semantic verdict.
+do not certify a fixed point or complete joint compatibility. Optional inference
+allocation failure cannot manufacture a semantic fact or obligation.
 
 Single-game execution, training and replay use the same operators. Seeds,
 cards, seating, histories and selected actions are runtime inputs. Only
@@ -76,10 +84,9 @@ original 30 ms blocking deadline a later optimization goal; it remains unmet.
 The [benchmark guide](../../tests/support/hgroup_benchmark/README.md) owns the
 accepted current timing, memory and before/after comparison contract.
 
-Approved games, the protected verifier and comparator remain unchanged. The
-protected set has four five-player games, 169 selected actions and 173
-boundaries. ADR 0032 specifies required seeds 0/1/2 and informational seed 3.
-Never regenerate approved expectations to make a reasoning change pass.
+Approved games, the protected verifier and comparator remain unchanged. Compare
+every discovered approved game in full, without ignored fields or regenerated
+expectations. Record baseline and final differences and replay errors explicitly.
 
 This decision replaces ADR 0025's complete-support cleanup, ADR 0027's complete
 guard exploration and ADR 0029's unrestricted exact joint repair wherever they

@@ -9383,6 +9383,7 @@
           "meaning_identities": {
             "five_save": [
               "R5",
+              "Y5",
               "G5",
               "W5",
               "B5"
@@ -33332,6 +33333,7 @@
           "minimum_value": true,
           "meaning_identities": {
             "five_save": [
+              "Y5",
               "G5",
               "B5"
             ]

@@ -13,16 +13,19 @@ An identity that remains possible for the modeled player after literal knowledge
 _Avoid_: Actual identity
 
 **Good Touch identity**:
-An identity positively inferred through Good Touch that remains useful. Duplicated identities are excluded from this category even when the underlying identity inference remains supported.
+An identity in the modeled owner's supported receiver beliefs or factual positive evidence that is neither Trash nor Duplicated. Current usefulness can change without rewriting the original interpretation. Good Touch alone does not establish a physical identity or a mandatory useful-copy guarantee.
+
+**Receiver touch belief**:
+The modeled recipient's interpretation of an accepted positive clue, retained separately from physical restrictions and useful-copy guarantees. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
 
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.
 
 **Independent identity guarantee**:
-Evidence that a required identity holds across the relevant convention-supported possibilities. A giver relying on their own hidden card as a connector needs this guarantee for the required identity; permission to play that card alone is insufficient.
+Evidence that a required identity holds across the relevant convention-supported possibilities. Visible identity or a complete singleton domain suffices. Reducing a mixed domain to its sole non-Trash identity additionally requires an independently established useful-copy guarantee. A giver relying on their own hidden card as a connector needs this evidence; Good Touch or permission to play alone is insufficient. A compatible prior Play or Finesse alternative can remain a conditioned connection without becoming an unconditional identity guarantee. A partial meaning available only in the observer's hidden hand remains a hypothesis, allowing an eligible visible blind supplier to retain precedence. It must preserve the original Prompt window when other independently useful compatible originals lack the required named permission.
 
 **Trusted action**:
-An action classified as following conventions from the actor's pre-action knowledge, before deductions from observing that action. Violating or unclassified actions still reveal public facts but supply no new evidence based on presumed convention compliance.
+An action classified as following conventions from the actor's pre-action knowledge, before deductions from observing that action. Violating or unclassified actions still reveal public facts but supply no new evidence based on presumed convention compliance. Convention-dependent learning cannot use assumptions withdrawn in the relevant observer/actor scopes.
 
 **Inference from actions**:
 Identity information an observer deduces about their own hidden cards from convention-compatible explanations of another player's trusted action. It can narrow possibilities or establish conditional relationships without transferring a Prompt to another card.
@@ -34,8 +37,18 @@ local consistency does not certify complete joint compatibility. The original
 action verdict is frozen before learning. A full relationship bank skips the
 new optional inference atomically while preserving prior evidence.
 
+**Scope simplification**:
+Temporary withdrawal of contradictory convention assumptions from one
+observer/owner calculation, replacing its support with already-computed
+Grounded knowledge. Its convention promises, duties and supplier evidence are
+withdrawn together; SELF simplification also covers dependent owner scopes.
+Original records remain available for reconsideration at later boundaries.
+Simplification uses the existing fixed passes and does not make physically
+valid games unresolved. Physical-input inconsistency remains an operational
+failure.
+
 **Duplicated identity**:
-An identity currently redundant because another independently supported copy is available. Duplication removes the identity from Good Touch without erasing supported identity information or other retained meanings, regardless of which convention supplied the information.
+An identity currently redundant because another independently supported copy is available. A permitted visible, convention-marked card can establish that copy even when its owner's useful interpretation differs from its actual identity. Physical capacity must still permit the target and independent occupants to coexist, for every target whether clued or unclued. A visible supplier cannot bypass this guard. Duplication removes the identity from Good Touch without erasing supported identity information or other retained meanings.
 _Avoid_: Trash
 
 **Trash identity**:
@@ -55,18 +68,11 @@ The existing preference for known Trash before Chop, including the existing orde
 A convention obligation to play a finesse card that takes priority over other otherwise permitted actions. A duplicated card being expendable does not release this obligation.
 
 **Save Principle exception**:
-Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception.
+Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. Raw Good Touch violation evidence can coexist with a final Follow verdict; the exception does not excuse a bad focus, an unsafe connection or a missed required Finesse. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception. [ADR 0032](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules) states the current rule and supersedes the conflicting introduction in the Save Principle reference.
 
 **Compact card note**:
-A concise description that prioritizes legitimate Good Touch identities and independently established Finesse notes, then a nonbinding predicted side interpretation, then an ordinary Duplicated or Trash fallback. Ordinary fallback identities come only from nonempty retained knowledge: Duplicated requires a positive literal clue and exclusively Duplicated/Trash possibilities, while Trash requires exclusively permanently useless possibilities. An eligible fallback preserves every retained identity, including Trash; duplication or discardability alone does not narrow identity. Diagnostic sets, negative clues and predictions cannot create factual notes or change action obligations.
+A concise description that prioritizes legitimate Good Touch identities and independently established Finesse notes, then an ordinary Duplicated or Trash fallback. Ordinary fallback identities come only from nonempty retained knowledge: Duplicated requires a positive literal clue and exclusively Duplicated/Trash possibilities, while Trash requires exclusively permanently useless possibilities. An eligible fallback preserves every retained identity, including Trash; duplication or discardability alone does not narrow identity. Diagnostic sets and negative clues cannot create positive notes or change action obligations. Presentation consumes the canonical snapshot without adding another interpretation.
 _Avoid_: Complete diagnostic record
-
-**Predicted side interpretation**:
-An observer's nonbinding expectation of how a recipient interprets a newly side-touched card, which may differ from the card the observer sees. It remains distinct from factual identity knowledge and useful-copy claims and cannot justify actions or obligations.
-_Avoid_: Good Touch identity
-
-**Observer-visible Trash**:
-An observer's knowledge that a visible card's actual identity is Trash, even when their model of the card's owner still contains useful alternatives. It does not establish that the owner knows the card is Trash.
 
 **Diagnostic identity category**:
 A classification of grounded identities that may include identities excluded by convention inference. Profiler categories retain this broader scope even when a compact card note contains fewer identities.

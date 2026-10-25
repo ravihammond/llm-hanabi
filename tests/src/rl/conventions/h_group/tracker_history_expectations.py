@@ -74,7 +74,8 @@ def assert_original_transition(previous, current, before, after, action):
             assert int(current.literal_masks[0, drawn]) == (1 << 25) - 1
             assert not bool(current.literal_positive[0, drawn])
             draw_slot = len(remaining) - 1
-            for field in ("good_touch_masks", "role_masks", "ready_masks", "condition_flags"):
+            for field in ("good_touch_masks", "role_masks", "ready_masks",
+                          "condition_flags", "useful_copy_guaranteed"):
                 assert not np.asarray(getattr(current.ready, field)[0, :, actor, draw_slot]).any()
         expected[actor] = remaining + [-1] * (4 - len(remaining))
         np.testing.assert_array_equal(current.clues.play_routes.candidate_ids,

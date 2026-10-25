@@ -52,7 +52,9 @@ def _ready_facts(topology: Topology, batch_size: int) -> hsm_types.ReadyFacts:
         duplicated_masks=empty, role_masks=jnp.zeros(shape + (6,), jnp.uint32),
         ready_masks=jnp.zeros(shape + (3,), jnp.uint32),
         condition_flags=jnp.zeros(shape, jnp.bool_),
-        required_masks=jnp.zeros(shape[:-1], jnp.uint32))
+        useful_copy_guaranteed=jnp.zeros(shape, jnp.bool_),
+        required_masks=jnp.zeros(shape[:-1], jnp.uint32),
+        simplified=jnp.zeros(shape[:-1], jnp.bool_))
 
 
 def prepared_state(players: int, batch_size: int = 1) -> hsm_types.HSMState:
@@ -141,7 +143,7 @@ def touch_only_plan(state, touch_masks, touch_strength):
         play_routes=records.empty_play_routes((batch, observers)),
         save_routes=records.empty_save_routes((batch, observers)),
         touch_masks=masks, touch_strength=strength, touch_dependencies=dependencies,
-        predicted_touch_masks=jnp.zeros(shape, jnp.uint32),
+        touch_belief_masks=jnp.zeros(shape, jnp.uint32),
         side_reserved_masks=jnp.zeros(shape, jnp.uint32),
         side_reserved_dependencies=jnp.zeros(shape + (2,), jnp.uint32),
         classification=hsm_types.HSMClassification(yes, no, no, no),

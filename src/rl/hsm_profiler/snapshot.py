@@ -8,7 +8,6 @@ import numpy as np
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import profiler_evidence, rule_hierarchy
-from rl.conventions.h_group.inspection_boundary import PredictedNoteKind
 from rl.hsm_profiler.snapshot_vocabulary import COLORS, MEANINGS, NOTE_LABELS
 
 ACTION_FACTS = profiler_evidence.ACTION_FACT_NAMES
@@ -80,11 +79,6 @@ def _card_evidence_status(evidence, seat, slot):
         ("conditions", "conditions"), ("known_trash", "known_trash"),
         ("observed_finesse", "observations"), ("note_identities", "note_identities"),
     ))
-    if int(evidence.predicted_note_masks[0, seat, slot]):
-        fields.extend((
-            ("predicted_note", complete.note_identities[0, seat, slot]),
-            ("observer_sees_trash", complete.card_notes[0, seat, slot, 0]),
-        ))
     return _evidence_status(fields)
 
 
@@ -262,28 +256,6 @@ def _observed_finesse_fields(
     return {"observed_finesse": identities} if identities else {}
 
 
-def _predicted_note_fields(evidence, seat, slot):
-    """Serialize a selected prediction separately from accepted card meanings.
-
-    Args:
-        evidence: Same-call diagnostics containing the selected prediction.
-        seat: Current owner of the original card.
-        slot: Current hand position of that card.
-
-    Returns:
-        Sparse predicted-note and visible-trash fields, or an empty mapping.
-    """
-    # No selected prediction leaves the existing canonical card exactly intact.
-    identities = identity_codes(evidence.predicted_note_masks[0, seat, slot])
-    if not identities:
-        return {}
-    kind = PredictedNoteKind(int(evidence.predicted_note_kinds[0, seat, slot]))
-    return {
-        "predicted_note": {"identities": identities, "kind": kind.name.lower()},
-        "observer_sees_trash": bool(evidence.observer_sees_trash[0, seat, slot]),
-    }
-
-
 def _hands(
     authority: Any,
     hand_ids: Any,
@@ -324,7 +296,6 @@ def _hands(
             | _observed_finesse_fields(
                 evidence.observed_finesse_masks, seat, slot
             )
-            | _predicted_note_fields(evidence, seat, slot)
             | _card_evidence_status(evidence, seat, slot)
             | {
                 "literal_clued": bool(literal_clued[seat, slot]),

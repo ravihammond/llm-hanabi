@@ -127,6 +127,12 @@ def test_failed_new_focus_meanings_preserve_bobs_original_literal_possibilities(
     assert bool(game.state.clues.accepted[0, 1, group])
     assert int(game.state.clues.focus_masks[0, 1, group]) == 0
     assert int(game.state.clues.touch_masks[0, 1, group, 0]) == 0
+    # An empty local interpretation set cannot reserve every identity through
+    # vacuous intersection, even when another observer accepted the clue.
+    assert not bool(game.state.clues.play_routes.alive[0, 1, group].any())
+    assert not bool(game.state.clues.save_routes.alive[0, 1, group].any())
+    assert not bool(game.state.clues.side_reserved_masks[0, 1, group].any())
+    assert not bool(game.state.clues.side_reserved_dependencies[0, 1, group].any())
     assert int(game.state.ready.role_masks[0, 0, 2, 0, 0]) == 4096
     assert int(game.state.ready.good_touch_masks[0, 0, 2, 0]) == 4096
 

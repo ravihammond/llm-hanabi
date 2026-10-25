@@ -48,26 +48,27 @@ def test_actual_rank_one_refutes_the_original_private_red_two_save():
     assert preview.violations.tolist() == [[False]]
     assert preview.capacity_overflow.tolist() == preview.unresolved.tolist() == [[False]]
 
-    # The deliberately invalid native prior is not an admitted public history.
-    # Actor-only preview has no R2 claim; full selected preparation also checks
-    # Bob's refuted private scope and reports failure. This component therefore
-    # makes no ordinary public-admission or preview/selected parity claim.
+    # Bob's private contradiction cannot veto Alice's understood clue. Full
+    # selected preparation simplifies his scope and agrees with actor preview.
     incoming = int(game.state.clues.count[0])
     selected = game.advance(20)
-    assert selected.follows.tolist() == selected.violations.tolist() == [False]
-    assert selected.unresolved.tolist() == [True]
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == [False]
+    assert selected.unresolved.tolist() == [False]
     assert selected.capacity_overflow.tolist() == [False]
-    assert game.state.clues.accepted[0, :, incoming].tolist() == [False] * 3
-    assert not bool(game.state.clues.touch_masks[0, :, incoming].any())
-    assert not bool(game.state.clues.touch_strength[0, :, incoming].any())
+    assert game.state.clues.accepted[0, :, incoming].tolist() == [True] * 3
     assert int(game.state.hand_card_ids[0, 1, 0]) == 5
     assert int(game.state.literal_masks[0, 5]) == 1
     assert game.state.ready.grounded_masks[0, :, 1, 0].tolist() == [1] * 3
 
-    # Bob's refuted prior cannot authorize a play or erase literal truth. The
-    # explicit scoped failure replaces old row deletion; Alice's view survives.
-    assert game.state.unresolved.tolist() == [True]
-    for field in ("support_masks", "good_touch_masks", "duplicated_masks",
+    # The private R2 record remains available for later reconsideration, while
+    # Bob now acts on physical R1 knowledge. Alice's unrelated view survives.
+    assert game.state.unresolved.tolist() == [False]
+    assert game.state.ready.simplified[0, 1].tolist() == [True] * 3
+    assert int(game.state.clues.save_routes.identities[0, 1, group, 0]) == 1
+    assert (game.state.ready.support_masks[0, 1].tolist()
+            == game.state.ready.grounded_masks[0, 1].tolist())
+    for field in ("good_touch_masks", "duplicated_masks",
                   "role_masks", "ready_masks"):
         assert not bool(getattr(game.state.ready, field)[0, 1].any()), field
     assert int(game.state.ready.support_masks[0, 0, 1, 0]) == 1
@@ -75,6 +76,7 @@ def test_actual_rank_one_refutes_the_original_private_red_two_save():
     assert int(report.card_note_masks[0, 1, 0, CardNoteKind.GROUNDED]) == 1
     assert not bool((report.card_note_masks[0, 1, 0, 1:] & 2).any())
     answer = game.evaluate((5,))
-    assert answer.follows.tolist() == answer.violations.tolist() == [[False]]
-    assert answer.unresolved.tolist() == [[True]]
+    assert answer.follows.tolist() == [[True]]
+    assert answer.violations.tolist() == [[False]]
+    assert answer.unresolved.tolist() == [[False]]
     assert answer.capacity_overflow.tolist() == [[False]]

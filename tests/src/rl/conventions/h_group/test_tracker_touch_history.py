@@ -1,4 +1,4 @@
-"""Keep original weak touches immutable through new evidence and reset."""
+"""Keep protective clue evidence immutable through new evidence and reset."""
 
 import copy
 
@@ -44,15 +44,20 @@ def _base_touch_facts(state, boundary):
 
 
 @pytest.fixture(scope="module")
-def weak_side_boundary():
-    """Create a real necessary Two Save with weak original side evidence.
+def protective_save_boundary():
+    """Create a necessary Two Save with observer-specific side evidence.
 
     Returns:
         Genuine Bob boundary after the accepted bad-side Cathy Save.
     """
-    # The source's R2 side duplicates Bob's established R2. Save protection
-    # admits the clue while retaining weak evidence for Cathy's original ID11.
+    # Alice and Cathy have an R2 Prompt on Bob's original6. Bob still knows
+    # only R1/R2/R4 there, so his hidden card cannot prove Cathy's side R2 is
+    # duplicated. Preserve this difference before admitting the new clue.
     scenario = clue_rule_test_support.double_chop_boundary(draws=(8, 13))
+    before = scenario.state.ready
+    assert before.support_masks[0, :, 1, 1].tolist() == [2, 11, 2]
+    assert before.role_masks[0, :, 1, 1, 1].tolist() == [2, 0, 2]
+    assert (before.duplicated_masks[0, :, 2, 1] & 2).tolist() == [2, 0, 2]
     ordinal = int(scenario.state.clues.count[0])
     selected = scenario.advance(26)
     assert selected.follows.tolist() == [True]
@@ -60,23 +65,31 @@ def weak_side_boundary():
     assert selected.capacity_overflow.tolist() == [False]
     assert selected.unresolved.tolist() == [False]
     assert scenario.state.hand_card_ids[0, 2, :2].tolist() == [10, 11]
-    assert scenario.state.clues.touch_strength[0, :, ordinal, :2].tolist() == [[1, 1]] * 3
+    bank = scenario.state.clues
+    # Bob's independently clean side retains weak evidence for the possible
+    # non-Blue Twos. The observers with a duplicate proof retain no side packet.
+    assert bank.touch_strength[0, :, ordinal, :2].tolist() == [[1, 0], [1, 1], [1, 0]]
+    assert bool((bank.save_routes.masks[0, :, ordinal] != 0).all())
+    assert bool(scenario.state.literal_positive[0, 11])
+    assert bank.touch_masks[0, :, ordinal, 1].tolist() == [0, 67650, 0]
+    assert bank.touch_dependencies[0, :, ordinal, 1].tolist() == [[0, 0], [1 << 11, 0], [0, 0]]
     return scenario
 
 
 @pytest.mark.jax
-def test_new_public_evidence_does_not_mutate_old_touch_strength(weak_side_boundary):
-    """Strengthen the same original source only in its newly prepared boundary.
+def test_new_public_evidence_does_not_mutate_old_touch_strength(protective_save_boundary):
+    """Establish a useful source later without rewriting its old side evidence.
 
     Args:
-        weak_side_boundary: Genuine weak side-touch history before donor departure.
+        protective_save_boundary: Accepted protection before donor departure.
     """
     # Source strength_lifecycle116 keeps original records and reports immutable.
     # Removing Bob's R2 removes duplication; Cathy's actual unclued Chop discard
     # ends Early Game before Alice connects that surviving R2 through known R1.
-    scenario = copy.copy(weak_side_boundary)
+    scenario = copy.copy(protective_save_boundary)
     original = scenario.state
     old_facts = _base_touch_facts(original, scenario.authority)
+    assert old_facts[1][0, :, 11].tolist() == [0, 67650, 0]
     assert old_facts[2][0, :, 11].tolist() == [False] * 3
     for action in (1, 2):
         setup = scenario.advance(action)
@@ -96,22 +109,32 @@ def test_new_public_evidence_does_not_mutate_old_touch_strength(weak_side_bounda
     assert fresh[0][0, :, 11].tolist() == [2] * 3
     assert (fresh[1] & fresh[0])[0, :, 11].tolist() == [2] * 3
     assert old_facts[2][0, :, 11].tolist() == [False] * 3
-    _equal_records(original, weak_side_boundary.state)
+
+    # Newly useful knowledge belongs to the new clue. The returned bank must
+    # preserve every old touch, receiver belief and reservation packet exactly.
+    occupied = int(original.clues.count[0])
+    for name in ("touch_masks", "touch_strength", "touch_dependencies",
+                 "touch_belief_masks", "side_reserved_masks",
+                 "side_reserved_dependencies"):
+        np.testing.assert_array_equal(
+            getattr(scenario.state.clues, name)[:, :, :occupied],
+            getattr(original.clues, name)[:, :, :occupied], err_msg=name)
+    _equal_records(original, protective_save_boundary.state)
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize(("full", "enabled"), ((False, False), (True, False), (True, True)))
-def test_rejected_insertions_preserve_nonempty_touch_payload(weak_side_boundary, full, enabled):
+def test_rejected_insertions_preserve_nonempty_touch_payload(protective_save_boundary, full, enabled):
     """Keep actual weak records intact when a declared insertion cannot apply.
 
     Args:
-        weak_side_boundary: Genuine learned weak and strong original records.
+        protective_save_boundary: Genuine learned weak and strong focus records.
         full: Declare the current fixed bank's capacity boundary.
         enabled: Enable the component's atomic record insertion request.
     """
     # Source strength_lifecycle55 supplies allocation controls to the record
     # producer. Only the occupied ordinal is declared; its payload is genuine.
-    state = weak_side_boundary.state
+    state = protective_save_boundary.state
     if full:
         state = state.replace(clues=state.clues.replace(
             count=jnp.asarray([hsm_types.MAX_CLUES], jnp.int32)))
@@ -126,15 +149,15 @@ def test_rejected_insertions_preserve_nonempty_touch_payload(weak_side_boundary,
 
 
 @pytest.mark.jax
-def test_selected_full_bank_preserves_actual_nonempty_original_meanings(weak_side_boundary):
+def test_selected_full_bank_preserves_actual_nonempty_original_meanings(protective_save_boundary):
     """Refuse a new clue atomically while carrying every real old record.
 
     Args:
-        weak_side_boundary: Genuine accepted Two Save with weak original touches.
+        protective_save_boundary: Genuine accepted Two Save with a weak focus touch.
     """
     # Source single_useful_clues550 keeps nonempty old payloads, unlike an
     # overflowing initially empty bank. Only the occupied ordinal is supplied.
-    scenario = copy.copy(weak_side_boundary)
+    scenario = copy.copy(protective_save_boundary)
     assert bool(scenario.state.clues.accepted.any())
     assert bool(scenario.state.clues.save_routes.alive.any())
     assert bool((scenario.state.clues.touch_strength == 1).any())
@@ -142,16 +165,17 @@ def test_selected_full_bank_preserves_actual_nonempty_original_meanings(weak_sid
     original = scenario.state.clues
     normal = copy.copy(scenario)
     baseline = normal.advance(19)
-    assert baseline.capacity_overflow.tolist() == [False]
-    assert baseline.unresolved.tolist() == [False]
+    assert (baseline.follows.tolist(), baseline.violations.tolist()) == ([True], [False])
+    assert baseline.capacity_overflow.tolist() == baseline.unresolved.tolist() == [False]
+    _assert_trusted_clue_pass_refutes_tentative_twos(original, normal.state.clues, occupied)
     scenario.state = scenario.state.replace(clues=scenario.state.clues.replace(
         count=jnp.asarray([hsm_types.MAX_CLUES], jnp.int32)))
     literal_before = int(scenario.state.literal_masks[0, 4])
     before_turn = int(scenario.authority.turn[0])
 
-    # Bob's real Blue clue supplies an unrelated original Alpha B1's color.
-    # Both branches perform the same valid public cleanup of old alternatives.
-    # Overflow cannot partly insert the new group or change its old provenance.
+    # Bob's real Blue clue supplies Alice's B1 color in both branches. Only
+    # the following branch can learn that Bob passed his tentative Finesses;
+    # overflow has no trusted verdict and must preserve the complete old bank.
     result = scenario.advance(19)
     assert result.follows.tolist() == result.violations.tolist() == [False]
     assert result.capacity_overflow.tolist() == [True]
@@ -161,61 +185,50 @@ def test_selected_full_bank_preserves_actual_nonempty_original_meanings(weak_sid
     assert int(scenario.state.literal_masks[0, 4]) == literal_before & (31 << 20)
     assert int(scenario.state.literal_masks[0, 4]) != literal_before
     assert scenario.state.clues.count.tolist() == [hsm_types.MAX_CLUES + 1]
-    _assert_existing_bank_after_public_event(
-        scenario.state.clues, normal.state.clues, original, occupied)
+    _equal_records(scenario.state.clues, original.replace(
+        count=jnp.asarray([hsm_types.MAX_CLUES + 1], jnp.int32)))
     _equal_records(scenario.authority, normal.authority)
     _equal_records(scenario.state.literal_masks, normal.state.literal_masks)
     _equal_records(scenario.state.literal_positive, normal.state.literal_positive)
-    assert not bool(weak_side_boundary.state.capacity_overflow[0])
+    assert not bool(protective_save_boundary.state.capacity_overflow[0])
 
 
-def _assert_existing_bank_after_public_event(actual, normal, original, occupied):
-    """Permit ordinary old-lane cleanup while rejecting every partial new write.
+def _assert_trusted_clue_pass_refutes_tentative_twos(original, normal, occupied):
+    """Distinguish trusted nonresponse from an overflow's public-only update.
 
     Args:
-        actual: Full-bank result that must contain no newly inserted group.
-        normal: Same actual event at its ordinary occupied clue count.
-        original: Genuine nonempty original records before the event.
-        occupied: Original group prefix shared by both independent branches.
+        original: Genuine old alternatives before Bob's selected Blue clue.
+        normal: Returned records when that clue has a trusted Follow verdict.
+        occupied: Count locating the previous Rank2 clue's original group.
     """
-    # Public processing may retire an already incompatible old lane. Read that
-    # cleanup from the same event, rather than requiring stale alive flags.
-    leaves = [jax.tree_util.tree_flatten_with_path(bank)[0]
-              for bank in (actual, normal, original)]
-    for (path, found), (_, baseline), (_, before) in zip(*leaves, strict=True):
-        name = jax.tree_util.keystr(path)
-        if name == ".count":
-            continue
-        axis = 2 if before.ndim > 2 and before.shape[2] == hsm_types.MAX_CLUES else 1
-        prefix = [slice(None)] * before.ndim
-        prefix[axis] = slice(0, occupied)
-        prefix = tuple(prefix)
-        expected = np.asarray(before).copy()
-        expected[prefix] = np.asarray(baseline)[prefix]
-        np.testing.assert_array_equal(found, expected, err_msg=name)
-
-        # Only alive cleanup can differ from the original prefix. Stable IDs,
-        # focus identities, candidate order and touch strengths stay exact.
-        if not name.endswith(".alive"):
-            np.testing.assert_array_equal(baseline[prefix], before[prefix], err_msg=name)
+    # Bob alone considers his hidden original8 a tentative Y1/G1/W1 supplier.
+    # Following by cluing instead refutes those three Twos, retaining R2. No
+    # physical reveal or literal clue on original8 can explain this difference.
+    group, routes = occupied - 1, original.play_routes
+    assert int(original.play_masks[0, 1, group]) == 67650
+    assert routes.identities[0, 1, group, 1:4].tolist() == [6, 11, 16]
+    assert routes.stage_roles[0, 1, group, 1:4, 0].tolist() == [3] * 3
+    assert routes.candidate_ids[0, 1, group, 1:4, 0, 0].tolist() == [8] * 3
+    assert routes.conditional[0, 1, group, 1:4, 0].tolist() == [False] * 3
+    assert int(normal.play_masks[0, 1, group]) == 2
 
 
 @pytest.mark.jax
-def test_selected_reset_clears_actual_weak_touch_evidence(weak_side_boundary):
+def test_selected_reset_clears_actual_weak_touch_evidence(protective_save_boundary):
     """Reset the complete learned weak bank to exact fresh initialization.
 
     Args:
-        weak_side_boundary: Genuine old game with accepted weak side touches.
+        protective_save_boundary: Genuine old game with a weak focused touch.
     """
     # Source strength_lifecycle143 keeps full reset equality, including status.
     # Empty current touch strengths are zero rather than the archived default2.
-    original = weak_side_boundary.state
+    original = protective_save_boundary.state
     stale = original.replace(capacity_overflow=jnp.asarray([True]))
     fresh = scenario_support.Scenario(
         3, {0: (4, 9, 14, 19, 24), 1: (0, 5, 10, 15, 20),
             2: (1, 6, 11, 16, 21)})
-    result = weak_side_boundary.operations.selected(
-        stale, weak_side_boundary.authority, fresh.authority,
+    result = protective_save_boundary.operations.selected(
+        stale, protective_save_boundary.authority, fresh.authority,
         jnp.asarray([5], jnp.int32), jnp.asarray([True]), jnp.asarray([True]))
     _equal_records(result.next_state, fresh.state)
     assert not bool(result.next_state.clues.touch_strength.any())
@@ -250,7 +263,8 @@ def _assert_original_red_two_survives_bad_clue(before, after):
         np.testing.assert_array_equal(getattr(routes, field)[:, :, :occupied],
             getattr(after.clues.play_routes, field)[:, :, :occupied])
     for field in ("support_masks", "good_touch_masks", "duplicated_masks",
-                  "role_masks", "ready_masks", "condition_flags"):
+                  "role_masks", "ready_masks", "condition_flags",
+                  "useful_copy_guaranteed"):
         np.testing.assert_array_equal(getattr(before.ready, field)[0, :, 1, 1],
                                       getattr(after.ready, field)[0, :, 1, 1])
 

@@ -31,11 +31,12 @@ def _rank_two_context(game):
     shared = prospective.prepare(game.state, game.authority, active, topology)
     clue = authority.decode_clue(shared.state, game.authority, actions, active, topology)
     context = clue_rules._context(
-        shared.state, game.authority, clue, topology, shared.prepared)
-    touch = clue_rules._touch_values(shared.state, context)
-    immediate, future = clue_rules._direct_masks(shared.state, game.authority, context)
+        shared.state, game.authority, clue, topology, shared.prepared, shared.original_ready)
+    state = shared.state.replace(ready=context.ready)
+    touch = clue_rules._touch_values(state, context)
+    immediate, future = clue_rules._direct_masks(state, game.authority, context)
     inputs = clue_rules._connection_inputs(
-        shared.state, game.authority, context, immediate | future, touch.known_side)
+        state, game.authority, context, immediate | future, touch.known_side)
     return shared.prepared, clue, inputs
 
 
@@ -161,7 +162,7 @@ def _assert_old_supplier_reuse(game, context, clue, facts, identity, word):
     assert natural.masks.tolist() == [word, 0, 0, 0]
     assert natural.candidates[0].tolist() == [1, -1, -1, -1, -1]
     safe = jnp.asarray([lane.valid & connection_rules._stage_safe(
-        facts, lane, jnp.bool_(False)) & connection_rules._prefix_safe(facts, lane)
+        facts, lane, jnp.bool_(False)) & connection_rules._prefix_safe(facts, lane)[0]
         for lane in proposals])
     assert safe.tolist() == [True, True]
 

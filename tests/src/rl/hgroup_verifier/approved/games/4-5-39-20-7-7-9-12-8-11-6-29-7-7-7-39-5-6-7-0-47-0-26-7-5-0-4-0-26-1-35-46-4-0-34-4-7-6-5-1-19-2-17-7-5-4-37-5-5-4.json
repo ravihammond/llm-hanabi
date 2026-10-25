@@ -131911,7 +131911,9 @@
                 "W5"
               ],
               "meanings": {
-                "good_touch": [],
+                "good_touch": [
+                  "W5"
+                ],
                 "play": [],
                 "prompt": [],
                 "finesse": [],
@@ -131932,7 +131934,9 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [],
+              "note_identities": [
+                "W5"
+              ],
               "literal_candidates": [
                 "W1",
                 "W2",
@@ -131946,13 +131950,6 @@
                 ],
                 "ranks": []
               },
-              "predicted_note": {
-                "identities": [
-                  "W5"
-                ],
-                "kind": "useful"
-              },
-              "observer_sees_trash": true,
               "literal_clued": true
             },
             {
@@ -154770,7 +154767,9 @@
                 "W5"
               ],
               "meanings": {
-                "good_touch": [],
+                "good_touch": [
+                  "W5"
+                ],
                 "play": [],
                 "prompt": [],
                 "finesse": [],
@@ -154789,7 +154788,9 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [],
+              "note_identities": [
+                "W5"
+              ],
               "literal_candidates": [
                 "W1",
                 "W2",
@@ -154802,13 +154803,6 @@
                 ],
                 "ranks": []
               },
-              "predicted_note": {
-                "identities": [
-                  "W5"
-                ],
-                "kind": "useful"
-              },
-              "observer_sees_trash": true,
               "literal_clued": true
             },
             {
@@ -176702,7 +176696,9 @@
                 "W5"
               ],
               "meanings": {
-                "good_touch": [],
+                "good_touch": [
+                  "W5"
+                ],
                 "play": [],
                 "prompt": [],
                 "finesse": [],
@@ -176721,7 +176717,9 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [],
+              "note_identities": [
+                "W5"
+              ],
               "literal_candidates": [
                 "W1",
                 "W2",
@@ -176734,13 +176732,6 @@
                 ],
                 "ranks": []
               },
-              "predicted_note": {
-                "identities": [
-                  "W5"
-                ],
-                "kind": "useful"
-              },
-              "observer_sees_trash": true,
               "literal_clued": true
             },
             {
@@ -199161,7 +199152,9 @@
                 "W5"
               ],
               "meanings": {
-                "good_touch": [],
+                "good_touch": [
+                  "W5"
+                ],
                 "play": [],
                 "prompt": [],
                 "finesse": [],
@@ -199180,7 +199173,9 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [],
+              "note_identities": [
+                "W5"
+              ],
               "literal_candidates": [
                 "W1",
                 "W2",
@@ -199193,13 +199188,6 @@
                 ],
                 "ranks": []
               },
-              "predicted_note": {
-                "identities": [
-                  "W5"
-                ],
-                "kind": "useful"
-              },
-              "observer_sees_trash": true,
               "literal_clued": true
             },
             {
@@ -221791,7 +221779,9 @@
                 "W5"
               ],
               "meanings": {
-                "good_touch": [],
+                "good_touch": [
+                  "W5"
+                ],
                 "play": [],
                 "prompt": [],
                 "finesse": [],
@@ -221810,7 +221800,9 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [],
+              "note_identities": [
+                "W5"
+              ],
               "literal_candidates": [
                 "W1",
                 "W2",
@@ -221823,13 +221815,6 @@
                 ],
                 "ranks": []
               },
-              "predicted_note": {
-                "identities": [
-                  "W5"
-                ],
-                "kind": "useful"
-              },
-              "observer_sees_trash": true,
               "literal_clued": true
             },
             {

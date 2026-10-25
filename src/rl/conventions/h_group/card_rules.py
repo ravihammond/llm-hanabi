@@ -71,6 +71,21 @@ def dead_mask(authority: object) -> jax.Array:
                    dtype=jnp.uint32)
 
 
+def remaining_copies(authority: object) -> jax.Array:
+    """Count unplayed, undiscarded physical copies of every identity.
+
+    Args:
+        authority: Batched public fireworks and discarded-card counts.
+
+    Returns:
+        Remaining standard-deck copies with shape [games, 25].
+    """
+    # These public counts do not reveal any observer's concealed cards.
+    played = authority.fireworks.reshape((-1, 25)).astype(jnp.int32)
+    discarded = authority.discard_pile.sum(axis=1).reshape((-1, 25))
+    return jnp.asarray([3, 2, 2, 2, 1] * 5) - discarded.astype(jnp.int32) - played
+
+
 def _play_permissions(state, authority, games, actors, slots, active):
     """Apply ordinary knowledge and the original response priority together.
 

@@ -268,7 +268,7 @@ class ClueRecords:
         play_routes: Original Play alternatives and bounded supplier stages.
         save_routes: Original stage-free Five, Two and Critical Save alternatives.
         touch_masks: Retained touched-card identity restrictions [B, O, 64, H].
-        predicted_touch_masks: Nonbinding side interpretations [B, O, 64, H].
+        touch_belief_masks: Modeled recipient touch interpretations [B, O, 64, H].
         touch_strength: Identity-only (0), weak (1), or strong (2) touch evidence.
         touch_dependencies: Original source cards in two uint32 words per touch.
         side_reserved_masks: Original completed-stack reservations [B, O, 64, H].
@@ -286,7 +286,7 @@ class ClueRecords:
     play_routes: PlayRoutes
     save_routes: SaveRoutes
     touch_masks: jax.Array
-    predicted_touch_masks: jax.Array
+    touch_belief_masks: jax.Array
     touch_strength: jax.Array
     touch_dependencies: jax.Array
     side_reserved_masks: jax.Array
@@ -341,12 +341,14 @@ class ReadyFacts:
         grounded_masks: uint32 possibilities [B, O, P, H], with both observer
             O and modeled owner P concealed from physical copy counting.
         support_masks: Identity possibilities after accepted convention evidence.
-        good_touch_masks: Independently useful positive identities per card.
+        good_touch_masks: Current useful interpretations in the owner's support.
         duplicated_masks: Identities with an independently supported useful copy.
         role_masks: Named Play, Prompt, Finesse, Five/Two/Critical Save masks.
         ready_masks: Currently ready Play, Prompt, and Finesse identity masks.
         condition_flags: Actual deferred-response conditions [B, O, P, H].
+        useful_copy_guaranteed: Independent useful-copy promises [B, O, P, H].
         required_masks: Owner's guaranteed useful cohort identities [B, O, P].
+        simplified: Scopes using physical knowledge at this boundary [B, O, P].
     """
 
     grounded_masks: jax.Array
@@ -356,7 +358,9 @@ class ReadyFacts:
     role_masks: jax.Array
     ready_masks: jax.Array
     condition_flags: jax.Array
+    useful_copy_guaranteed: jax.Array
     required_masks: jax.Array
+    simplified: jax.Array
 
 
 @struct.dataclass
@@ -372,7 +376,8 @@ class HSMState:
         ready: Deductions already prepared for the current public boundary.
         early_game: Observer-specific original Early Game flags [B, O].
         capacity_overflow: Boolean [B] storage failure, separate from inference.
-        unresolved: Boolean [B] calculation failure or incomplete knowledge.
+        unresolved: Boolean [B] physical calculation failure. Contradictory
+            convention scopes simplify without setting this operational flag.
     """
 
     hand_card_ids: jax.Array
@@ -418,7 +423,7 @@ class CluePlan:
         play_routes: Original Play alternatives with ordered supplier stages.
         save_routes: Original stage-free Save alternatives for the same clue.
         touch_masks: Accepted identity restrictions [B, O, H].
-        predicted_touch_masks: Nonbinding side interpretations [B, O, H].
+        touch_belief_masks: Modeled recipient touch interpretations [B, O, H].
         touch_strength: Evidence strength per touched card [B, O, H].
         touch_dependencies: Two original-card words per touch [B, O, H, 2].
         side_reserved_masks: Original completed-stack reservations [B, O, H].
@@ -437,7 +442,7 @@ class CluePlan:
     play_routes: PlayRoutes
     save_routes: SaveRoutes
     touch_masks: jax.Array
-    predicted_touch_masks: jax.Array
+    touch_belief_masks: jax.Array
     touch_strength: jax.Array
     touch_dependencies: jax.Array
     side_reserved_masks: jax.Array

@@ -28,9 +28,6 @@ def _boundary_fields(topology) -> dict:
         "ready_masks": np.zeros(shape + (3,), np.uint32),
         "known_trash_by_card": np.zeros(shape, bool),
         "note_identities": np.zeros(shape, np.uint32),
-        "predicted_note_masks": np.zeros(shape, np.uint32),
-        "predicted_note_kinds": np.zeros(shape, np.uint8),
-        "observer_sees_trash": np.zeros(shape, bool),
         "observed_finesse_masks": np.zeros(shape, np.uint32),
         "conditional_finesses": hsm_types.ConditionalFinesseProjection(
             np.full(pair_shape, -1, np.int32),
