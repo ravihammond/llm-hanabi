@@ -129,15 +129,19 @@ def test_visible_marked_duplicate_preserves_receiver_side_interpretations():
 
 @pytest.mark.jax
 def test_observed_white_five_does_not_invent_blue_prompts():
-    """Keep Donald's direct White5 clue free of unsupported Blue prerequisites."""
-    # Emily's observed direct clue supplies no reason to invent hidden Blue2
-    # and Blue4 Prompts in Alice's hand merely to make a Blue5 reading fit.
+    """Keep White5 when Blue5 needs a new promise beyond an unresolved link."""
+    # Alice's partial Blue2 Play does not establish that prerequisite. The
+    # direct White5 clue cannot invent a later useful Blue4 to complete Blue5.
     snapshot = _replay(40)
     focus = _card(snapshot, 3, 3)
     assert focus["card_id"] == 34
     assert focus["meanings"]["play"] == ["W5"]
     assert focus["meanings"]["good_touch"] == ["W5"]
     assert focus["note_identities"] == ["W5"]
+    for slot in range(4):
+        meanings = _card(snapshot, 0, slot)["meanings"]
+        assert meanings["prompt"] == []
+        assert meanings["finesse"] == []
 
 
 @pytest.mark.jax

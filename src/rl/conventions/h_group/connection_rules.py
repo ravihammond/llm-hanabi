@@ -64,6 +64,10 @@ class Lane(NamedTuple):
         assumed: Hidden Prompt stages provisionally requiring a new useful-copy
             promise. Prefix consumption clears flags backed by old guarantees;
             the Prompt identity and response role themselves remain unchanged.
+        evidence_allowed: Whether this interpretation may establish connecting
+            assumptions, independently of its receiver compatibility.
+        independent: Per-stage existing Play guarantees available without this
+            clue; temporary admission facts, never additional retained records.
     """
 
     identity: jax.Array
@@ -74,6 +78,8 @@ class Lane(NamedTuple):
     candidates: jax.Array
     conditional: jax.Array
     assumed: jax.Array | bool = False
+    evidence_allowed: jax.Array | bool = True
+    independent: jax.Array | bool = False
 
 
 class Result(NamedTuple):
@@ -398,7 +404,8 @@ def _lane(facts, identity):
     return Lane(safe.astype(jnp.int8), valid, giver_valid, masks,
                  jnp.where(active, suppliers.role, 0).astype(jnp.uint8),
                  jnp.where(active[:, None], suppliers.candidates, -1),
-                 active & suppliers.conditional, assumed)
+                 active & suppliers.conditional, assumed,
+                 independent=active & suppliers.independent)
 
 
 def _lower_fallback(facts, lanes):
@@ -633,8 +640,9 @@ def _build_observer(saved_masks, *values):
     unsafe = provenance.union(jnp.where(lanes.valid & ~safe, bits, 0), 0)
     lanes = lanes._replace(valid=lanes.valid & safe, assumed=assumed)
     lanes = connection_qualification.qualify(facts, lanes, saved_masks)
-    recognized = provenance.union(jnp.where(lanes.valid & lanes.giver_valid, bits, 0), 0)
-    completed_mask = provenance.union(jnp.where(lanes.valid & completed, bits, 0), 0)
+    evidence = lanes.valid & lanes.evidence_allowed
+    recognized = provenance.union(jnp.where(evidence & lanes.giver_valid, bits, 0), 0)
+    completed_mask = provenance.union(jnp.where(evidence & completed, bits, 0), 0)
     return lanes, recognized, unsafe, completed_mask
 
 
@@ -662,7 +670,8 @@ def build(inputs, saved_masks=None):
 
     lanes, recognized, unsafe, completed = jax.tree.map(restore, result)
     routes = records.make_play_routes(lanes.identity, lanes.valid, lanes.masks,
-                                      lanes.roles, lanes.candidates, lanes.conditional)
+        lanes.roles, lanes.candidates, lanes.conditional,
+        evidence_allowed=lanes.evidence_allowed)
     masks = provenance.union(jnp.where(lanes.valid,
                                       jnp.uint32(1) << lanes.identity.astype(jnp.uint32), 0), -1)
     return Result(routes, masks, recognized, unsafe, completed)

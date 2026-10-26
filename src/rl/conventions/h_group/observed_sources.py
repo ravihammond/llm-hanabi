@@ -79,6 +79,8 @@ def _lane_duties(route, focus, support, proof, scope):
     later = (order[None, :] > order[:, None]) & visible[:, None, :]
     later_visible = jnp.any(later, axis=-1)
     active = (route.stage_roles == 3) & ~route.done & ~route.stage_retired
+    # A merely possible reading cannot block another original's deferral.
+    active &= route.evidence_allowed
     hidden = window.compatible & scope.hidden[window.positions]
     hidden &= route.candidate_ids != focus
     duty = active[..., None] & hidden & (~route.conditional[..., None] | ~later_visible)
@@ -208,6 +210,9 @@ def _group_observations(routes, saves, focus, support, proof, duties, scope):
     compatible = routes.alive & ((routes.identity_masks & domain) != 0)
     rows = jax.vmap(_lane_observation, in_axes=(0,) + (None,) * 5)(
         routes, focus, support, proof, duties, scope)
+    # Observed certificates use the same permission as ordinary suppliers;
+    # an unqualified route remains a counterexample in the shared reduction.
+    rows = clue_sources.withhold_unqualified(rows, routes.evidence_allowed)
     result = clue_sources.intersect_lanes(rows, compatible)
 
     # A compatible Save supplies no response prescription. Its empty proof is

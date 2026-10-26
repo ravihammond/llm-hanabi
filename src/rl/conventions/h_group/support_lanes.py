@@ -25,6 +25,29 @@ class LaneView(NamedTuple):
     certified: jax.Array
 
 
+def export_view(local, support, focus, evidence_allowed):
+    """Retain possible focus meanings without publishing assumed connectors.
+
+    Args:
+        local: Closed Play-then-Save lanes after testing their assumptions.
+        support: Shared identity words before this group's local deductions.
+        focus: Current focus membership in the same full or compact card frame.
+        evidence_allowed: Permission for each Play lane to establish evidence.
+
+    Returns:
+        Compatible focus meanings with only justified nonfocus consequences.
+    """
+    # First test each interpretation with its assumptions. Once that test has
+    # finished, an unqualified reading keeps its focus but returns the other
+    # cards to the knowledge they had before this clue was considered.
+    save_count = local.possible.shape[0] - evidence_allowed.shape[0]
+    allowed = jnp.concatenate((evidence_allowed, jnp.ones(save_count, jnp.bool_)))
+    domains = jnp.where(
+        allowed[:, None] | focus[None], local.domains, support[None]
+    )
+    return LaneView(domains, local.possible, local.certified & allowed)
+
+
 def current_positions(cards):
     """Index current slots by stable card ID, with zero denoting absence.
 
@@ -519,4 +542,7 @@ def group_views(routes, saves, focus_id, card_ids, revealed, support,
     result = jax.vmap(lane_closure.close, in_axes=(0, 0, 0, None, None))(
         provisional.domains, provisional.possible, provisional.certified,
         card_ids, closure_geometry)
-    return LaneView(*result)
+    return export_view(
+        LaneView(*result), support, (card_ids == focus_id) & (focus_id >= 0),
+        routes.evidence_allowed,
+    )

@@ -137,6 +137,7 @@ class PlayRoutes:
     Attributes:
         identities: Original focus identity [..., L], or -1 for an unused lane.
         alive: Original alternatives still compatible with public evidence.
+        evidence_allowed: Frozen permission to establish connector evidence.
         retired: Focus-role retirement, separate from identity compatibility.
         record_ids: Stable original-geometry equivalence labels [..., L].
         stage_identity_masks: Required identity words [..., L, S].
@@ -152,6 +153,7 @@ class PlayRoutes:
 
     identities: jax.Array
     alive: jax.Array
+    evidence_allowed: jax.Array
     retired: jax.Array
     record_ids: jax.Array
     stage_identity_masks: jax.Array

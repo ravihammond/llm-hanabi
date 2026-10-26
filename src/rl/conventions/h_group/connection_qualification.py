@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Qualify hidden Prompt assumptions against existing action explanations."""
+"""Separate possible receiver readings from established connecting evidence."""
 
 import jax
 import jax.numpy as jnp
@@ -95,6 +95,24 @@ def _supported_prefixes(lanes, sources):
     return jnp.any(sources) & jnp.all(~assumed | supported, axis=-1)
 
 
+def _assumptions_follow_established_plays(lanes):
+    """Allow a new hidden promise only after established prerequisite Plays.
+
+    Args:
+        lanes: Original routes after ordered safety checks remove assumptions
+            already supported by prior useful-copy promises.
+
+    Returns:
+        Which routes introduce no new promise beyond an unresolved earlier link.
+    """
+    # The receiver might see the next connecting card in this observer's hand.
+    # That uncertainty cannot manufacture another useful card later in a chain
+    # that first depends on an unresolved reading of an earlier clue.
+    unresolved = (lanes.roles != 0) & ~jnp.asarray(lanes.independent, jnp.bool_)
+    earlier = jnp.cumsum(unresolved, axis=-1) - unresolved
+    return jnp.all(~jnp.asarray(lanes.assumed, jnp.bool_) | (earlier == 0), axis=-1)
+
+
 def _observed(facts, lanes, saved_masks, promises):
     """Qualify an external observer's hypotheses against retained sources.
 
@@ -105,7 +123,7 @@ def _observed(facts, lanes, saved_masks, promises):
         promises: Original recipient reservations for these existing routes.
 
     Returns:
-        The original routes with qualified validity flags and unchanged proofs.
+        Compatible receiver routes with separately qualified evidence flags.
     """
     # The actual visible focus explains the event without becoming a direct
     # restriction on the recipient's hidden alternatives.
@@ -122,14 +140,19 @@ def _observed(facts, lanes, saved_masks, promises):
     # hypothetical focus, while the actual Play and Save themselves remain.
     supported = _supported_prefixes(lanes, retained & actual)
     supported &= (saved_masks & visible) == 0
-    hypotheses = lanes.valid & ~source & supported
+    hypotheses = lanes.valid & ~source
+    hypotheses &= supported | _assumptions_follow_established_plays(lanes)
     protected = provenance.union(jnp.where(retained, bits, 0), axis=0)
+    # A receiver may see a hidden connector that this observer cannot certify.
+    # Such a reading stays possible but reserves nothing against other routes.
+    promises = jnp.where(supported, promises, jnp.uint32(0))
     accepted, _ = _retain(facts, lanes, hypotheses, promises, reserved, protected)
-    return lanes._replace(valid=retained | accepted)
+    return lanes._replace(valid=retained | accepted,
+                          evidence_allowed=retained | (accepted & supported))
 
 
 def qualify(facts, lanes, saved_masks):
-    """Retain hidden assumptions only when the observed action requires them.
+    """Retain receiver readings while qualifying their connecting assumptions.
 
     Args:
         facts: Original observer, giver and receiver frame.
@@ -137,7 +160,7 @@ def qualify(facts, lanes, saved_masks):
         saved_masks: Independently admitted Save identities for this same frame.
 
     Returns:
-        The original routes with qualified validity flags and unchanged proofs.
+        Compatible routes and separate permission to establish their connectors.
     """
     # Both observer paths use the same original recipient reservations; only
     # external observers need the additional observed-action qualification.
@@ -147,7 +170,7 @@ def qualify(facts, lanes, saved_masks):
         """Check the existing external explanations without rebuilding routes.
 
         Returns:
-            Routes supported by retained sources and their required prefixes.
+            Possible receiver routes with evidence qualified by actual sources.
         """
         # Reuse the prepared routes and Saves without another connection pass.
         return _observed(facts, lanes, saved_masks, promises)
@@ -161,7 +184,7 @@ def qualify(facts, lanes, saved_masks):
         # SELF and giver permissions use their own original information frame.
         retained, _ = _retain(
             facts, lanes, lanes.valid, promises, jnp.uint32(0), jnp.uint32(0))
-        return lanes._replace(valid=retained)
+        return lanes._replace(valid=retained, evidence_allowed=retained)
 
     # SELF and giver keep the original priority result. Their concealed focus
     # never supplies an observed identity to the external qualification branch.

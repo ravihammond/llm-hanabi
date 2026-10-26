@@ -16,7 +16,8 @@ class PlayProgram(NamedTuple):
     upper bits; identity bytes retain their signed int8 interpretation.
 
     Attributes:
-        lane_words: Uint16 identity byte, alive bit 8 and retired bit 9.
+        lane_words: Uint16 identity byte, alive bit 8, retired bit 9 and
+            connector evidence eligibility bit 10.
         stage_identity_masks: Unchanged uint32 identity words per stage.
         stage_words: Uint16 role byte, conditional bit 8, done bit 9 and
             stage-retired bit 10.
@@ -57,6 +58,16 @@ class PlayProgram(NamedTuple):
         """
         # Retirement ends the duty without deleting the retained identity.
         return (self.lane_words & jnp.uint16(512)) != 0
+
+    @property
+    def evidence_allowed(self):
+        """Read connector evidence eligibility without changing compatibility.
+
+        Returns:
+            Frozen permission for each route to establish supplier evidence.
+        """
+        # A possible focus meaning need not justify its hidden connectors.
+        return (self.lane_words & jnp.uint16(1024)) != 0
 
     @property
     def identity_masks(self):
@@ -149,6 +160,7 @@ def prepare(routes):
     lane = routes.identities.astype(jnp.uint8).astype(jnp.uint16)
     lane |= routes.alive.astype(jnp.uint16) << jnp.uint16(8)
     lane |= routes.retired.astype(jnp.uint16) << jnp.uint16(9)
+    lane |= routes.evidence_allowed.astype(jnp.uint16) << jnp.uint16(10)
     stage = routes.stage_roles.astype(jnp.uint16)
     stage |= routes.conditional.astype(jnp.uint16) << jnp.uint16(8)
     stage |= routes.done.astype(jnp.uint16) << jnp.uint16(9)

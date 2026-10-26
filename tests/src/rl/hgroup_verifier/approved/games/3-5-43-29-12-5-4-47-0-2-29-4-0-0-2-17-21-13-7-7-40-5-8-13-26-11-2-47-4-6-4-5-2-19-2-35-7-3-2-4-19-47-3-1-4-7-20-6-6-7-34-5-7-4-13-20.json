@@ -212442,10 +212442,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "G3",
+                  "G4"
                 ],
                 "play": [
-                  "G3"
+                  "G3",
+                  "G4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -212465,7 +212467,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "G3",
+                "G4"
               ],
               "literal_candidates": [
                 "G1",

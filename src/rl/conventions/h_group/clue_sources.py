@@ -73,6 +73,36 @@ def choose(previous, candidate, require_same=True):
     )
 
 
+def withhold_unqualified(proofs, evidence_allowed):
+    """Clear hypothetical supplier packets before checking shared evidence.
+
+    Args:
+        proofs: Complete supplier packets beginning with the original lane axes.
+        evidence_allowed: Whether each original lane may establish evidence.
+
+    Returns:
+        Whole packets with unqualified lanes replaced by empty evidence.
+    """
+    # Keep the lane itself available to the caller's universal check. Its empty
+    # packet prevents a possible interpretation from proving a shared supplier.
+    def clear(value):
+        """Apply the same original permission to one packet field.
+
+        Args:
+            value: Identity words, proof words, or establishment flags.
+
+        Returns:
+            The field with unqualified lanes cleared across all trailing axes.
+        """
+        # Identity and its provenance leave together, so a detached certificate
+        # cannot revive a claim after the associated word has been withheld.
+        shape = evidence_allowed.shape + (1,) * (
+            value.ndim - evidence_allowed.ndim)
+        return jnp.where(evidence_allowed.reshape(shape), value, jnp.zeros_like(value))
+
+    return jax.tree.map(clear, proofs)
+
+
 def _scatter_sources(cards, indices, sources):
     """Materialize sparse stage certificates with explicit last-stage priority.
 
@@ -524,6 +554,9 @@ def group_proofs(
             visible_reader, playable, lookup, route_geometry,
         )
         results = choose(results, prefixes, require_same=False)
+    # Both certificate producers obey the same admission permission. Keep all
+    # possible alternatives in the reduction, including their empty packets.
+    results = withhold_unqualified(results, routes.evidence_allowed)
     result = without_save_counterexample(
         intersect_lanes(results, compatible), saves, focus_domain
     )

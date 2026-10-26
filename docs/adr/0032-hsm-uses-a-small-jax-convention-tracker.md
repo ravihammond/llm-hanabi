@@ -235,17 +235,58 @@ that still require a new useful-copy assumption. When an observer models another
 receiver, build Save alternatives before qualifying connections and reuse those
 calculations. Independently supported routes and the observer-visible
 actual-focus route supply explanations after existing safety checks. Another
-hypothetical route may reuse a new hidden
+hypothetical route may establish a new hidden
 Prompt only when every applicable actual-focus explanation requires the same
 original response prefix. Compare required identities, roles, conditional flags
 and ordered original candidate windows. Require a nonempty supporting Play
 explanation; an applicable Save prevents unconditional reuse.
 
+Retain compatible receiver interpretations without establishing their connecting
+assumptions only within a bounded admission rule. An unsupported external
+hypothesis may introduce a new useful-copy Prompt at the first prerequisite not
+already supplied by an independently established Play. Carry the supplier's
+existing `independent` flags through the temporary `Lane` while locating that
+prerequisite in the original four-stage sequence. Earlier partial Play meanings
+do not advance it. The ordered prefix scan still clears assumptions backed by
+prior useful-copy promises, and prior named meanings remain reusable.
+
+For example, an independently established R2 can precede a hypothetical R3
+Prompt connecting to R4. A merely possible B2 Play cannot justify inventing a
+later B4 Prompt for B5. This rule limits unsupported convention inference; it
+does not assert that the rejected hypothetical cards cannot physically coexist.
+Actual-focus explanations and hypotheses with the required shared source prefix
+retain their existing qualification, including supported later Prompts. Apply no
+blanket rank or chain-length limit.
+
+Each admitted original Play route carries an `evidence_allowed` Boolean
+separately from `alive` compatibility and conditional response windows. The
+unsupported receiver hypothesis retains no permission to establish its assumed
+connector. Admission freezes eligibility; later uniqueness or singleton
+candidates cannot promote it. The prepared program packs eligibility into spare
+lane-word bit 10; temporary admission flags add no retained route fields.
+
 Apply recipient-Prompt priority first to the source explanations, then to the
-qualified hypotheses. A hypothesis cannot eliminate its own supporting source.
+hypotheses. Only eligible evidence contributes priority reservations. A hypothesis
+cannot eliminate its own supporting source.
 Established connections and receiver SELF reasoning keep their existing
 treatment. These are fixed reductions over the existing alternatives, without
 route reconstruction, new matching jobs or combinations across clues.
+
+The shared scope calculation tests each original route's hypothetical connector
+restrictions for compatibility once. Before exporting an unqualified lane, restore
+its pre-group nonfocus domains and clear its supplier certificates. Retain its
+focus identity and compatibility. Ordinary and compact calculations use the same
+rule. All compatible admitted alternatives remain in universal reductions,
+including those that supply no response evidence. Focus meanings remain unions;
+delayed identities do not become immediately ready merely by remaining possible.
+
+Supplier roles, readiness, conditions, reservations, ordinary and Prompt source
+certificates, and diagnostic certificates all honor eligibility. Independent
+evidence survives in its original records. Side admission considers every
+applicable receiver alternative without exporting hypothetical prerequisites.
+Scope simplification withdraws current consequences together while preserving
+the original records. The public canonical snapshot and reporting schema remain
+unchanged.
 
 Chronological focused Play roles replace earlier Prompt/Finesse labels on that
 card while preserving original stage constraints and other candidates. Re-clue
@@ -261,7 +302,8 @@ after the focus dies.
 
 A trusted response retains every original group that can explain it. An existing
 Play stage competes with a newer Prompt/Finesse even though it issues no new
-instruction. Only demonstrated duties enable response learning; a Play alone
+instruction. Only demonstrated duties with established connecting evidence enable
+response learning; a Play alone
 cannot choose an interpretation. An actual matching conditional response may
 demonstrate its named prescription without prior proof of readiness. Keep the
 original current-stage, first-candidate and identity checks. Selecting its higher
@@ -280,7 +322,8 @@ retain that possible ordinary explanation. These conservative bounds only
 withhold response attribution; they do not prove a joint assignment or grant
 play permission. SELF reasoning and public response completion remain unchanged.
 
-Semantic nonresponse requires the frozen trusted-action verdict for both
+Semantic nonresponse requires eligible connecting evidence and the frozen
+trusted-action verdict for both
 tentative Finesse elimination and conditional cursor advancement. Prospective
 clue contexts assume a compliant pass; an actual violation cannot refute an
 unseen explanation by presumed compliance. Public matching responses, wrong

@@ -177,9 +177,10 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     current = pending & (jnp.arange(hsm_types.MAX_STAGES) == jnp.argmax(pending, axis=-1)[..., None])
     first = _first_candidates(routes, lookup)
     active = pending & routes.alive[..., None] & (first.count > 0) & event.active
-    # A refusal can reveal its card, but a violating action cannot prove that
-    # an unseen tentative duty was absent. Hypothetical clues assume compliance.
-    missed = active & allow_nonresponse & _missed_finesse(
+    # Only an established prescription can interpret silence as a refusal.
+    # Public reveals still refine every route, including receiver hypotheses.
+    response_allowed = allow_nonresponse & routes.evidence_allowed[..., None]
+    missed = active & response_allowed & _missed_finesse(
         routes, first, current, lookup, event)
     active &= ~missed
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
@@ -191,7 +192,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     prompt = selected & (routes.stage_roles == 2)
     finesse = selected & (routes.stage_roles == 3)
     prefix = prompt & event.successful & (first.count > 1)
-    passing = active & allow_nonresponse & ~matches & ~prompt & ~finesse
+    passing = active & response_allowed & ~matches & ~prompt & ~finesse
     passing &= routes.conditional & current
     passing &= (first.card != focus[:, None, None]) & (first.owner == event.actor) & ~first.ready
     cursor = jnp.where(prefix | passing, first.position + 1, routes.cursor).astype(jnp.uint8)
@@ -323,7 +324,9 @@ def _explaining_lanes(routes, lookup, event):
     responds = jnp.where(routes.stage_roles == 1, member, first.card == event.card_id)
     supports &= responds & ((routes.stage_identity_masks & identity) != 0)
     named = (routes.stage_roles == 2) | (routes.stage_roles == 3)
-    demonstrated = supports & named
+    # A hypothetical route remains a competing explanation without proving
+    # that the player answered a Prompt or Finesse established by this clue.
+    demonstrated = supports & named & routes.evidence_allowed[..., None]
     concrete = demonstrated & ~routes.conditional
 
     return jnp.any(supports, -1), jnp.any(demonstrated, -1), jnp.any(concrete, -1)
@@ -485,7 +488,10 @@ def _deferred_stage(routes, event, playable):
     future &= (routes.stage_roles == 3) & routes.conditional
     selected = jnp.argmax(future, axis=-1)
     masks = jnp.take_along_axis(routes.stage_identity_masks, selected[..., None], axis=-1)[..., 0]
-    allowed = routes.alive & jnp.any(answered, -1) & jnp.any(future, -1)
+    # A public response can discharge any hypothesis, but only an eligible
+    # original prescription may establish a new deferred supplier obligation.
+    allowed = routes.alive & routes.evidence_allowed
+    allowed &= jnp.any(answered, -1) & jnp.any(future, -1)
 
     return selected, allowed & ((masks & ~playable) != 0)
 

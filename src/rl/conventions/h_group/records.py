@@ -37,7 +37,7 @@ def _original_record_ids(alive, masks, roles, candidates, conditional):
 
 
 def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
-                     candidate_ids, conditional):
+                     candidate_ids, conditional, *, evidence_allowed=None):
     """Freeze original supplier geometry and initialize its event progress.
 
     Args:
@@ -47,6 +47,8 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
         stage_roles: NONE/Play/Prompt/Finesse kinds [..., 5, 4].
         candidate_ids: Original ordered stable IDs [..., 5, 4, 5].
         conditional: Original response-window flags [..., 5, 4].
+        evidence_allowed: Connector evidence permissions [..., 5], or None to
+            permit every admitted route's original evidence.
 
     Returns:
         Declared PlayRoutes with immutable originals and separate progress flags.
@@ -60,6 +62,9 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
     candidates = candidate_ids.astype(jnp.int8)
     windows = conditional.astype(jnp.bool_)
     valid = alive.astype(jnp.bool_) & (identities >= 0)
+    # Keep the receiver's possible interpretation even when its hidden
+    # connector assumptions cannot establish evidence about another card.
+    evidence = valid if evidence_allowed is None else valid & evidence_allowed
     positions = jnp.left_shift(jnp.uint8(1), jnp.arange(hsm_types.MAX_CANDIDATES,
                                                      dtype=jnp.uint8))
     enabled = jnp.sum(jnp.where(candidates >= 0, positions, jnp.uint8(0)), axis=-1,
@@ -67,6 +72,7 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
 
     return hsm_types.PlayRoutes(
         identities=identities.astype(jnp.int8), alive=valid,
+        evidence_allowed=evidence.astype(jnp.bool_),
         retired=jnp.zeros(valid.shape, jnp.bool_),
         record_ids=_original_record_ids(valid, masks, roles, candidates, windows),
         stage_identity_masks=masks, stage_roles=roles, candidate_ids=candidates,

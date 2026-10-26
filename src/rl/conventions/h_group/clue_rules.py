@@ -384,6 +384,9 @@ def _focus_has_pending_finesse(state, context):
     old_focus = bank.focus_card_ids[games, context.observer_ids]
     old_words = jnp.take_along_axis(lookup, jnp.maximum(old_focus, 0), -1)
     alive = bank.accepted[games, context.observer_ids][..., None] & routes.alive
+    # Only established connecting evidence can protect an old Finesse from a
+    # fresh focus; a possible receiver reading creates no response duty.
+    alive &= routes.evidence_allowed
     alive &= (old_focus >= 0)[..., None] & ((old_words[..., None] & routes.identity_masks) != 0)
 
     # Disabled, passed, removed and incompatible originals cannot change
@@ -710,6 +713,7 @@ def _minimum_value(context, connected, touch):
     new_value = jnp.any(touch.new & ~touch.known_side & (touch.outside != 0), -1)
     routes = connected.routes
     concrete = jnp.any((routes.stage_roles == 3) & ~routes.conditional, -1)
+    concrete &= routes.evidence_allowed
     focus = jnp.maximum(context.focus_slots, 0)[..., None]
     visible = jnp.take_along_axis(_target(context.sources, context.clue), focus, -1)[..., 0]
     bits = jnp.uint32(1) << jnp.maximum(routes.identities, 0).astype(jnp.uint32)

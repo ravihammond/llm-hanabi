@@ -1,4 +1,4 @@
-"""Reuse hidden response prefixes only when the observed clue establishes them."""
+"""Keep possible receiver readings distinct from established response prefixes."""
 
 import pytest
 
@@ -11,12 +11,12 @@ from tests.src.rl.hsm_profiler.profiler_generation_test_support import (
 
 @pytest.mark.jax
 @pytest.mark.parametrize("discarded, plays, saves", (
-    (3, ["R2", "R4"], ["R4"]),
+    (3, ["R2", "R3", "R4"], ["R4"]),
     (4, ["R2", "R3", "R4"], []),
 ), ids=("compatible-save", "required-higher-play"))
 def test_observed_higher_play_qualifies_only_required_hidden_prefixes(
         discarded, plays, saves):
-    """Let a Save veto assumptions while a higher Play supports its lower prefix.
+    """Let a Save veto duties without deleting a possible receiver Play reading.
 
     Args:
         discarded: Publicly discarded R4 or R5 before the tested clue.
@@ -39,7 +39,8 @@ def test_observed_higher_play_qualifies_only_required_hidden_prefixes(
     assert update.violations.tolist() == [False]
 
     # R3 shares the original first Prompt window of the actual R4 route.
-    # A compatible stage-free R4 Save prevents treating that window as required.
+    # A compatible stage-free R4 Save prevents treating that window as required,
+    # while Bob still models Cathy's possible R3 interpretation of her card.
     report = inspect_scenario_report(game, actions, catalogue_for(3))
     assert report.snapshot["observer_seat"] == 1
     cathy = next(hand for hand in report.snapshot["hands"] if hand["seat"] == 2)
@@ -47,3 +48,5 @@ def test_observed_higher_play_qualifies_only_required_hidden_prefixes(
     assert focus["card_id"] == 10
     assert focus["meanings"]["play"] == plays
     assert focus["meanings"]["critical_save"] == saves
+    if saves:
+        assert not bool(game.state.ready.role_masks[0, 1, 1, :, 1:3].any())

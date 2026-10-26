@@ -72,6 +72,11 @@ def _reservation(routes, saves, focus_ids):
         Common reserved identities and original-card dependency words.
     """
     active, reserved, _ = _alternatives(routes, saves)
+    # A possible receiver reading can veto unanimity, but its hypothetical
+    # connectors cannot reserve copies against another card's interpretation.
+    eligible = jnp.concatenate((routes.evidence_allowed,
+                                jnp.ones_like(saves.alive)), -1)
+    reserved = jnp.where(eligible, reserved, jnp.uint32(0))
     full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
     options = jnp.where(active, reserved, full)
     common = jax.lax.reduce(options, full, jax.lax.bitwise_and,
@@ -79,7 +84,8 @@ def _reservation(routes, saves, focus_ids):
     # An empty interpretation set proves no reservation or useful obligation.
     common = jnp.where(jnp.any(active, -1), common, 0)
     candidates = routes.candidate_ids
-    member = routes.alive[..., None, None] & (routes.stage_roles[..., None] != 0)
+    member = (routes.alive & routes.evidence_allowed)[..., None, None]
+    member &= routes.stage_roles[..., None] != 0
     bits = provenance.card_bits(jnp.where(member, candidates, -1))
     dependencies = provenance.union(bits, axis=(-4, -3, -2))
     dependencies |= provenance.card_bits(focus_ids)

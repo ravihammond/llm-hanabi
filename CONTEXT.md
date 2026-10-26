@@ -21,6 +21,24 @@ The modeled recipient's interpretation of an accepted positive clue, retained se
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.
 
+**Possible receiver Play interpretation**:
+A compatible reading admitted by the bounded convention rules in the modeled
+receiver's information scope. An observer may retain a reading that depends on
+their hidden connector without identifying that card or creating a duty. When
+the observed action does not establish the connecting assumptions, a new
+useful-copy Prompt may occur only at the first prerequisite not already supplied
+by an independently established Play. Prior useful-copy promises and named
+meanings remain usable. This limits unsupported inference; it does not classify
+every excluded hypothetical assignment as physically impossible.
+
+**Established connecting evidence**:
+Permission for an original Play interpretation to establish its connecting
+assumptions. Admission qualifies this separately from receiver compatibility.
+An unqualified reading remains a counterexample to unanimous response duties,
+but cannot narrow other cards, certify suppliers, or learn from nonresponse.
+Public reveals and departures still refine its original candidates. Becoming
+the sole surviving reading does not promote it into established evidence.
+
 **Independent identity guarantee**:
 Evidence that a required identity holds across the relevant convention-supported possibilities. Visible identity or a complete singleton domain suffices. Reducing a mixed domain to its sole non-Trash identity additionally requires an independently established useful-copy guarantee. A giver relying on their own hidden card as a connector needs this evidence; Good Touch or permission to play alone is insufficient. A compatible prior Play or Finesse alternative can remain a conditioned connection without becoming an unconditional identity guarantee. A partial meaning available only in the observer's hidden hand remains a hypothesis, allowing an eligible visible blind supplier to retain precedence. It must preserve the original Prompt window when other independently useful compatible originals lack the required named permission.
 

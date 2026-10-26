@@ -142,8 +142,16 @@ def views(
     provisional = jax.tree.map(
         lambda a, b: jnp.concatenate((a, b), 0), play, save
     )
-    return jax.vmap(_close, in_axes=(0, 0, 0, None, None))(
+    local = jax.vmap(_close, in_axes=(0, 0, 0, None, None))(
         *provisional, cards, closure
+    )
+    # Publish through the same evidence rule as full scopes, after all original
+    # connector assumptions have passed their compatibility checks.
+    indices = jnp.minimum(stages.indices, cards.shape[0] - 1)
+    focus_here = stages.valid & (cards[indices] == focus) & (focus >= 0)
+    words = jnp.where(stages.valid, support[indices], 0)
+    return support_lanes.export_view(
+        local, words, focus_here, routes.evidence_allowed
     )
 
 

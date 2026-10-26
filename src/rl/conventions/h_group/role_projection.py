@@ -222,8 +222,11 @@ def _group_rows(
     # asks another card to respond. Re-clue retirement alone does not end those
     # suppliers, so test physical presence rather than the focus-role flag.
     present = (focus_id >= 0) & jnp.any(card_ids == focus_id)
-    row_roles = jnp.where(present, row_roles, 0)
-    row_ready = jnp.where(present, row_ready, 0)
+    # A possible reading retains its focus below, but its hypothetical stages
+    # cannot prescribe responses or duties on other cards.
+    allowed = present & routes.evidence_allowed
+    row_roles = jnp.where(allowed[:, None, None], row_roles, 0)
+    row_ready = jnp.where(allowed[:, None, None], row_ready, 0)
     active = possible[:count] & ~routes.retired
     focus_words = jnp.where(active[:, None] & focus[None], identity[:, None], 0)
     row_roles = row_roles.at[..., 0].set(row_roles[..., 0] | focus_words)
@@ -363,7 +366,9 @@ def _diagnostic_certificates(routes, card_ids, support, certified):
         | (original_play & certain.any(-1))
     )
     count = routes.identities.shape[0]
-    return certified.at[:count].set(certified[:count] | jnp.all(sufficient, -1))
+    # Independent certainty checks cannot promote an unqualified explanation.
+    qualified = (certified[:count] | jnp.all(sufficient, -1))
+    return certified.at[:count].set(qualified & routes.evidence_allowed)
 
 
 def group_diagnostics(
@@ -454,6 +459,7 @@ def group_condition_words(
         & ~routes.done
         & ~routes.stage_retired
         & (previous >= 0)
+        & routes.evidence_allowed[:, None]
     )
     active &= (focus_id >= 0) & jnp.any(card_ids == focus_id)
     pairs = (
@@ -531,6 +537,7 @@ def _condition_pairs(routes, focus_id, card_ids, windows, geometry=None):
         & ~routes.done
         & ~routes.stage_retired
         & (previous >= 0)
+        & routes.evidence_allowed[:, None]
     )
     active &= (focus_id >= 0) & jnp.any(card_ids == focus_id)
     active &= card_ids[target] != focus_id
@@ -662,6 +669,36 @@ def _group_supplier_inputs(proof, sources, scope):
     return known, promised, playable, readers, pooled, footprint
 
 
+def _group_readers(routes, focus, readers, scope, geometry):
+    """Keep every original reader behind a group's proposed useful guarantee.
+
+    Args:
+        routes: Original Play routes with their unchanged candidate membership.
+        focus: Stable ID of the clue's original focus.
+        readers: Already qualified dependencies for each current card.
+        scope: Current stable cards and their membership bits.
+        geometry: Optional prepared original group geometry.
+
+    Returns:
+        The original supplier and focus readers plus their transitive evidence.
+    """
+    # Even excluded earlier attempts helped establish the remaining response.
+    # Preserve their original IDs so a replacement or dependent target cannot
+    # supply an apparently independent proof.
+    if geometry is None:
+        positions = jnp.arange(routes.candidate_ids.shape[-1])
+        enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+        originals = provenance.union(provenance.card_bits(jnp.where(
+            enabled & (routes.stage_roles[..., None] != 0),
+            routes.candidate_ids, -1,
+        )), (0, 1, 2))
+        originals |= provenance.card_bits(focus)
+    else:
+        originals = geometry.supplier_bits
+    read = provenance.intersects(scope.bits, originals)
+    return originals | provenance.union(jnp.where(read[:, None], readers, 0), 0)
+
+
 def _group_guarantee(
     routes, saves, focus, possible, candidate_rows, qualified_inputs,
     scope, geometry=None):
@@ -715,28 +752,16 @@ def _group_guarantee(
     save_focus = jnp.where(
         ~saves.retired & focus_here.any(), saves.identity_masks, 0
     )
-    words = jnp.concatenate((stages | play_focus, save_focus)) & ~scope.dead
+    # Keep an unqualified lane in the universal check with no useful-copy
+    # claim. Its possible focus meaning alone does not reserve a physical copy.
+    play_words = jnp.where(routes.evidence_allowed, stages | play_focus, 0)
+    words = jnp.concatenate((play_words, save_focus)) & ~scope.dead
     common = jax.lax.reduce(
         jnp.where(possible, words, full), full, jax.lax.bitwise_and, (0,)
     )
     common = jnp.where(possible.any(), common, jnp.uint32(0))
 
-    # Name all original readers, including excluded earlier attempts. The proof
-    # cannot borrow a replacement ID or erase a target-dependent SELF certificate.
-    if geometry is None:
-        positions = jnp.arange(routes.candidate_ids.shape[-1])
-        enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
-        originals = provenance.union(provenance.card_bits(jnp.where(
-            enabled & (routes.stage_roles[..., None] != 0),
-            routes.candidate_ids, -1,
-        )), (0, 1, 2))
-        originals |= provenance.card_bits(focus)
-    else:
-        originals = geometry.supplier_bits
-    read = provenance.intersects(scope.bits, originals)
-    evidence = originals | provenance.union(
-        jnp.where(read[:, None], readers, 0), 0
-    )
+    evidence = _group_readers(routes, focus, readers, scope, geometry)
     members = provenance.intersects(scope.bits, evidence) & (scope.cards >= 0)
     common = jnp.where(jnp.any(members & ~scope.hidden), 0, common)
     return common, evidence
