@@ -1,0 +1,32 @@
+num_levels: 4
+models_root: models/pipeline_v2
+# Shares run_name with obl_play_gtp so BM_L0 is reused; start from OBL_L1.
+run_name: OBL_PLAY_GTP
+resume: false
+
+start_level: 1
+start_type: obl
+conventions: ["play", "gtp"]
+verifier_type: "legacy-h-group-flat"
+wandb_project: pipeline-v2
+rnn: GRU
+num_rnn_layers: 1
+debug: false
+
+bm:
+  experiment: belief
+  label: BM
+  overrides:
+    BM_TOTAL_TIMESTEPS: 2e8
+
+obl:
+  experiment: obl
+  label: OBL
+  total_timesteps: 5e9
+  level_overrides:
+    1:
+      TOTAL_TIMESTEPS: 1e10
+  overrides:
+    R_MIX:
+      - [0.0, 0.2, 0.0]  # play
+      - [0.0, 0.2, 0.0]  # gtp

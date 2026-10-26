@@ -1,0 +1,46 @@
+defaults:
+  - base
+  - _self_
+
+# Dataset
+# "DATASET_PATH_TRAIN": "/home/shashank/hf/data/2_player_games_train_1k.safetensors"
+# "DATASET_PATH_VAL": "/home/shashank/hf/data/2_player_games_val.safetensors"
+"DATASET_PATH": "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/data/bot_games.safetensors"
+
+# Force private obs (PUBLIC_RNN inherits False from base, but be explicit)
+"PUBLIC_RNN": False
+"OBL": False
+
+# BC Training Hyperparameters
+"NUM_EPOCHS": 75
+"NUM_RNN_LAYERS": 1
+"NUM_FF_LAYERS": 1
+"ACT_FN": "gelu"
+"WIDTH": 512
+"LR": 5e-3
+"LR_FINAL": 1e-4
+"ANNEAL_LR": true
+"BATCH_SIZE": 128
+"GREEDY_EVAL": true
+"DROPOUT_RATE": 0.5
+"PRE_LSTM_DROPOUT": false
+"LAYER_NORM": true
+"POST_LSTM_LAYER_NORM": false
+
+# DATA CONFIGS
+"MIN_SCORE": 20 # filter dataset to only include games with score >= MIN_SCORE; set to None to disable
+"COLOR_AUGMENT": true
+
+# Self-play evaluation
+"EVAL_SELF_PLAY_INTERVAL": 5  # evaluate every N epochs; set to 0 to disable
+
+# HP Sweep
+"HP_TUNE": False
+"SWEEP_FITNESS": "best_val_acc"  # "best_sp_mean" or "best_val_acc"
+
+# Logging / Saving
+"WANDB_MODE": "online"
+"SAVE_PATH": "outputs/bc_models"
+"CHECKPOINTS": false
+
+

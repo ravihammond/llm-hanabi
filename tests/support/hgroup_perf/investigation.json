@@ -1,0 +1,578 @@
+{
+  "scope": "Historical pre-migration performance investigation. Current production changes and validation are recorded in migration.json.",
+  "objective": "/Users/ravi/.codex/attachments/3e3b8576-a791-4e48-a4ea-76147e1a9675/goal-objective.md",
+  "baseline_revision": "f183290a659e4f59e68f765be50c2594d9c937e8",
+  "status": "ordinary_single_run_pass_conservative_max_work_fails_goal_incomplete",
+  "production_policy": "Keep src/rl unchanged; all candidates are isolated package overlays.",
+  "execution_policy": "One numerical process at a time, coordinated by root.",
+  "baseline_report": "/private/tmp/hgroup-perf-baseline-1.json",
+  "baseline_mean_ms": 157.04473973759872,
+  "baseline_max_ms": 417.35870903357863,
+  "phase_report": "/private/tmp/hgroup-perf/baseline-phases.json",
+  "experiments": [
+    {
+      "name": "packed_counts",
+      "overlay": "/private/tmp/hgroup-perf/packed",
+      "report": "/private/tmp/hgroup-perf/incremental/complete-packed.json",
+      "mean_ms": 140.169,
+      "max_ms": 363.768,
+      "note": "Promising component; does not meet complete-turn target."
+    },
+    {
+      "name": "fixed_bound_packed_matching",
+      "overlay": "/private/tmp/hgroup-perf/bitset",
+      "report": "/private/tmp/hgroup-perf/bitset/complete-fixed-matching.json",
+      "mean_ms": 169.411,
+      "max_ms": 621.744,
+      "note": "16384 all-leaf random comparisons and 66 matching tests passed; rejected as primary complete-turn optimization."
+    },
+    {
+      "name": "full_unroll",
+      "overlay": "/private/tmp/hgroup-perf/scheduler",
+      "report": "/private/tmp/hgroup-perf/scheduler/complete-unroll.json",
+      "mean_ms": 163.854,
+      "max_ms": 507.805,
+      "cold_seconds": 55.322,
+      "note": "Rejected: latency, cold compilation and temporary memory regress."
+    },
+    {
+      "name": "records_combined",
+      "overlay": "/private/tmp/hgroup-perf/records_combined",
+      "report": "/private/tmp/hgroup-perf/records_combined/complete.json",
+      "mean_ms": 62.725,
+      "max_ms": 187.286,
+      "cold_seconds": 32.4264,
+      "selected_temporary_bytes": 882472,
+      "persistent_bytes_per_game": 271605,
+      "note": "Packed counts, sparse supplier packets, inverse ID lookup, sparse production condition flags, packed reader membership; protected comparison still pending for this base."
+    },
+    {
+      "name": "cached_prefixes",
+      "overlay": "/private/tmp/hgroup-perf/cached_prefixes",
+      "note": "Protected seeds0/1/2 zero differences; seed3 known20 informational differences, zero replay errors. Marginal speed gain and temporary bytes10208 over baseline; not current primary.",
+      "report": "/private/tmp/hgroup-perf/cached_prefixes/complete.json",
+      "mean_ms": 59.6192909,
+      "max_ms": 149.8675002,
+      "cold_seconds": 36.4994342,
+      "selected_temporary_bytes": 1593016
+    },
+    {
+      "name": "scatterless",
+      "overlay": "/private/tmp/hgroup-perf/scatterless",
+      "report": "/private/tmp/hgroup-perf/scatterless/complete.json",
+      "mean_ms": 61.416,
+      "max_ms": 182.497,
+      "cold_seconds": 34.2747,
+      "selected_temporary_bytes": 881416,
+      "persistent_bytes_per_game": 271605,
+      "note": "Property equivalence passed; full protected comparison pending for this newest combination."
+    },
+    {
+      "name": "hidden_scatterless",
+      "overlay": "/private/tmp/hgroup-perf/hidden_scatterless",
+      "report": "/private/tmp/hgroup-perf/hidden_scatterless/complete.json",
+      "mean_ms": 54.71,
+      "max_ms": 127.882,
+      "cold_seconds": 33.614,
+      "selected_temporary_bytes": 882792,
+      "persistent_bytes_per_game": 271605,
+      "note": "Property equivalence passed; full protected comparison pending for this newest combination."
+    },
+    {
+      "name": "hidden_owner",
+      "overlay": "/private/tmp/hgroup-perf/hidden_owner",
+      "report": "/private/tmp/hgroup-perf/hidden_owner/complete.json",
+      "mean_ms": 56.40217499178532,
+      "max_ms": 164.3903749063611,
+      "cold_seconds": 33.67357099941,
+      "selected_temporary_bytes": 630184,
+      "inspection_temporary_bytes": 567824,
+      "persistent_bytes_per_game": 271605,
+      "process_peak_bytes": 1911062528,
+      "note": "All154complete actions finish; latest full protected comparison pending. Raw outliers retained."
+    },
+    {
+      "name": "grouped_owner",
+      "overlay": "/private/tmp/hgroup-perf/grouped_owner",
+      "report": "/private/tmp/hgroup-perf/grouped_owner/complete.json",
+      "mean_ms": 55.914516524448025,
+      "max_ms": 282.648625317961,
+      "cold_seconds": 35.0285871271044,
+      "selected_temporary_bytes": 1110104,
+      "inspection_temporary_bytes": 561456,
+      "persistent_bytes_per_game": 271605,
+      "process_peak_bytes": 2097037312,
+      "note": "All154complete actions finish; latest full protected comparison pending. Raw outliers retained."
+    },
+    {
+      "name": "grouped_all",
+      "overlay": "/private/tmp/hgroup-perf/grouped_all",
+      "report": "/private/tmp/hgroup-perf/grouped_all/complete.json",
+      "mean_ms": 51.40579244508952,
+      "max_ms": 121.4560829102993,
+      "cold_seconds": 39.28741895919666,
+      "selected_temporary_bytes": 1110936,
+      "inspection_temporary_bytes": 562144,
+      "persistent_bytes_per_game": 271605,
+      "process_peak_bytes": 2223718400,
+      "note": "All154complete actions finish; latest full protected comparison pending. Raw outliers retained."
+    },
+    {
+      "name": "compact_prefix_opt2",
+      "overlay": "/private/tmp/hgroup-perf/compact_prefix",
+      "report": "/private/tmp/hgroup-perf/compact_prefix/complete-opt2.json",
+      "mean_ms": 43.010603896547835,
+      "max_ms": 96.18237521499395,
+      "cold_seconds": 38.95908929267898,
+      "selected_temporary_bytes": 533368,
+      "inspection_temporary_bytes": 465200,
+      "persistent_bytes_per_game": 156405,
+      "process_peak_bytes": 1568505856,
+      "compiler_flags": "--xla_backend_optimization_level=2 --xla_disable_hlo_passes=while-loop-invariant-code-motion --xla_cpu_parallel_codegen_split_count=64 --xla_backend_extra_options=--enable-misched=false",
+      "note": "First154-turn passing ordinary run; unchanged protected0/1/2 pass. Full-schedule stress running; repeatedrun/tailheadroom and1000batch stillpending. Compact IDs lifecycle2048+Prompt4000 exact parity passed.",
+      "protected_verifier": {
+        "log": "/private/tmp/hgroup-perf/compact_prefix/verify-opt2.txt",
+        "seeds_0_1_2_differences": [
+          0,
+          0,
+          0
+        ],
+        "seed3_known_differences": 20,
+        "replay_errors": 0,
+        "exit_code": 1
+      }
+    },
+    {
+      "name": "compact_stages_opt2",
+      "overlay": "/private/tmp/hgroup-perf/compact_stages",
+      "report": "/private/tmp/hgroup-perf/compact_stages/complete-opt2.json",
+      "mean_ms": 48.51094448890586,
+      "max_ms": 113.82645787671208,
+      "cold_seconds": 34.430588874500245,
+      "selected_temporary_bytes": 534520,
+      "inspection_temporary_bytes": 465856,
+      "persistent_bytes_per_game": 156405,
+      "process_peak_bytes": 2216804352,
+      "note": "Components passed property parity; newest combined protected replay pending. Every raw timing retained."
+    },
+    {
+      "name": "compact_geometry_opt2",
+      "overlay": "/private/tmp/hgroup-perf/compact_geometry",
+      "report": "/private/tmp/hgroup-perf/compact_geometry/complete-opt2.json",
+      "mean_ms": 39.98058012614099,
+      "max_ms": 104.42949971184134,
+      "cold_seconds": 32.754236416425556,
+      "selected_temporary_bytes": 534088,
+      "inspection_temporary_bytes": 465048,
+      "persistent_bytes_per_game": 156405,
+      "process_peak_bytes": 2188722176,
+      "note": "Components passed property parity; newest combined protected replay pending. Every raw timing retained."
+    },
+    {
+      "name": "compact_geometry_licm_opt2",
+      "overlay": "/private/tmp/hgroup-perf/compact_geometry",
+      "report": "/private/tmp/hgroup-perf/compact_geometry/complete-licm-opt2.json",
+      "mean_ms": 113.14708439258301,
+      "max_ms": 1728.360875044018,
+      "cold_seconds": 80.99531604163349,
+      "selected_temporary_bytes": 12871464,
+      "inspection_temporary_bytes": 6586680,
+      "note": "Rejected: enabling while-loop invariant code motion balloons executable scratch and regresses cold and warmed full-turn performance. Preserve canonical disabled pass."
+    },
+    {
+      "name": "compact_factored_opt2",
+      "overlay": "/private/tmp/hgroup-perf/compact_factored",
+      "report": "/private/tmp/hgroup-perf/compact_factored/complete-opt2.json",
+      "mean_ms": 50.079216206954285,
+      "max_ms": 308.8308754377067,
+      "cold_seconds": 38.8493137084879,
+      "selected_temporary_bytes": 535512,
+      "inspection_temporary_bytes": 465816,
+      "process_peak_bytes": 1707589632,
+      "note": "Exact round factorization passed focused parity and deduction-round test, but this complete run did not improve latency."
+    },
+    {
+      "name": "geometry_unroll_both_opt2",
+      "overlay": "/private/tmp/hgroup-perf/geometry_unroll_both",
+      "report": "/private/tmp/hgroup-perf/geometry_unroll_both/complete-opt2.json",
+      "mean_ms": 50.924863639082034,
+      "max_ms": 121.62570795044303,
+      "cold_seconds": 59.28217720752582,
+      "selected_temporary_bytes": 535432,
+      "inspection_temporary_bytes": 465816,
+      "process_peak_bytes": 1616510976,
+      "note": "No warm improvement; all raw maxima retained. Unrolling also exceeds cold compilation budget."
+    }
+  ],
+  "pending": [
+    "Latest user directs singleton-only maximum-work performance measurement; prior1000-batch performance requirement superseded.",
+    "Firstordinary154turn runmax96.1824ms,cold38.9591s. Need substantialheadroom,repeatedruns,andforcedmaximumwork before overall success.",
+    "Require physically bounded maximum-work stress: all40 group visits and32 Early Game candidate bodies forP5H4, as independently proved in physical-bound-tools/bounds.json. Allocated64/40 is an optional stricter stress. Preserve mutually exclusive operation gating.",
+    "Run unchanged protected verifier with zero differences seeds0/1/2; seed3 known informational20 differences.",
+    "Run relevant convention tests one explicitly relevant file per process, no aggregate HSM/verifier/profiler suites.",
+    "Verify cold below40s and current state/temp/compiler/process memory preservation.",
+    "Validate real two-game optimizer smoke if final candidate reaches gates.",
+    "Five fresh paired baseline/candidate complete reports, all raw maxima retained.",
+    "Independent review, exact file-by-file implementation plan, retained reproducible prototype and artifacts.",
+    "Run uv run python scripts/check_changed_size.py f183290a and verify production/protected files unchanged."
+  ],
+  "optimized_phase_report": "/private/tmp/hgroup-perf/hidden-owner-phases.json",
+  "rejected_structural_shortcuts": [
+    "Frozen-input parallel chronological joins can export a consequence from an alternative excluded by an earlier group.",
+    "Unary per-card summaries cannot encode alternative correlations needed after later narrowing.",
+    "Caching original contexts does not remove post-pass clue reconstruction; passing old response windows changes original obligations.",
+    "test_tracker_deduction_rounds requires exactlyfour observableSELFstages: twotruncates, saturationlearns forbiddenfifthpromotion. Preservefourstagehistory.",
+    "Removing per-alternative physical copy closure fails existing test_local_alternative_evidence.py::test_focus_copy_counts_restrict_only_its_original_supplier_alternative: focusG2 forcesB2 thenW2 only within that alternative; shared union loses those consequences.",
+    "Warm-starting conditioned rounds from original support is unsafe because a newly contradicted original supplier group is ignored by full replay, allowing prior deductions to withdraw."
+  ],
+  "full_schedule_stress": {
+    "report": "/private/tmp/hgroup-perf/stress-compact-prefix/stress12-opt2.json",
+    "singleton_max_ms": 549.4104996323586,
+    "batch_size": 12,
+    "batch_whole_seconds": {
+      "mixed": {
+        "samples": 2,
+        "mean_seconds": 5.274370500119403,
+        "max_seconds": 5.4758711671456695,
+        "batch_size": 12,
+        "checked_update_leaves": 49,
+        "all_update_leaves_match": true,
+        "all_authority_and_routing_leaves_match": true,
+        "permutation_matches": true
+      },
+      "clue": {
+        "samples": 2,
+        "mean_seconds": 4.301195540931076,
+        "max_seconds": 4.631534791085869,
+        "batch_size": 12,
+        "checked_update_leaves": 49,
+        "all_update_leaves_match": true,
+        "all_authority_and_routing_leaves_match": true,
+        "permutation_matches": true
+      },
+      "early": {
+        "samples": 2,
+        "mean_seconds": 3.923187645385042,
+        "max_seconds": 4.103287207894027,
+        "batch_size": 12,
+        "checked_update_leaves": 49,
+        "all_update_leaves_match": true,
+        "all_authority_and_routing_leaves_match": true,
+        "permutation_matches": true
+      }
+    },
+    "all49_update_leaves_and_environment_and_permutation_match": true,
+    "notes": "Forced64allocatedslots and40candidatebodies withactuallegality; inert padding, not64realclues. Conservativefullworkbenchmark fails100ms bywide margin."
+  },
+  "physical_budget_proof": "/private/tmp/hgroup-perf/physical-bound-tools/bounds.json",
+  "acceptance_audit": "/private/tmp/hgroup-perf/acceptance-coverage-audit.md",
+  "physical_schedule_grouped": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-grouped-physical/stress12-opt2.json",
+    "singleton": {
+      "samples": 12,
+      "mean_seconds": 0.17649162514135242,
+      "max_seconds": 0.26741529209539294
+    },
+    "batch": {
+      "batch_size": 12,
+      "workloads": {
+        "mixed": {
+          "samples": 2,
+          "mean_seconds": 3.520259166834876,
+          "max_seconds": 3.7151882918551564,
+          "batch_size": 12,
+          "checked_update_leaves": 49,
+          "all_update_leaves_match": true,
+          "all_authority_and_routing_leaves_match": true,
+          "permutation_matches": true
+        },
+        "clue": {
+          "samples": 2,
+          "mean_seconds": 3.25742531218566,
+          "max_seconds": 3.390357291325927,
+          "batch_size": 12,
+          "checked_update_leaves": 49,
+          "all_update_leaves_match": true,
+          "all_authority_and_routing_leaves_match": true,
+          "permutation_matches": true
+        },
+        "early": {
+          "samples": 2,
+          "mean_seconds": 3.075966937467456,
+          "max_seconds": 3.1382302078418434,
+          "batch_size": 12,
+          "checked_update_leaves": 49,
+          "all_update_leaves_match": true,
+          "all_authority_and_routing_leaves_match": true,
+          "permutation_matches": true
+        }
+      },
+      "all_requested_workloads_complete": true
+    },
+    "source_and_harness_hashes_unchanged": true,
+    "note": "All49 update leaves, authority and routing, permutation match;40group/32candidate fixed work still fails100ms."
+  },
+  "legacy_runtime_experiment": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-physical/singleton-legacy-opt2.json",
+    "singleton": {
+      "samples": 24,
+      "mean_seconds": 0.12422661640448496,
+      "max_seconds": 0.16470262501388788
+    },
+    "ordinary_selected_compile_seconds": 56.009063499979675,
+    "forced_selected_compile_seconds": 58.68726500123739,
+    "batch_measured": false,
+    "note": "Lower warm fixed-work timings but selectedcompilealone exceeds40s; rejected."
+  },
+  "latest_user_steering": "Judge CPU performance by forcing maximum bounded computation in one complete game turn. Further performance runs are singleton-only; CPU game-batch latency is not acceptance evidence. Batched correctness checks remain useful.",
+  "joint_cache_physical": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-joint-cache-physical/singleton-opt2.json",
+    "singleton_summary": {
+      "samples": 36,
+      "mean_seconds": 0.23873642132255352,
+      "max_seconds": 0.6362450830638409
+    },
+    "operations": {
+      "singleton_initialize": {
+        "compile_seconds": 0.23741233255714178,
+        "temporary_bytes": 75240
+      },
+      "singleton_selected": {
+        "compile_seconds": 38.217187583912164,
+        "temporary_bytes": 1379160
+      },
+      "stress_singleton_selected": {
+        "compile_seconds": 36.45340270875022,
+        "temporary_bytes": 1376824
+      },
+      "singleton_environment": {
+        "compile_seconds": 0.9897154588252306,
+        "temporary_bytes": 10928
+      }
+    },
+    "source_and_harness_hashes_unchanged": true,
+    "note": "All update leaves match; fixed-work singleton target still fails. All raw maxima retained."
+  },
+  "exact_threads4_physical": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-exact-physical/singleton-threads4-opt2.json",
+    "singleton_summary": {
+      "samples": 36,
+      "mean_seconds": 0.2061606157803908,
+      "max_seconds": 0.4897094168700278
+    },
+    "operations": {
+      "singleton_initialize": {
+        "compile_seconds": 0.17936970805749297,
+        "temporary_bytes": 75240
+      },
+      "singleton_selected": {
+        "compile_seconds": 31.642292498610914,
+        "temporary_bytes": 540456
+      },
+      "stress_singleton_selected": {
+        "compile_seconds": 34.058479708153754,
+        "temporary_bytes": 540072
+      },
+      "singleton_environment": {
+        "compile_seconds": 0.5572840832173824,
+        "temporary_bytes": 10928
+      }
+    },
+    "source_and_harness_hashes_unchanged": true,
+    "note": "All update leaves match; fixed-work singleton target still fails. All raw maxima retained."
+  },
+  "future_stress_harness": {
+    "path": "/private/tmp/hgroup-perf/stress-tools-v6",
+    "gc": "collect once after compile/warmups; remains enabled in measurements",
+    "timing": "wall time unchanged; process CPU seconds also recorded exactly around actual env+selected synchronized call",
+    "cpu_time_is_acceptance": false,
+    "dispatch": "Default asynchronous CPU dispatch; synchronous override tested and rejected."
+  },
+  "hoisted_width_thunk": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-hoisted-width-physical/singleton-opt2.json",
+    "summary": {
+      "singleton": {
+        "samples": 36,
+        "mean_seconds": 0.15021682168460554,
+        "max_seconds": 0.20659237494692206
+      },
+      "batch": {
+        "skipped": true,
+        "acceptance_complete": false
+      },
+      "source_hashes_unchanged": true,
+      "harness_hashes_unchanged": true
+    },
+    "selected_compile_seconds": 29.928481875918806,
+    "forced_selected_compile_seconds": 29.15993579197675,
+    "acceptance": false,
+    "reason": "Forced maximum exceeds 100 ms. Legacy selected compilation alone exceeds 40 s; full cold unmeasured for this combination."
+  },
+  "hoisted_width_legacy": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-hoisted-width-physical/singleton-legacy-opt2.json",
+    "summary": {
+      "singleton": {
+        "samples": 36,
+        "mean_seconds": 0.0953720416356292,
+        "max_seconds": 0.19008550001308322
+      },
+      "batch": {
+        "skipped": true,
+        "acceptance_complete": false
+      },
+      "source_hashes_unchanged": true,
+      "harness_hashes_unchanged": true
+    },
+    "selected_compile_seconds": 43.142007706686854,
+    "forced_selected_compile_seconds": 44.58915862441063,
+    "acceptance": false,
+    "reason": "Forced maximum exceeds 100 ms. Legacy selected compilation alone exceeds 40 s; full cold unmeasured for this combination."
+  },
+  "exact_hoisted_width_legacy": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-exact-hoisted-width-physical/singleton-legacy-opt2.json",
+    "summary": {
+      "singleton": {
+        "samples": 36,
+        "mean_seconds": 0.16829976959464452,
+        "max_seconds": 0.8470490002073348
+      },
+      "batch": {
+        "skipped": true,
+        "acceptance_complete": false
+      },
+      "source_hashes_unchanged": true,
+      "harness_hashes_unchanged": true
+    },
+    "selected_compile_seconds": 54.54440004238859,
+    "acceptance": false,
+    "interpretation": "Neither speed nor cold gate passes; host load after process exit was91.8 on8cores, so do not claim algorithmic regression based on tail. All samples retained."
+  },
+  "half_unroll2_opt1": {
+    "report": "/private/tmp/hgroup-perf/stress-geometry-hoisted-width-both2-physical/singleton-opt1.json",
+    "summary": {
+      "singleton": {
+        "samples": 36,
+        "mean_seconds": 0.18233717231649077,
+        "max_seconds": 0.4411509996280074
+      },
+      "batch": {
+        "skipped": true,
+        "acceptance_complete": false
+      },
+      "source_hashes_unchanged": true,
+      "harness_hashes_unchanged": true
+    },
+    "selected_compile_seconds": 63.24020391795784,
+    "forced_compile_seconds": 71.94755545863882,
+    "acceptance": false,
+    "reason": "Both warm and cold gates fail. CPU time for most clue cases is160\u2013180ms, so host stalls do not explain entire miss. Large wall outliers preserved.",
+    "clock_note": "XLA slow-operation alarms displayed33\u201334minutes while measured monotonic compile phases sum63\u201372seconds; possible system suspension/clock-domain effect, not established. Raw logs retained."
+  },
+  "cold_kernels_legacy_noexp": {
+    "report": "/private/tmp/hgroup-perf/geometry_cold_kernels/cold-legacy-noexp-opt2.json",
+    "summary": {
+      "hsm_compile_seconds": 63.88885487429798,
+      "cold_gate_under_40_seconds": false,
+      "process_peak_rss_bytes": 1946599424
+    },
+    "operations": {
+      "initialize": {
+        "trace": 0.059119374956935644,
+        "lower": 0.027622291818261147,
+        "backend_compile": 0.17262012511491776
+      },
+      "selected_update": {
+        "trace": 7.928077917080373,
+        "lower": 3.4064074996858835,
+        "backend_compile": 34.29807554092258
+      },
+      "inspection": {
+        "trace": 1.396429582964629,
+        "lower": 1.599360916763544,
+        "backend_compile": 15.00114162499085
+      }
+    },
+    "acceptance": false
+  },
+  "compact_projection": {
+    "source": "/private/tmp/hgroup-perf/compact_projection",
+    "property_report": "/private/tmp/hgroup-perf/compact_projection/projection-property.json",
+    "explicit_control_report": "/private/tmp/hgroup-perf/compact_projection/control-property.json",
+    "correctness": "2048 complete group folds, 8 full/actor context profiles, and explicit positive conditions, Save counterexamples and original supplier proofs match exactly; independent static review passed.",
+    "report": "/private/tmp/hgroup-perf/stress-compact-projection-physical/singleton-opt2.json",
+    "samples": 36,
+    "mean_seconds": 0.1903407303745755,
+    "max_seconds": 0.47614350030198693,
+    "selected_compile_seconds": 36.46809570631012,
+    "forced_compile_seconds": 34.8665289580822,
+    "selected_temporary_bytes": 567992,
+    "forced_temporary_bytes": 566440,
+    "all_update_and_environment_leaves_match": true,
+    "source_and_harness_hashes_unchanged": true,
+    "acceptance": false,
+    "reason": "No speed improvement established. Mean process CPU time remains177.64ms for clues and256.75ms for Early queries, so wall stalls alone do not explain the miss. Preserve as an isolated alternative, exclude from recommended combined candidate."
+  },
+  "shared_compact_program": {
+    "source": "/private/tmp/hgroup-perf/geometry_shared_compact_program",
+    "components": [
+      "compact_geometry",
+      "geometry_hoisted_width",
+      "compact_join",
+      "observer_shared",
+      "geometry_record_program",
+      "geometry_count_simple"
+    ],
+    "component_properties": "All components and independent combined P2/P5 full/actor context parity passed.",
+    "performance": {
+      "report": "/private/tmp/hgroup-perf/stress-geometry-shared-compact-program-physical/singleton-opt2.json",
+      "summary": {
+        "singleton": {
+          "samples": 36,
+          "mean_seconds": 0.13925395948657146,
+          "max_seconds": 0.2223415421321988
+        },
+        "batch": {
+          "skipped": true,
+          "acceptance_complete": false
+        },
+        "source_hashes_unchanged": true,
+        "harness_hashes_unchanged": true
+      },
+      "selected_compile_seconds": 29.342466708738357,
+      "acceptance": false
+    },
+    "size": "all39files pass800code lines/50callable lines",
+    "production_changed": false,
+    "legacy_opt1": {
+      "report": "/private/tmp/hgroup-perf/stress-geometry-shared-compact-program-physical/singleton-legacy-opt1.json",
+      "summary": {
+        "singleton": {
+          "samples": 36,
+          "mean_seconds": 0.09150399999796516,
+          "max_seconds": 0.12879095785319805
+        },
+        "batch": {
+          "skipped": true,
+          "acceptance_complete": false
+        },
+        "source_hashes_unchanged": true,
+        "harness_hashes_unchanged": true
+      },
+      "selected_compile_seconds": 45.83660133415833,
+      "acceptance": false
+    },
+    "synchronous_opt2": {
+      "report": "/private/tmp/hgroup-perf/stress-geometry-shared-compact-program-physical/singleton-sync-opt2.json",
+      "samples": 36,
+      "mean_seconds": 0.1517579908,
+      "max_seconds": 0.2440558332,
+      "selected_compile_seconds": 28.0372994,
+      "forced_compile_seconds": 32.0736037,
+      "cpu_enable_async_dispatch": false,
+      "all_update_and_environment_leaves_match": true,
+      "source_and_harness_hashes_unchanged": true,
+      "acceptance": false,
+      "reason": "Synchronous dispatch did not improve forced singleton latency; no further dispatch-only trials without new evidence."
+    }
+  }
+}

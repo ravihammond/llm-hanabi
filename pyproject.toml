@@ -1,53 +1,92 @@
-[tool.poetry]
+[project]
 name = "llm-hanabi"
 version = "0.1.0"
 description = "Hanabi Coordination with LLMs."
-license = "LICENSE"
-authors = ["Ravi Hammond <ravihammond@gmail.com>"]
 readme = "README.md"
-keywords = ["hanabi", "jaxmarl", "llm"]
-
-packages = [
-  { include = "llm_hanabi", from = "src" },
-  { include = "rejax", from = "src" },
-  { include = "obl", from = "src" },
+license = {file = "LICENSE"}
+authors = [{name = "Ravi Hammond", email = "ravihammond@gmail.com"}]
+requires-python = ">=3.10"
+dependencies = [
+    # Exact editable imports need this in uv's locked runtime environment.
+    "editables~=0.3",
+    "jax==0.4.33",
+    "jaxlib==0.4.33",
+    # JAX uses this supported codec to reduce persistent-cache preparation time.
+    "zstandard==0.23.0",
+    "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@hanabi-seat-order-v1",
+    "flax==0.8.5",
+    "safetensors",
+    "chex",
+    "brax==0.10.3",
+    "mujoco==3.1.3",
+    "matplotlib",
+    "pillow",
+    "scipy<=1.12",
+    "gymnax",
+    "optax",
+    "distrax",
+    "flashbax==0.1.0",
+    "wandb",
+    "hydra-core>=1.3.2",
+    "omegaconf>=2.3.0",
+    "pettingzoo>=1.24.3",
+    "psutil>=5.9",
+    "tqdm>=4.66.0",
+    "rapidfuzz",
+    "attrs>=23.2,<25",
+    "fastapi",
+    "uvicorn[standard]",
 ]
 
-[tool.poetry.dependencies]
-python = ">=3.10"
-jax = "==0.4.33"
-jaxlib = "==0.4.33"
-jax-cuda12-plugin = "==0.4.33"
-jax-cuda12-pjrt = "==0.4.33"
-jaxmarl = "~0.1.0"
-flax = "==0.9.0"
-safetensors = "*"
-chex = "*"
-brax = "==0.10.3"
-mujoco = "==3.1.3"
-matplotlib = "*"
-pillow = "*"
-scipy = "<=1.12"
-gymnax = "*"
-optax = "*"
-distrax = "*"
-flashbax = "==0.1.0"
-wandb = "*"
-hydra-core = ">=1.3.2"
-omegaconf = ">=2.3.0"
-pettingzoo = ">=1.24.3"
-tqdm = ">=4.66.0"
-attrs = ">=23.2"
-boto3 = "*"
+[project.optional-dependencies]
+gpu = ["jax[cuda12]==0.4.33"]
 
-[tool.poetry.group.dev.dependencies]
-pytest = "^8.3.5"
-pygame = "^2.6.1"
-black = "^25.1.0"
-flake8 = "^7.2.0"
-isort = "^6.0.1"
-pre-commit = "^4.2.0"
+[dependency-groups]
+dev = [
+    "pytest>=8.3.5",
+    "pygame>=2.6.1",
+    "black>=25.1.0",
+    "flake8>=7.2.0",
+    "isort>=6.0.1",
+    "pre-commit>=4.2.0",
+]
 
 [build-system]
-requires = ["poetry-core>=1.8.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+dev-mode-exact = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rl", "src/hanabi_live", "src/willflame_interface"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/src/llm_hanabi", "/src/obl", "/src/rejax"]
+skip-excluded-dirs = true
+
+[project.scripts]
+hanabi-live = "hanabi_live.entrypoint:main"
+hsm-profiler = "rl.hsm_profiler.command:main"
+verify-hgroup = "rl.hgroup_verifier.command:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
+markers = [
+    "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
+    "codex_live: marks opt-in live milestone-audit smoke tests that call real codex exec",
+    "willflame: marks tests that require Node and the pinned WillFlame Bot submodule",
+    "hanabi_live_compose: marks opt-in Compose Hanabi.live browser smoke tests",
+]
+filterwarnings = [
+    "ignore:JAXopt is no longer maintained.*:DeprecationWarning",
+]
+addopts = "-q"

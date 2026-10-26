@@ -1,0 +1,10 @@
+defaults:
+  - base
+  - _self_
+
+# OBL Hyperparameters
+"OBL": True
+"BELIEF_MODEL_FOLDER": False
+
+# Training Parameters
+"TOTAL_TIMESTEPS": 1e9

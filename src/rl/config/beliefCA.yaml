@@ -1,0 +1,35 @@
+defaults:
+  - belief
+  - _self_
+
+# "CONV_PI_INJECTION": [
+#   "IF",
+#   "IF",
+#   "IFF",
+#   "None",
+#   "None",
+#   "None"
+#   ] # ["None", "IF", "FI", "IFFI"]
+"CONV_PI_INJECTION": [
+  "IF",
+] # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": False
+"CONV_AWARE_OBS": False
+
+# Network Hyperparameters
+"BM_TOTAL_TIMESTEPS": 2e9
+# Logging Params
+"WANDB_MODE": "online"
+"LOG_INTERVAL": 1000
+"CHECKPOINTS": False
+
+# DEBUG
+"DEBUG": False
+
+# Convention Parameters
+# "INCLUDE_DISCARD": False
+"VERIFIER_TYPE": "legacy-h-group-flat"
+"CONVENTIONS": [
+  "play",
+  "prompt",
+]

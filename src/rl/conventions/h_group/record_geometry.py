@@ -1,0 +1,336 @@
+"""Prepare immutable original-card geometry shared by every temporary scope."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import provenance, record_program, workers
+
+
+class RouteGeometry(NamedTuple):
+    """Keep compact positions and five membership plus two completion flags.
+
+    Attributes:
+        positions: Int8 current positions for each original execution candidate.
+        flags: Uint8 membership in bits 0 through 4, original-answer bit 5,
+            and combined discharge bit 6 for each original stage.
+    """
+
+    positions: jax.Array
+    flags: jax.Array
+
+
+class GroupGeometry(NamedTuple):
+    """Keep one original group's public geometry without numerical domains.
+
+    Attributes:
+        routes: Prepared execution positions and original completion flags.
+        focus_position: Int8 current position of the focus, or -1 if absent.
+        focus_public: Uint32 revealed focus identity word after departure.
+        reader_bits: Two uint32 words naming all enabled originals and the focus.
+        supplier_bits: Two uint32 words naming enabled stage suppliers and focus.
+        program: Optional read-only packed operands from the same original route.
+    """
+
+    routes: RouteGeometry
+    focus_position: jax.Array
+    focus_public: jax.Array
+    reader_bits: jax.Array
+    supplier_bits: jax.Array
+    program: record_program.PlayProgram | None = None
+
+
+def current_positions(cards):
+    """Index current positions by stable card ID, with zero denoting absence.
+
+    Args:
+        cards: Current stable card IDs [C], with -1 for empty hand slots.
+
+    Returns:
+        Int32 lookup [50], with position plus one or zero for an absent ID.
+    """
+    # Store position plus one so zero can represent an absent original card.
+    indices = jnp.where(cards >= 0, cards, 50)
+    return (
+        jnp.zeros(50, jnp.int32)
+        .at[indices]
+        .set(jnp.arange(cards.shape[0]) + 1, mode="drop")
+    )
+
+
+def answered(routes):
+    """Recognize only a recorded answer by an enabled original candidate.
+
+    Args:
+        routes: Original Play alternatives and their unchanged response
+            progress.
+
+    Returns:
+        Flags for stages answered by an enabled original candidate.
+    """
+    # An external matching copy is not an answer by an original candidate.
+    order = jnp.arange(routes.candidate_ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
+    return (
+        routes.done
+        & (routes.fulfilled_by >= 0)
+        & jnp.any(
+            (routes.candidate_ids == routes.fulfilled_by[..., None]) & enabled,
+            -1,
+        )
+    )
+
+
+def discharged(routes, revealed):
+    """Include a retired stage's public matching original, retaining its readers.
+
+    Args:
+        routes: Original Play alternatives and their unchanged response
+            progress.
+        revealed: Public identity indices by stable card ID [50], or -1 if
+            unknown.
+
+    Returns:
+        Original-answer or retired-public-match discharge flags.
+    """
+    # A retired stage may also be settled by its own publicly revealed
+    # original.
+    original = routes.candidate_ids
+    enabled = (
+        (routes.candidate_enabled[..., None] >> jnp.arange(original.shape[-1]))
+        & 1
+    ) != 0
+    identity = revealed[jnp.maximum(original, 0)]
+    word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
+    matching = enabled & (original >= 0) & (identity >= 0)
+    matching &= (word & routes.stage_identity_masks[..., None]) != 0
+    return answered(routes) | (
+        routes.done & routes.stage_retired & jnp.any(matching, -1)
+    )
+
+
+def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
+    """Compile original membership and public facts without consulting domains.
+
+    Args:
+        routes: Original Play alternatives and their unchanged response
+            progress.
+        focus: Stable ID of the original focus, or -1 for an unused record.
+        cards: Current stable card IDs [C], with -1 for empty hand slots.
+        revealed: Public identity indices by stable card ID [50], or -1 if
+            unknown.
+        lookup: Stable-ID lookup storing current position plus one; zero means
+            absent.
+        candidate_limit: Static execution width; generic callers retain all
+            five originals.
+
+    Returns:
+        Compact positions, separate completion flags and full original reader
+        sets.
+    """
+    # Generic component calls retain the complete five-original grammar. The
+    # production bank may supply a smaller proven static attempt bound below.
+    original = routes.candidate_ids[..., :candidate_limit]
+    indexed = lookup[jnp.maximum(original, 0)]
+    positions = jnp.maximum(indexed - 1, 0).astype(jnp.int8)
+    order = jnp.arange(original.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
+    valid = (
+        enabled
+        & (order >= routes.cursor[..., None])
+        & (original >= 0)
+        & (indexed > 0)
+    )
+    membership = jnp.sum(
+        valid.astype(jnp.uint8) << order.astype(jnp.uint8), -1, dtype=jnp.uint8
+    )
+    # Original answers and retired public discharge serve different readers.
+    flags = membership | (answered(routes).astype(jnp.uint8) << jnp.uint8(5))
+    flags |= discharged(routes, revealed).astype(jnp.uint8) << jnp.uint8(6)
+    focus_position = jnp.where(
+        focus >= 0, lookup[jnp.maximum(focus, 0)] - 1, -1
+    ).astype(jnp.int8)
+    public = revealed[jnp.maximum(focus, 0)]
+    public_word = jnp.uint32(1) << jnp.where(public >= 0, public, 25).astype(
+        jnp.uint32
+    )
+    # Reader provenance still names the full immutable original bank. Its fifth
+    # slot is padding in standard five-player histories, never a new supplier.
+    original_order = jnp.arange(routes.candidate_ids.shape[-1])
+    original_enabled = (
+        (routes.candidate_enabled[..., None] >> original_order) & 1
+    ) != 0
+    members = provenance.card_bits(routes.candidate_ids)
+    readers = provenance.union(
+        jnp.where(original_enabled[..., None], members, 0), (0, 1, 2)
+    )
+    suppliers = provenance.union(
+        jnp.where(
+            (original_enabled & (routes.stage_roles[..., None] != 0))[
+                ..., None
+            ],
+            members,
+            0,
+        ),
+        (0, 1, 2),
+    )
+    focus_bits = provenance.card_bits(focus)
+    return GroupGeometry(
+        RouteGeometry(positions, flags),
+        focus_position,
+        public_word,
+        readers | focus_bits,
+        suppliers | focus_bits,
+    )
+
+
+def candidates(route, stage, consumed):
+    """Read prepared original membership before current-stage consumption.
+
+    Args:
+        route: Prepared positions and membership flags for one Play
+            alternative.
+        stage: Original ordered stage index.
+        consumed: Current cards already used by an earlier original stage [C].
+
+    Returns:
+        Safe current positions and membership excluding already-consumed cards.
+    """
+    # Prepared membership is fixed; earlier stages can only consume its cards.
+    positions = route.positions[stage].astype(jnp.int32)
+    valid = ((route.flags[stage] >> jnp.arange(positions.shape[-1])) & 1) != 0
+    return positions, valid & ~consumed[positions]
+
+
+def focus_mask(group, cards):
+    """Select the original present focus without treating padding as a card.
+
+    Args:
+        group: Prepared focus position for one original clue group.
+        cards: Current stable card IDs [C], with -1 for empty hand slots.
+
+    Returns:
+        Boolean current-card mask naming only the original held focus.
+    """
+    # An absent focus has position -1 and therefore matches no current slot.
+    return jnp.arange(cards.shape[0]) == group.focus_position
+
+
+def focus_domain(group, words):
+    """Use current focus support or its immutable public identity after removal.
+
+    Args:
+        group: Prepared current position and public identity of the original
+            focus.
+        words: Current identity words supplied by this calculation's reader
+            [C].
+
+    Returns:
+        The current reader word, or public identity word after focus departure.
+    """
+    # A held focus uses this reader's knowledge; a departed focus uses its
+    # reveal.
+    return jnp.where(
+        group.focus_position >= 0,
+        words[jnp.maximum(group.focus_position, 0)],
+        group.focus_public,
+    )
+
+
+def group_at(geometry, game, observer, index):
+    """Gather one small record inside the worker, never a bank per owner.
+
+    Args:
+        geometry: Optional context metadata [B, O, G, ...], without an owner
+            axis.
+        game: Original game index in the captured batch.
+        observer: Actual observer seat whose original records are being read.
+        index: Original chronological clue-group index.
+
+    Returns:
+        One original group packet, or None when no metadata was supplied.
+    """
+    # Optional metadata leaves direct component callers on their original path.
+    if geometry is None:
+        return None
+    # Supported observer profiles are canonical all-seat order or one actor.
+    column = observer if geometry.focus_position.shape[1] > 1 else 0
+    return jax.tree.map(lambda value: value[game, column, index], geometry)
+
+
+def prepare(state, observer_ids):
+    """Prepare each public group geometry once, shared across all owner scopes.
+
+    Args:
+        state: Current original tracker records and public stable-card
+            registry.
+        observer_ids: Actual observer seats for each requested context column
+            [B, O].
+
+    Returns:
+        Context geometry [B, O, 64, ...], shared by all modeled owners.
+    """
+    # Every observer prepares its original records once for all modeled owners.
+    batch, observers = observer_ids.shape
+    players, hand = state.hand_card_ids.shape[1:]
+    # Prompt/cohort windows belong to one hand. Shared established suppliers
+    # contain at most three witnessed copies; blind windows contain at most
+    # P-2 intervening seats plus the focus. For P5/H4 the largest window is4.
+    candidate_limit = 4 if (players, hand) == (5, 4) else 5
+    cards = state.hand_card_ids.reshape((batch, -1))
+    games = jnp.broadcast_to(jnp.arange(batch)[:, None], observer_ids.shape)
+
+    def observer(game, seat):
+        """Retain compact group packets without broadcasting the original bank.
+
+        Args:
+            game: Original game index in the captured batch.
+            seat: Actual observer seat whose original records are being prepared.
+
+        Returns:
+            All 64 original group packets for this actual observer.
+        """
+        # The current stable-card lookup is shared by this observer's entire
+        # bank.
+        lookup = current_positions(cards[game])
+
+        def group(index):
+            """Prepare one original clue group and its read-only operands.
+
+            Args:
+                index: Original clue slot from zero through 63.
+
+            Returns:
+                One original group packet with its packed read-only Play operands.
+            """
+            # Positions and packed operands come from the same unchanged
+            # original route.
+            routes = jax.tree.map(
+                lambda value: value[game, seat, index], state.clues.play_routes
+            )
+            focus = state.clues.focus_card_ids[game, seat, index]
+            geometry = prepare_group(
+                routes,
+                focus,
+                cards[game],
+                state.revealed_identities[game],
+                lookup,
+                candidate_limit,
+            )
+            return geometry._replace(program=record_program.prepare(routes))
+
+        # Fixed work covers every slot; only four groups occupy preparation workspace.
+        return jax.lax.map(group, jnp.arange(64), batch_size=4)
+
+    # Four group bodies per observer stay within the shared 128-job budget.
+    result = workers.map_batches(
+        jax.vmap(observer),
+        games.reshape(-1),
+        observer_ids.reshape(-1),
+        width=32,
+    )
+    return jax.tree.map(
+        lambda value: value.reshape((batch, observers) + value.shape[1:]),
+        result,
+    )

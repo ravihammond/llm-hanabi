@@ -1,4 +1,4 @@
+# Keep the established checkpoint storage directory independent of the RL code layout.
 export AWS_CONFIG_FILE="$PWD/.aws/configs"
 export AWS_SHARED_CREDENTIALS_FILE="$PWD/.aws/credentials"
-aws s3 cp --recursive s3://llm-hanabi-s3/models/ src/obl/models/
-
+aws s3 cp --recursive s3://llm-hanabi-s3/models/ runs/models/

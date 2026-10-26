@@ -1,0 +1,188 @@
+"""Keep original game and question answers independent of bounded padding."""
+
+from functools import partial
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from rl.conventions.h_group import workers
+
+
+def _shift_original(cards, increment, enabled):
+    """Apply one requested adjustment to this job's original card words.
+
+    Args:
+        cards: Two distinct original values supplied for this individual job.
+        increment: Independent runtime adjustment for this job.
+        enabled: Whether the caller requests this job's adjusted answer.
+
+    Returns:
+        Compact answers and unchanged optional metadata for this job alone.
+    """
+    # A disabled job keeps its own originals, rather than borrowing a neighbor.
+    return {"cards": cards + jnp.where(enabled, increment, 0), "optional": None}
+
+
+_SHIFT_JOBS = jax.jit(partial(workers.map_jobs, _shift_original))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("job_count", (1, 3, 128, 129, 257))
+def test_runtime_jobs_keep_original_answers_through_partial_worker_tiles(job_count):
+    """Keep one shared algorithm across singleton, full and padded job queues.
+
+    Args:
+        job_count: Original jobs, including one- and two-tile overflow controls.
+    """
+    # Historical game_mapping keeps its two known examples at counts1/3;
+    # the larger current controls cross the actual 128-job workspace boundary.
+    originals = np.asarray(((2, 3), (5, 7), (11, 13)), np.int32)
+    cards = originals[np.arange(job_count) % 3]
+    increments = (np.arange(job_count, dtype=np.int32) + 1) * 10
+    enabled = np.arange(job_count) % 5 != 4
+    expected = cards + np.where(enabled, increments, 0)[:, None]
+    result = _SHIFT_JOBS(jnp.asarray(cards), jnp.asarray(increments), jnp.asarray(enabled))
+    np.testing.assert_array_equal(result["cards"], expected)
+    assert result["optional"] is None
+
+    # Reordered and isolated jobs receive the identical runtime calculation.
+    # Even the final real row cannot receive a padded worker's answer.
+    order = np.arange(job_count)[::-1]
+    moved = _SHIFT_JOBS(jnp.asarray(cards[order]), jnp.asarray(increments[order]),
+                        jnp.asarray(enabled[order]))
+    np.testing.assert_array_equal(moved["cards"], expected[order])
+    alone = _SHIFT_JOBS(jnp.asarray(cards[-1:]), jnp.asarray(increments[-1:]),
+                        jnp.asarray(enabled[-1:]))
+    np.testing.assert_array_equal(alone["cards"], expected[-1:])
+
+
+def _original_activity_pattern_inputs(job_count, pattern):
+    """Declare distinct original jobs under each historical activity pattern.
+
+    Args:
+        job_count: Positive queue length around the current 128-worker boundary.
+        pattern: Original none, all, every-seventh hole or final-only activity.
+
+    Returns:
+        Original value pairs, per-job adjustments and independent activity flags.
+    """
+    # Keep all original positions present, including inactive jobs. These host
+    # inputs neither compact the queue nor manufacture a production answer.
+    positions = np.arange(job_count, dtype=np.int32)
+    cards = np.column_stack((positions + 1, -positions - 1))
+    enabled = {"none": np.zeros(job_count, bool), "all": np.ones(job_count, bool),
+               "holes": positions % 7 == 3, "last": positions == job_count - 1}[pattern]
+    return cards, positions + 10, enabled
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("job_count", (127, 128, 129, 257))
+@pytest.mark.parametrize("pattern", ("none", "all", "holes", "last"))
+def test_original_activity_patterns_keep_every_job_across_worker_boundaries(job_count, pattern):
+    """Preserve all four historical activity controls around current tile limits.
+
+    Args:
+        job_count: Nonempty current queue just below, at or beyond a worker tile.
+        pattern: Original none, all, every-seventh hole or final-only activity.
+    """
+    # Source grounding_batches17's deleted compaction API is unnecessary. The
+    # actual worker consumes a valid nonempty queue even when no row is active.
+    cards, increments, enabled = _original_activity_pattern_inputs(job_count, pattern)
+    positions = np.arange(job_count, dtype=np.int32)
+    active = {"none": positions[:0], "all": positions,
+              "holes": positions[3::7], "last": positions[-1:]}[pattern]
+    np.testing.assert_array_equal(np.flatnonzero(enabled), active)
+
+    # Every original row has its own positive/negative pair. The hand-worked
+    # active answer is[2*position+11,9]; inactive answers retain their originals.
+    # Unique rows expose lost, duplicated or misplaced work even in the none case.
+    expected = np.column_stack((positions + 1, -positions - 1))
+    np.testing.assert_array_equal(cards, expected)
+    np.testing.assert_array_equal(increments, positions + 10)
+    expected[active, 0] = 2 * positions[active] + 11
+    expected[active, 1] = 9
+    result = _SHIFT_JOBS(jnp.asarray(cards), jnp.asarray(increments), jnp.asarray(enabled))
+    np.testing.assert_array_equal(result["cards"], expected)
+    assert result["optional"] is None
+
+    # Reordering preserves each original gate. The last real row also agrees
+    # alone, so repeated worker padding cannot masquerade as its returned answer.
+    order = positions[::-1]
+    moved = _SHIFT_JOBS(jnp.asarray(cards[order]), jnp.asarray(increments[order]),
+                        jnp.asarray(enabled[order]))
+    np.testing.assert_array_equal(moved["cards"], expected[order])
+    assert moved["optional"] is None
+    alone = _SHIFT_JOBS(jnp.asarray(cards[-1:]), jnp.asarray(increments[-1:]),
+                        jnp.asarray(enabled[-1:]))
+    np.testing.assert_array_equal(alone["cards"], expected[-1:])
+    assert alone["optional"] is None
+
+
+def _sum_original_questions(values, offsets):
+    """Consume only this bounded game's original three runtime questions.
+
+    Args:
+        values: Original question values for the current bounded game tile.
+        offsets: Independent contribution from each original game in this tile.
+
+    Returns:
+        One compact sum per game and unchanged optional metadata.
+    """
+    # The enclosing worker releases temporary rows after these sums are returned.
+    return {"totals": jnp.sum(values + offsets[:, None], axis=-1), "optional": None}
+
+
+_SUM_GAMES = jax.jit(partial(workers.map_batches, _sum_original_questions, width=2))
+
+
+@pytest.mark.jax
+def test_original_five_games_keep_exact_sums_alone_together_and_reordered():
+    """Preserve all five historical totals through the partial final game tile."""
+    # The exact original game_blocks16 inputs expose both runtime contributions
+    # and the fifth game's padding. Expected values are independently worked.
+    values = jnp.asarray(((1, 2, 3), (5, 7, 11), (13, 17, 19),
+                          (23, 29, 31), (37, 41, 43)), jnp.int32)
+    offsets = jnp.asarray((0, 10, 20, 30, 40), jnp.int32)
+    result = _SUM_GAMES(values, offsets)
+    np.testing.assert_array_equal(result["totals"], (6, 53, 109, 173, 241))
+    assert result["optional"] is None
+    order = jnp.asarray((4, 1, 3, 0, 2))
+    np.testing.assert_array_equal(_SUM_GAMES(values[order], offsets[order])["totals"],
+                                  (241, 53, 173, 6, 109))
+    np.testing.assert_array_equal(_SUM_GAMES(values[2:3], offsets[2:3])["totals"], (109,))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("all_enabled, expected", ((False, (14, 65)), (True, (28, 101))))
+def test_original_requested_questions_keep_disabled_holes_in_their_own_games(
+        all_enabled, expected):
+    """Retain the historical independent question masks and exact game totals.
+
+    Args:
+        all_enabled: Also request each of the original deliberately disabled holes.
+        expected: Independently worked total for each original game.
+    """
+    # Source query_schedule238 used a four-worker wave. Current jobs share a
+    # 128-wide tile; the preceding129/257 controls separately exercise padding.
+    values = jnp.asarray(((2, 3, 5, 7, 11), (13, 17, 19, 23, 29)), jnp.int32)
+    enabled = jnp.asarray(((True, False, True, True, False),
+                           (False, True, True, False, True)))
+    enabled = jnp.ones_like(enabled) if all_enabled else enabled
+
+    def answer(value, active):
+        """Return this requested scalar or zero for its original disabled hole.
+
+        Args:
+            value: Runtime question contribution from one original coordinate.
+            active: This coordinate's independent original request flag.
+
+        Returns:
+            The compact requested contribution, without cross-game accumulation.
+        """
+        # Aggregation happens only after the original coordinates are restored.
+        return jnp.where(active, value, 0)
+
+    result = jax.jit(partial(workers.map_jobs, answer))(values.reshape(-1), enabled.reshape(-1))
+    np.testing.assert_array_equal(result.reshape((2, 5)).sum(axis=-1), expected)

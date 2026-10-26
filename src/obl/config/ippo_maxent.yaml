@@ -1,5 +1,0 @@
-defaults:
-  - base
-  - _self_
-
-ENT_COEF: 0.03

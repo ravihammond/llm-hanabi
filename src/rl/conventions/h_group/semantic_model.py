@@ -1,0 +1,203 @@
+"""Prepare and advance shared convention knowledge for a batch of games."""
+
+from dataclasses import dataclass
+
+import jax
+import jax.numpy as jnp
+
+from . import authority, card_rules, discard_rules, hsm_types, jobs, knowledge, lifecycle, records
+from . import literal, workers, work_counts
+from .game_topology import Topology
+
+
+def _initial_ground(authority_state, hand_card_ids, literal_masks):
+    """Prepare only fresh physical possibilities inside a bounded game tile.
+
+    Args:
+        authority_state: Real reset authorities for this tile.
+        hand_card_ids: Corresponding stable card IDs [B, P, H].
+        literal_masks: Shared public literal masks [B, 50].
+
+    Returns:
+        Owner-hand possibilities and one physical failure flag per game.
+    """
+    # No clue records exist yet, so neither convention scopes nor supplier
+    # certificates need constructing. Temporary frame capacities remain private.
+    physical = literal.prepare(authority_state, hand_card_ids, literal_masks)
+    return physical.grounded_masks, jnp.any(~physical.feasible, axis=-1)
+
+
+def _card_judgements(state, authority_state, action_ids, legal, available,
+                     incomplete, topology):
+    """Apply original card rules using a shared alternative-action answer.
+
+    Args:
+        state: Original prepared tracker state.
+        authority_state: Original public authority.
+        action_ids: Canonical requested actions [B, A].
+        legal: Original authority legality [B, A].
+        available: Games with a proved permitted alternative [B].
+        incomplete: Games whose alternative question remains unresolved [B].
+        topology: Static game dimensions.
+
+    Returns:
+        Requested card classifications without building diagnostic reports.
+    """
+    # Plays and discards consume the same original facts. Their caller supplies
+    # the one existence answer shared by every requested Early Game discard.
+    plays = card_rules.classify_plays(
+        state, authority_state, action_ids, legal, topology)
+    discards = discard_rules.classify_discards(
+        state, authority_state, action_ids, legal, available, incomplete, topology)
+    return jax.tree.map(jnp.logical_or, plays, discards)
+
+
+def _advance_selected(state, before, after, action_ids, legal, reset_mask,
+                      plan, verdict, topology):
+    """Apply the frozen verdict before preparing the next boundary once."""
+    # Only the completed original judgement authorizes new retained evidence.
+    actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
+    early_game = discard_rules.end_early_game(state, before, action_ids, legal, topology)
+    retired = lifecycle.advance_public_duties(
+        state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows)
+    learned = records.insert(retired.replace(early_game=early_game), plan, actual_clue)
+    advanced = authority.advance_public(learned, before, after, action_ids, legal, topology)
+    advanced = authority.reset_public(advanced, after, reset_mask, topology)
+    result = knowledge.prepare_ready(advanced, after, topology)
+    next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)
+    active = legal & ~before.terminal
+    active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
+    # Inactive lanes retain their original records; explicit resets still apply.
+    next_state = workers.select_lanes(active | reset_mask, next_state, state)
+    return hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
+                                verdict.capacity_overflow, verdict.unresolved)
+
+
+def _step_selected(state, before, after, action_ids, legal, reset_mask,
+                   topology, *, record_work=False):
+    """Share the selected operation between training and explicit profiling.
+
+    Args:
+        state: Original prepared tracker state.
+        before: Actual authority before the selected action.
+        after: Actual authority after the selected action or reset.
+        action_ids: Canonical selected IDs [B].
+        legal: Original authority legality [B].
+        reset_mask: Explicit fresh-game replacement flags [B].
+        topology: Static standard game geometry.
+        record_work: Static profiler switch, absent from training results.
+
+    Returns:
+        The ordinary update, or that same update with actual scheduler counts.
+    """
+    # The original verdict is frozen before any revealed identity is learned.
+    needed = jnp.any(discard_rules.needs_alternatives(
+        state, before, action_ids[:, None], legal[:, None], topology), -1)
+    alternatives = jobs.early_alternatives(
+        state, before, needed, topology, record_work=record_work)
+    available, incomplete = alternatives[:2]
+    cards = _card_judgements(state, before, action_ids[:, None], legal[:, None],
+                              available, incomplete, topology)
+    selected = jobs.selected_clues(
+        state, before, action_ids, legal, topology, record_work=record_work)
+    plan = selected[0] if record_work else selected
+    verdict = jax.tree.map(lambda card, clue: card[:, 0] | clue,
+                           cards, plan.classification)
+    updated = _advance_selected(state, before, after, action_ids, legal,
+                                 reset_mask, plan, verdict, topology)
+    if record_work:
+        boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
+        work = work_counts.combine(alternatives[2], selected[1], boundary)
+        return work_counts.ProfiledUpdate(updated, work)
+    return updated
+
+
+@dataclass(frozen=True)
+class HSM:
+    """Configure shared convention calculations for one game geometry.
+
+    Attributes:
+        topology: Fixed player, hand, and action dimensions shared by the batch.
+    """
+
+    topology: Topology
+
+    def initialize(self, authority_state):
+        """Prepare every observer's initial knowledge from a reset authority.
+
+        Args:
+            authority_state: Reset JAXMARL state with a leading game axis.
+
+        Returns:
+            Immutable tracker state with exact ordinary card possibilities.
+        """
+        # Public literal clues seed the ledger. One shared matching frame hides
+        # each pair of hands, so observers never borrow a concealed identity.
+        registry = authority.initialize_records(authority_state, self.topology)
+        batch, players, hand = registry.hand_card_ids.shape
+        masks = jnp.zeros((batch, players, players, hand), jnp.uint32)
+        ready = hsm_types.ReadyFacts(
+            masks, masks, masks, masks, jnp.zeros(masks.shape + (6,), jnp.uint32),
+            jnp.zeros(masks.shape + (3,), jnp.uint32),
+            jnp.zeros(masks.shape, jnp.bool_),
+            jnp.zeros(masks.shape, jnp.bool_),
+            jnp.zeros(masks.shape[:-1], jnp.uint32),
+            jnp.zeros(masks.shape[:-1], jnp.bool_))
+        # A fresh game has no accepted clues, duties or positive sources. Only
+        # physical matching is needed; convention passes begin after real moves.
+        pairs = players * (players + 1) // 2
+        grounded, failed = workers.map_batches(
+            _initial_ground, authority_state, registry.hand_card_ids,
+            registry.literal_masks, width=max(1, 128 // pairs))
+        ready = ready.replace(grounded_masks=grounded, support_masks=grounded)
+        return hsm_types.HSMState(
+            hand_card_ids=registry.hand_card_ids,
+            literal_masks=registry.literal_masks,
+            literal_positive=registry.literal_positive,
+            revealed_identities=registry.revealed_identities,
+            clues=records.empty(batch, self.topology), ready=ready,
+            early_game=jnp.ones((batch, players), jnp.bool_),
+            capacity_overflow=jnp.zeros(batch, bool),
+            unresolved=failed)
+
+    def evaluate_actions(self, state, authority_state, action_ids, legal_mask):
+        """Judge requested actions using the original ready boundary.
+
+        Args:
+            state: Immutable tracker state aligned with the authority.
+            authority_state: Current batched JAXMARL state.
+            action_ids: Canonical action IDs [B, A], in the caller's order.
+            legal_mask: Authority legality [B, A] for the requested actions.
+
+        Returns:
+            Narrow classification arrays preserving the requested order.
+        """
+        # Requested clues and Early Game alternatives borrow one actor context.
+        # Duplicate requests share their calculation, preserving caller order.
+        needed = jnp.any(discard_rules.needs_alternatives(
+            state, authority_state, action_ids, legal_mask, self.topology), -1)
+        answers = jobs.actor_questions(
+            state, authority_state, action_ids, legal_mask, needed, self.topology)
+        cards = _card_judgements(
+            state, authority_state, action_ids, legal_mask, answers.available,
+            answers.incomplete, self.topology)
+        return jax.tree.map(jnp.logical_or, cards, answers.clues)
+
+    def step_selected(self, state, authority_before, authority_after,
+                      selected_action_ids, selected_legal, reset_mask):
+        """Freeze a selected verdict and advance its public card knowledge.
+
+        Args:
+            state: Original ready tracker state for B games.
+            authority_before: Authority before the selected actions.
+            authority_after: Authority after the selected actions.
+            selected_action_ids: Canonical selected IDs [B].
+            selected_legal: Authority legality of the selected actions [B].
+            reset_mask: Games whose after-state is a fresh reset [B].
+
+        Returns:
+            The original verdict together with newly prepared boundary facts.
+        """
+        # The private shared operation keeps counters absent from this result.
+        return _step_selected(state, authority_before, authority_after,
+            selected_action_ids, selected_legal, reset_mask, self.topology)

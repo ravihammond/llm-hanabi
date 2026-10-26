@@ -1,0 +1,7 @@
+mode: single_game
+game:
+  seed: 0
+  game_index: 0
+players:
+  - human
+  - human

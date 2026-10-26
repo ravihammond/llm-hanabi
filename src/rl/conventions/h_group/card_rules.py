@@ -1,0 +1,187 @@
+# Copyright (c) 2026 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Classify card actions from the actor's prepared knowledge and public board."""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import hsm_types
+from .game_topology import Topology
+
+
+class PlayFacts(NamedTuple):
+    """Keep the original permission reasons beside their combined play verdict."""
+
+    follows: jax.Array
+    violations: jax.Array
+    support: jax.Array
+    known: jax.Array
+    ordinary: jax.Array
+    permission: jax.Array
+    answers: jax.Array
+    required: jax.Array
+    prompt: jax.Array
+    good_playable: jax.Array
+    active: jax.Array
+
+
+def playable_mask(authority: object) -> jax.Array:
+    """Pack the next unplayed rank of each unfinished public stack.
+
+    Args:
+        authority: Batched game authority with firework indicators [B, 5, 5].
+
+    Returns:
+        One uint32 playable-identity word for each game, shaped [B].
+    """
+    # Completed stacks contribute no identity. Clamp their unused shift so the
+    # calculation never relies on an out-of-range bit for a finished color.
+    heights = authority.fireworks.sum(axis=-1).astype(jnp.int32)
+    identities = 5 * jnp.arange(5, dtype=jnp.int32) + jnp.minimum(heights, 4)
+    words = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+
+    return jnp.sum(jnp.where(heights < 5, words, jnp.uint32(0)),
+                   axis=-1, dtype=jnp.uint32)
+
+
+def dead_mask(authority: object) -> jax.Array:
+    """Pack played identities and ranks blocked by an exhausted prerequisite.
+
+    Args:
+        authority: Batched authority with public fireworks and discard pile.
+
+    Returns:
+        One uint32 permanently unusable identity word per game.
+    """
+    # An unplayed exhausted rank blocks itself and every later rank of its color.
+    played = authority.fireworks.astype(jnp.bool_)
+    discarded = authority.discard_pile.sum(axis=1).astype(jnp.int32)
+    remaining = jnp.asarray([3, 2, 2, 2, 1]) - discarded
+    exhausted = ~played & (remaining <= 0)
+    blocked = jnp.cumsum(exhausted.astype(jnp.int32), axis=-1) > 0
+    dead = (played | blocked).reshape((-1, hsm_types.NUM_IDENTITIES))
+    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
+
+    return jnp.sum(jnp.where(dead, bits, jnp.uint32(0)), axis=-1,
+                   dtype=jnp.uint32)
+
+
+def remaining_copies(authority: object) -> jax.Array:
+    """Count unplayed, undiscarded physical copies of every identity.
+
+    Args:
+        authority: Batched public fireworks and discarded-card counts.
+
+    Returns:
+        Remaining standard-deck copies with shape [games, 25].
+    """
+    # These public counts do not reveal any observer's concealed cards.
+    played = authority.fireworks.reshape((-1, 25)).astype(jnp.int32)
+    discarded = authority.discard_pile.sum(axis=1).reshape((-1, 25))
+    return jnp.asarray([3, 2, 2, 2, 1] * 5) - discarded.astype(jnp.int32) - played
+
+
+def _play_permissions(state, authority, games, actors, slots, active):
+    """Apply ordinary knowledge and the original response priority together.
+
+    Args:
+        state: Original prepared semantic card facts.
+        authority: Original public board.
+        games: Broadcast game indices [B, 1].
+        actors: Broadcast acting seats [B, 1].
+        slots: Requested original hand slots [B, A].
+        active: Publicly legal occupied play requests [B, A].
+
+    Returns:
+        Permission, violation, and supported identity words for each request.
+    """
+    # Good Touch can justify a play while duplicated identity alternatives remain.
+    support = state.ready.support_masks[games, actors, actors, slots]
+    good = state.ready.good_touch_masks[games, actors, actors, slots]
+    ready = state.ready.ready_masks[games, actors, actors, slots]
+    playable = playable_mask(authority)[:, None]
+    known = ((support != 0) & ((support & ~playable) == 0))
+    known |= (good != 0) & ((good & ~playable) == 0)
+    live = support & ~dead_mask(authority)[:, None]
+    direct = (ready[..., 0] != 0) & (live != 0) & ((live & ~playable) == 0)
+    ordinary = known | direct
+
+    # The last original hand slot carrying a required Finesse has priority.
+    all_ready = state.ready.ready_masks[games[:, 0], actors[:, 0], actors[:, 0]]
+    hand_slots = jnp.arange(all_ready.shape[-2])
+    priority = jnp.max(jnp.where(all_ready[..., 2] != 0, hand_slots, -1), axis=-1)
+    required = priority[:, None] >= 0
+    answers = required & (slots == priority[:, None])
+    permission = ordinary | (ready[..., 1] != 0) | (ready[..., 2] != 0)
+    violation = ~permission | (required & ~answers)
+    follows = ~violation & (ordinary | answers | (~required & (ready[..., 1] != 0)))
+
+    good_playable = (good != 0) & ((good & ~playable) == 0)
+    return PlayFacts(follows, violation, support, known, ordinary, permission,
+                     answers, required, ready[..., 1] != 0, good_playable, active)
+
+
+def prepare_plays(state, authority, action_ids, legal_mask, topology):
+    """Prepare original play reasons once for classification and inspection.
+
+    Args:
+        state: Original cached knowledge and stable-card positions.
+        authority: Original public board and actor.
+        action_ids: Requested canonical actions [B, A].
+        legal_mask: Independent authority legality [B, A].
+        topology: Fixed standard hand dimensions.
+
+    Returns:
+        Shared PlayFacts with legal activity and independent rule reasons.
+    """
+    # The actor reasons about their concealed hand before any public reveal.
+    games = jnp.arange(action_ids.shape[0])[:, None]
+    actors = jnp.argmax(authority.cur_player_idx, axis=-1)[:, None]
+    slots = jnp.clip(action_ids - topology.hand_size, 0, topology.hand_size - 1)
+    occupied = state.hand_card_ids[games, actors, slots] >= 0
+    is_play = ((action_ids >= topology.hand_size)
+               & (action_ids < 2 * topology.hand_size))
+    active = (legal_mask.astype(jnp.bool_) & is_play & occupied
+              & ~authority.terminal[:, None].astype(jnp.bool_))
+    return _play_permissions(state, authority, games, actors, slots, active)
+
+
+def classify_prepared_plays(state, facts):
+    """Apply operational failure gates to already prepared play permissions.
+
+    Args:
+        state: Original calculation and capacity flags.
+        facts: Shared original play facts for the requested action columns.
+
+    Returns:
+        Narrow HSMClassification arrays [B, A].
+    """
+    # Empty evidence is unresolved; an illegal request remains simply inactive.
+    overflow = facts.active & state.capacity_overflow[:, None]
+    unresolved = facts.active & (state.unresolved[:, None] | (facts.support == 0))
+    resolved = facts.active & ~overflow & ~unresolved
+    return hsm_types.HSMClassification(resolved & facts.follows,
+        resolved & facts.violations, overflow, unresolved)
+
+
+def classify_plays(state, authority, action_ids, legal_mask, topology):
+    """Classify requested plays from the same original reasons used by inspection.
+
+    Args:
+        state: Prepared tracker state matching the authority boundary.
+        authority: Original public authority, never used for hidden identities.
+        action_ids: Requested canonical IDs [B, A].
+        legal_mask: Independent authority legality [B, A].
+        topology: Fixed standard game geometry.
+
+    Returns:
+        Requested play classifications with other action kinds inactive.
+    """
+    # Training consumes the small verdict; inspection can also keep its reasons.
+    facts = prepare_plays(state, authority, action_ids, legal_mask, topology)
+    return classify_prepared_plays(state, facts)

@@ -1,0 +1,115 @@
+{
+  "scope": "Auxiliary static work-ownership checker integration for the exact compact tracker migration",
+  "evidence_kind": "Observed command results from this conversation console; no pytest or checker stdout/stderr log files were retained.",
+  "tests_rerun_for_this_report": false,
+  "numerical_execution": false,
+  "files_changed": [
+    "scripts/check_hgroup_work_owners.py",
+    "tests/scripts/test_hgroup_work_owners.py"
+  ],
+  "tdd_slices": [
+    {
+      "name": "Reviewed literal matching helper owner",
+      "red": {
+        "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py::test_current_graph_owners_and_worker_geometry_are_reviewed -q",
+        "exit_code": 1,
+        "result": "1 failed",
+        "reason": "Observed literal._solve_frames owner was conditioning._actor_pair_words, while OWNERS still named conditioning._actor_literal_pair."
+      },
+      "change": "Replace precisely the old conditioning owner name in OWNERS; leave the expected one-call count and other owners unchanged.",
+      "green": {
+        "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py::test_current_graph_owners_and_worker_geometry_are_reviewed -q",
+        "exit_code": 0,
+        "result": "1 passed"
+      }
+    },
+    {
+      "name": "Formatting-independent copied-source mutation fixture",
+      "red": {
+        "command": "uv run pytest 'tests/scripts/test_hgroup_work_owners.py::test_each_homogeneous_worker_width_requires_review[knowledge.py-width = 128 // (topology.num_players ** 2)]' -q",
+        "exit_code": 1,
+        "result": "1 failed",
+        "reason": "Exact-string fixture found zero occurrences after formatting changed ** 2 to **2; failure happened before invoking the checker."
+      },
+      "change": "Locate the required copied statement by AST equality and replace only its UTF-8 byte span, keeping all original rejection assertions.",
+      "green": {
+        "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py::test_each_homogeneous_worker_width_requires_review -q",
+        "exit_code": 0,
+        "result": "3 passed"
+      }
+    },
+    {
+      "name": "Nested worker geometry review through the public checker CLI",
+      "red": {
+        "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py::test_nested_worker_widths_require_review -q",
+        "exit_code": 1,
+        "result": "4 failed",
+        "reason": "Each enlarged copied worker schedule was incorrectly accepted by the previous checker with exit code 0."
+      },
+      "controls": [
+        "observer_scopes.map_owners: 128 // owners changed to 256 // owners, sibling project unchanged",
+        "observer_scopes.project: 128 // owners changed to 256 // owners, sibling map_owners unchanged",
+        "record_geometry.prepare: outer observer width 32 changed to 64, group batch unchanged",
+        "record_geometry.prepare: inner group batch 4 changed to 8, observer width unchanged"
+      ],
+      "change": "Retain existing module geometry checks and require the complete nested worker calls within each declared top-level owner.",
+      "green": {
+        "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py::test_nested_worker_widths_require_review -q",
+        "exit_code": 0,
+        "result": "4 passed"
+      }
+    }
+  ],
+  "final_validation": [
+    {
+      "command": "uv run pytest tests/scripts/test_hgroup_work_owners.py -q",
+      "exit_code": 0,
+      "result": "19 passed",
+      "evidence": "console result only"
+    },
+    {
+      "command": "uv run python scripts/check_hgroup_work_owners.py",
+      "exit_code": 0,
+      "result": "Graph ownership verified: literal / semantic / cohort; runtime counters remain the executed-work evidence.",
+      "evidence": "console result only"
+    },
+    {
+      "command": "git diff --check -- scripts/check_hgroup_work_owners.py tests/scripts/test_hgroup_work_owners.py",
+      "exit_code": 0,
+      "result": "No whitespace errors",
+      "evidence": "Executed as the first command in a successful && chain with diff statistics and diff display; console result only"
+    }
+  ],
+  "size_and_style_audit": {
+    "command": "uv run python -",
+    "input_description": "Inline standard-library AST/tokenize audit, importing scripts/check_changed_size.py token accounting and callable visitor; no JAX import. Inline script was not saved as a standalone file.",
+    "exit_code": 0,
+    "files": [
+      {
+        "path": "scripts/check_hgroup_work_owners.py",
+        "code_lines": 197,
+        "largest_callable": "_aliases",
+        "largest_callable_code_lines": 30
+      },
+      {
+        "path": "tests/scripts/test_hgroup_work_owners.py",
+        "code_lines": 207,
+        "largest_callable": "test_nested_worker_widths_require_review",
+        "largest_callable_code_lines": 37
+      }
+    ],
+    "all_function_definitions_have_google_docstrings": true,
+    "all_formal_parameters_documented": true,
+    "all_function_definitions_have_returns_and_narrative_comments": true,
+    "whole_tree_changed_size_check": "Not executed by this subagent; root retains the final fixed-revision whole-tree check."
+  },
+  "limitations": [
+    "Static ownership and geometry checks do not measure executed queues or numerical latency.",
+    "No HSM source, protected verifier, comparator, or approved bytes were changed by this auxiliary assignment.",
+    "Command results are preserved from console observations without rerunning the tests."
+  ],
+  "current_file_sha256": {
+    "scripts/check_hgroup_work_owners.py": "e30279dfa21f66d71b1f99121cfa6a0adbfbb8fc575e4175726cc2f97b361047",
+    "tests/scripts/test_hgroup_work_owners.py": "7e8025117e1a388c9fbf4baf46d06f4c711584ca5e9b9d1764d1728514d30369"
+  }
+}

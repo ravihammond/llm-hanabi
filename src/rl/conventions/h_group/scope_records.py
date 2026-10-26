@@ -1,0 +1,619 @@
+"""Read accepted groups in chronology inside one temporary numerical scope."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import (
+    clue_sources,
+    duplicates,
+    lane_closure,
+    provenance,
+    record_geometry,
+    role_projection,
+    support_lanes,
+    support_rules,
+)
+from . import lane_compact, lane_stages
+
+
+class ScopeInputs(NamedTuple):
+    """Collect immutable premises for a single observer and modeled owner."""
+
+    cards: jax.Array
+    revealed: jax.Array
+    raw: jax.Array
+    ground: jax.Array
+    positive: jax.Array
+    strong: jax.Array
+    original_dependencies: jax.Array
+    hidden: jax.Array
+    owned: jax.Array
+    capacity: jax.Array
+    dead: jax.Array
+    playable: jax.Array
+    bits: jax.Array
+
+
+def group_at(bank, game, observer, group):
+    """Read one original group without broadcasting its bank over all scopes.
+
+    Args:
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        group: Original chronological clue-group index in the retained bank.
+
+    Returns:
+        Original Play routes, Save routes, focus ID and this observer's
+        acceptance flag.
+    """
+
+    # Gathering inside a worker keeps the live route workspace bounded by tiles.
+    def read(value):
+        """Select the same original observer/group from each declared field.
+
+        Args:
+            value: One retained field whose leading axes are game, observer and
+                group.
+
+        Returns:
+            The requested game/observer/group slice of this retained field.
+        """
+
+        # All route leaves share these three leading retained-record axes.
+        return value[game, observer, group]
+
+    return (
+        jax.tree.map(read, bank.play_routes),
+        jax.tree.map(read, bank.save_routes),
+        bank.focus_card_ids[game, observer, group],
+        bank.accepted[game, observer, group],
+    )
+
+
+def views(
+    routes,
+    saves,
+    focus,
+    support,
+    proof,
+    scope,
+    lookup=None,
+    closure_indices=None,
+    geometry=None,
+    closure_geometry=None,
+):
+    """Use one shared lane projection for support, roles and conditions.
+
+    Args:
+        routes: The original group's five retained Play alternatives.
+        saves: The original group's five retained stage-free Save alternatives.
+        focus: Original focus stable card ID, or -1 for an unused group.
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        scope: Immutable original premises for this observer and modeled owner.
+        lookup: Optional stable-ID-to-position-plus-one table; zero means
+            absent.
+        closure_indices: Optional adjustable positions; C pads unused concealed
+            slots.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+        closure_geometry: Optional shared capacities and fixed visible donors
+            for this scope.
+
+    Returns:
+        The group's ten lane views in original Play-then-Save order.
+    """
+
+    # No consumer selects a convenient interpretation from another consumer.
+    return support_lanes.group_views(
+        routes,
+        saves,
+        focus,
+        scope.cards,
+        scope.revealed,
+        support,
+        proof,
+        scope.strong,
+        scope.hidden,
+        scope.capacity,
+        scope.dead,
+        scope.playable,
+        lookup,
+        closure_indices,
+        geometry,
+        closure_geometry,
+    )
+
+
+def _closure_geometry(support, scope, indices):
+    """Prepare capacities and fixed visible donors once per original group walk.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        scope: Immutable original premises for this observer and modeled owner.
+        indices: Optional adjustable positions; None retains every current card
+            position.
+
+    Returns:
+        Shared capacities and fixed visible donor facts for this entire group
+        walk.
+    """
+
+    # Production indices cover every hidden card. All other occupied domains
+    # are visible singleton-or-zero words. Chronological joins only accept a
+    # changed nonempty subset, so these external words cannot change in a walk.
+    # Generic component scopes include every position and have no externals.
+    if indices is None:
+        indices = jnp.arange(scope.cards.shape[0])
+    return lane_closure.prepare(
+        indices,
+        scope.cards,
+        support,
+        scope.strong,
+        scope.hidden,
+        scope.capacity,
+        scope.dead,
+    )
+
+
+def _reader_dependencies(routes, focus, proof, scope, geometry=None):
+    """Retain the original readers responsible for a group's unary consequence.
+
+    Args:
+        routes: The original group's five retained Play alternatives.
+        focus: Original focus stable card ID, or -1 for an unused group.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        scope: Immutable original premises for this observer and modeled owner.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+
+    Returns:
+        The original focus and all retained reader dependencies needed by this
+        group.
+    """
+
+    # A passed cursor changes response order but does not erase earlier
+    # evidence.
+    # Original membership is a two-word set; passed cursors remain readers just
+    # as they did in the explicit candidate-by-current-card comparison.
+    if geometry is None:
+        positions = jnp.arange(routes.candidate_ids.shape[-1])
+        enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+        members = provenance.union(
+            jnp.where(
+                enabled[..., None],
+                provenance.card_bits(routes.candidate_ids),
+                0,
+            ),
+            (0, 1, 2),
+        )
+    else:
+        members = geometry.reader_bits
+    readers = provenance.intersects(scope.bits, members)
+    readers |= (scope.cards == focus) & (focus >= 0)
+    return provenance.card_bits(focus) | provenance.union(
+        jnp.where(readers[:, None], proof, 0), 0
+    )
+
+
+def join_clues(support, proof, bank, game, observer, scope,
+               closure_indices=None, geometry=None):
+    """Meet each original group's union before reading the next clue group.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        scope: Immutable original premises for this observer and modeled owner.
+        closure_indices: Optional adjustable positions; C pads unused concealed
+            slots.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+
+    Returns:
+        Scope support and evidence after every accepted original group in
+        chronological order.
+    """
+
+    # Alternatives join inside one group; independent groups never multiply.
+    lookup = (support_lanes.current_positions(scope.cards)
+              if geometry is None else None)
+    closure_geometry = _closure_geometry(support, scope, closure_indices)
+    compact = geometry is not None and closure_indices is not None
+    stages = (lane_stages.prepare(closure_indices, scope.cards)
+              if compact else None)
+
+    def join(index, current):
+        """Apply one chronological group's necessary unary consequences.
+
+        Args:
+            index: Original chronological clue-group index.
+            current: Scope support words and their original reader dependencies.
+
+        Returns:
+            Support and proof after the current original group.
+        """
+
+        # An empty local interpretation supplies no fabricated contradiction
+        # fix.
+        words, evidence = current
+        routes, saves, focus, accepted = group_at(bank, game, observer, index)
+        group_geometry = record_geometry.group_at(
+            geometry, game, observer, index)
+        if group_geometry is not None and group_geometry.program is not None:
+            # Prepared operands preserve original flags and all reader evidence.
+            routes = group_geometry.program
+        dependency = _reader_dependencies(
+            routes, focus, evidence, scope, group_geometry)
+        if compact:
+            local = lane_compact.views(
+                routes, saves, focus, scope.cards, scope.revealed, words,
+                scope.playable, lookup, group_geometry, stages,
+                closure_geometry)
+            return lane_compact.meet(
+                local, words, evidence, dependency, accepted, stages)
+        local = views(routes, saves, focus, words, evidence, scope, lookup,
+                      closure_indices, group_geometry, closure_geometry)
+        possible = local.possible & accepted
+        union = provenance.union(
+            jnp.where(possible[:, None], local.domains, 0), 0)
+        narrowed = words & union
+        changed = possible.any() & (narrowed != 0) & (narrowed != words)
+        return (jnp.where(changed, narrowed, words),
+                evidence | jnp.where(changed[:, None], dependency, 0))
+
+    return jax.lax.fori_loop(
+        0, jnp.minimum(bank.count[game], 64), join, (support, proof))
+
+
+def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
+                  *, active_only=False):
+    """Collect independent supplier identities from the same retained records.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        scope: Immutable original premises for this observer and modeled owner.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+        active_only: Collect current useful duties in a separate proof pool.
+
+    Returns:
+        Independent supplier certificates selected across the chronological clue
+        groups.
+    """
+
+    # Separate proofs may establish the same identity without sharing targets.
+    lookup = (
+        support_lanes.current_positions(scope.cards)
+        if geometry is None
+        else None
+    )
+
+    def certify(index, current):
+        """Keep each group's certificate under its own original readers.
+
+        Args:
+            index: Original chronological clue-group index.
+            current: Independent supplier certificates retained from earlier
+                groups.
+
+        Returns:
+            The earlier certificate packet after considering this accepted
+            original group.
+        """
+
+        # Rejected groups cannot certify identities even if physical cards fit.
+        routes, saves, focus, accepted = group_at(bank, game, observer, index)
+        group_geometry = record_geometry.group_at(
+            geometry, game, observer, index
+        )
+        if group_geometry is not None and group_geometry.program is not None:
+            # Prepared operands preserve original flags and all reader evidence.
+            routes = group_geometry.program
+        candidate = clue_sources.group_proofs(
+            routes,
+            saves,
+            focus,
+            scope.cards,
+            scope.revealed,
+            scope.raw,
+            support,
+            scope.ground,
+            proof,
+            scope.hidden,
+            scope.owned,
+            scope.original_dependencies,
+            scope.playable,
+            lookup,
+            group_geometry,
+            active_only=active_only,
+        )
+        candidate = candidate._replace(
+            masks=jnp.where(accepted, candidate.masks, 0)
+        )
+        return clue_sources.choose(current, candidate)
+
+    return jax.lax.fori_loop(
+        0,
+        jnp.minimum(bank.count[game], 64),
+        certify,
+        clue_sources.empty(support.shape[0]),
+    )
+
+
+# All preparation and candidate paths share this scalar scope program. Keeping
+# its trace reusable avoids rebuilding the same group loops for every caller.
+@jax.jit
+def advance(
+    support,
+    proof,
+    bank,
+    game,
+    observer,
+    scope,
+    closure_indices=None,
+    geometry=None,
+):
+    """Apply the shared count, group and independent-certificate phase order.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        scope: Immutable original premises for this observer and modeled owner.
+        closure_indices: Optional adjustable positions; C pads unused concealed
+            slots.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+
+    Returns:
+        Support, dependencies and independent supplier certificates for the next
+        scope stage.
+    """
+
+    # A source certificate follows the group joins and remains separate
+    # evidence.
+    support, proof = support_rules.advance(
+        support,
+        proof,
+        scope.strong,
+        scope.hidden,
+        scope.capacity,
+        scope.dead,
+        scope.bits,
+    )
+    support, proof = join_clues(
+        support, proof, bank, game, observer, scope, closure_indices, geometry
+    )
+    sources = certify_clues(
+        support, proof, bank, game, observer, scope, geometry
+    )
+    support, proof = clue_sources.apply(support, proof, sources)
+    # Current duties and independently retained touch promises share the final
+    # useful-copy refinement. Qualify each exclusion independently of its target.
+    duties = certify_clues(
+        support, proof, bank, game, observer, scope, geometry, active_only=True
+    )
+    support, proof = clue_sources.exclude_active_copies(
+        support, proof, duties, scope.strong, scope.dead, scope.bits
+    )
+    return support, proof, sources
+
+
+def window_readers(support, sources, scope):
+    """Keep original outer-hidden response windows independent of SELF counts.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        sources: Independent original supplier certificates and their reader
+            evidence.
+        scope: Immutable original premises for this observer and modeled owner.
+
+    Returns:
+        Original conditional-window identity words with only permitted source
+        restrictions.
+    """
+
+    # Established Play/Prompt identities may cross only permitted reader frames.
+    outer = scope.hidden & ~scope.owned
+    words = jnp.where(outer, scope.raw & scope.ground, support)
+    concealed = provenance.union(
+        jnp.where(scope.owned[:, None], scope.bits, 0), 0
+    )
+    safe = sources.established & ~provenance.intersects(
+        sources.readers, concealed
+    )
+    return words & jnp.where(
+        outer & safe, sources.masks, jnp.uint32((1 << 25) - 1)
+    )
+
+
+def _project_group(
+    index, current, support, proof, bank, game, observer, scope, original,
+    qualified, diagnostics, include_guarantees, lookup=None,
+    target_indices=None, closure_indices=None, geometry=None,
+    closure_geometry=None,
+):
+    """Read one group's laws and useful guarantees from the same local lanes.
+
+    Args:
+        index: Original chronological clue-group index.
+        current: Accumulated laws plus separate group and side supplier packets.
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        scope: Immutable original premises for this observer and modeled owner.
+        original: Original independently qualified conditional-window words.
+        qualified: Original supplier qualifications prepared once for this
+            scope.
+        diagnostics: Static request for complete diagnostic role and condition
+            words.
+        include_guarantees: Static request for the private original-supplier
+            guarantee packet.
+        lookup: Optional stable-ID-to-position-plus-one table; zero means
+            absent.
+        target_indices: Optional current positions of the owner cards whose
+            outputs are requested.
+        closure_indices: Optional adjustable positions; C pads unused concealed
+            slots.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+        closure_geometry: Optional shared capacities and fixed visible donors
+            for this scope.
+
+    Returns:
+        Accumulated laws and, when requested, separate group and side supplier
+        packets.
+    """
+
+    # Current compatibility and original stage lookup are shared by every law.
+    roles, ready, conditions = current[:3]
+    routes, saves, focus, accepted = group_at(bank, game, observer, index)
+    group_geometry = record_geometry.group_at(geometry, game, observer, index)
+    local = views(routes, saves, focus, support, proof, scope, lookup,
+                  closure_indices, group_geometry, closure_geometry)
+    outer = scope.hidden & ~scope.owned & (scope.cards != focus)
+    windows = jnp.where(outer[None], original[None], local.domains)
+    possible = local.possible & accepted
+    targets = (jnp.arange(support.shape[0]) if target_indices is None
+               else target_indices)
+    if diagnostics:
+        extra_roles, extra_ready = role_projection.group_diagnostics(
+            routes, saves, focus, scope.cards, support, local.domains,
+            possible, local.certified, windows, scope.playable)
+    else:
+        rows = role_projection._group_rows(
+            routes, saves, focus, scope.cards, local.domains, possible,
+            windows, scope.playable, target_indices, group_geometry)
+        extra_roles, extra_ready = role_projection._laws_from_rows(
+            rows[:2], scope.cards[targets] == focus, support[targets],
+            local.domains[:, targets], possible)
+        if include_guarantees:
+            word, evidence = role_projection._group_guarantee(
+                routes, saves, focus, possible, rows[2], qualified, scope,
+                group_geometry)
+            collective = role_projection._merge_group_guarantee(
+                current[3:5], word, evidence)
+            active = accepted & (jnp.any(routes.alive) | jnp.any(saves.alive))
+            side = duplicates._merge_reserved_group(
+                current[5:7], bank.side_reserved_masks[game, observer, index],
+                bank.side_reserved_dependencies[game, observer, index],
+                active, scope)
+    condition_operation = (role_projection.group_condition_words if diagnostics
+                           else role_projection.group_conditions)
+    extra_conditions = condition_operation(
+        routes, saves, focus, scope.cards, support, local.domains, possible,
+        windows, scope.dead, **({} if diagnostics else {
+            "target_indices": target_indices, "geometry": group_geometry}))
+    # A newer focused Play replaces old response labels, while the original
+    # stage constraints and other candidates keep their independent meanings.
+    replaced = jnp.where(scope.cards[targets] == focus, extra_roles[:, 0], 0)
+    roles = roles.at[:, 1:3].set(roles[:, 1:3] & ~replaced[:, None])
+    ready = ready.at[:, 1:3].set(ready[:, 1:3] & ~replaced[:, None])
+    result = (roles | extra_roles, ready | extra_ready,
+              conditions | extra_conditions)
+    return result + collective + side if include_guarantees else result
+
+
+def project_clues(support, proof, sources, bank, game, observer, scope, *,
+                  diagnostics=False, include_guarantees=False,
+                  target_indices=None,
+                  closure_indices=None, geometry=None):
+    """Reduce original groups to semantic permissions or requested diagnostics.
+
+    Args:
+        support: Current shared identity words [C] before this local deduction.
+        proof: Original reader dependency pairs [C, 2] for the supplied words.
+        sources: Independent original supplier certificates and their reader
+            evidence.
+        bank: Retained original clue groups, shared by independent numerical
+            scopes.
+        game: Original physical game index in the retained bank.
+        observer: Actual observer seat whose retained meanings are being read.
+        scope: Immutable original premises for this observer and modeled owner.
+        diagnostics: Static request for complete diagnostic role and condition
+            words.
+        include_guarantees: Static request for the private original-supplier
+            guarantee packet.
+        target_indices: Optional current positions of the owner cards whose
+            outputs are requested.
+        closure_indices: Optional adjustable positions; C pads unused concealed
+            slots.
+        geometry: Optional immutable group geometry and complete original-reader
+            metadata.
+
+    Returns:
+        Roles, responses and conditions, plus the combined private guarantee
+        packet when requested.
+    """
+
+    # Role-only and display callers retain three outputs. Only final knowledge
+    # preparation asks for the compact packet beside the same original views.
+    include_guarantees = include_guarantees and not diagnostics
+    target_indices = None if diagnostics else target_indices
+    output_shape = (support.shape if target_indices is None
+                    else target_indices.shape)
+    condition_shape = output_shape * 2 if diagnostics else output_shape
+    condition_dtype = jnp.uint32 if diagnostics else jnp.bool_
+    initial = (jnp.zeros((output_shape[0], 6), jnp.uint32),
+               jnp.zeros((output_shape[0], 3), jnp.uint32),
+               jnp.zeros(condition_shape, condition_dtype))
+    qualified = ()
+    if include_guarantees:
+        qualified = role_projection._group_supplier_inputs(
+            proof, sources, scope)
+        empty_packet = (jnp.uint32(0), jnp.zeros((25, 2), jnp.uint32))
+        # Keep GROUP and SIDE reductions separate throughout this one visit.
+        # Their final merge below retains the original global SIDE-first order.
+        initial += empty_packet + empty_packet
+    original = window_readers(support, sources, scope)
+    lookup = (support_lanes.current_positions(scope.cards)
+              if geometry is None else None)
+    closure_geometry = _closure_geometry(support, scope, closure_indices)
+
+    def project(index, current):
+        """Share each group's current lanes without another scope traversal.
+
+        Args:
+            index: Original chronological clue-group index.
+            current: Accumulated laws and optional separate supplier guarantee
+                packets.
+
+        Returns:
+            The accumulated semantic or diagnostic projection after this
+            original group.
+        """
+
+        # Worker-local arrays remain temporary, in the same chronological loop.
+        return _project_group(index, current, support, proof, bank, game,
+                              observer, scope, original, qualified, diagnostics,
+                              include_guarantees, lookup, target_indices,
+                              closure_indices, geometry,
+                              closure_geometry)
+
+    result = jax.lax.fori_loop(
+        0, jnp.minimum(bank.count[game], 64), project, initial)
+    if not include_guarantees:
+        return result
+    # Finish every SIDE proof before merging GROUP proofs, so chronological
+    # interleaving cannot displace an equally short SIDE reader set.
+    reserved = role_projection._merge_group_guarantee(result[5:7], *result[3:5])
+    return result[:3] + reserved

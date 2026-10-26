@@ -1,0 +1,18 @@
+defaults:
+  - belief
+  - _self_
+
+"EVAL_POLICY": False
+"EVAL_BELIEF_MODEL": True
+"CONV_PI_INJECTION": "IFFI" # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": False
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/pipeline_v2/OBL_BI_PLAY_PROMPT/BM_L0"
+"CONV_AWARE_BELIEF_MODEL": True
+"NUM_RNN_LAYERS": 1
+
+# Convention Parameters
+"CONVENTIONS": [
+  "play",
+  "prompt"
+]
+"SEED": 42

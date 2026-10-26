@@ -1,0 +1,265 @@
+"""Share one immutable observer bank across its independent modeled owners."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import clue_sources, scope_records, workers
+
+
+class ObserverBank(NamedTuple):
+    """Retain only the original record fields read by numerical scopes."""
+
+    count: jax.Array
+    play_routes: object
+    save_routes: object
+    focus_card_ids: jax.Array
+    accepted: jax.Array
+    side_reserved_masks: jax.Array
+    side_reserved_dependencies: jax.Array
+
+
+def select_bank(bank, game, observer):
+    """Gather one observer once before mapping its separate owner scopes.
+
+    Args:
+        bank: Immutable original clue records for the current games.
+        game: Original game index for this worker.
+        observer: Actual observer seat whose original records this worker
+            reads.
+
+    Returns:
+        A temporary bank with singleton game and observer axes.
+    """
+
+    # The singleton axes preserve the existing scalar scope program's bank
+    # interface. Its local indices are zero; every scope premise stays original.
+    def select(value):
+        """Keep this observer's original group axis and trailing fields.
+
+        Args:
+            value: One original record field indexed by game and observer.
+
+        Returns:
+            This observer's field with its original group axis intact.
+        """
+        # Select the real reader first, then give the scalar kernels local zero
+        # indices without changing the original group order.
+        return value[game, observer][None, None]
+
+    fields = (
+        bank.play_routes,
+        bank.save_routes,
+        bank.focus_card_ids,
+        bank.accepted,
+        bank.side_reserved_masks,
+        bank.side_reserved_dependencies,
+    )
+    return ObserverBank(bank.count[game][None], *jax.tree.map(select, fields))
+
+
+def select_geometry(geometry, game, observer):
+    """Keep immutable metadata unmapped across this observer's owners.
+
+    Args:
+        geometry: Optional prepared original-card positions and route metadata.
+        game: Original game index for this worker.
+        observer: Actual observer seat whose original records this worker
+            reads.
+
+    Returns:
+        Selected metadata with singleton axes, or None for generic callers.
+    """
+    # A full observer profile uses real seat columns. An actor-only profile
+    # has just column zero, even when the actor sits elsewhere.
+    if geometry is None:
+        return None
+    column = observer if geometry.focus_position.shape[1] > 1 else 0
+    return jax.tree.map(lambda value: value[game, column][None, None], geometry)
+
+
+def map_owners(
+    operation, support, proof, inputs, bank, games, observers, geometry
+):
+    """Map unchanged scope kernels with one bank gather per observer.
+
+    Args:
+        operation: Existing scalar scope calculation to apply to each queued
+            owner.
+        support: Current convention-supported identity words for each scope
+            card.
+        proof: Original-card dependencies behind the current support words.
+        inputs: Immutable card, literal, ownership, and capacity premises.
+        bank: Immutable original clue records for the current games.
+        games: Game indices aligned with the queued scopes.
+        observers: Actual observer seats aligned with the queued scopes.
+        geometry: Optional prepared original-card positions and route metadata.
+
+    Returns:
+        Scope results with the original game, observer, and owner axes.
+    """
+    # This entry point receives [game, observer, owner, ...] scopes, with the
+    # game/observer indices constant across the owner axis by construction.
+    prefix, owners = support.shape[:-2], support.shape[-2]
+    hand = support.shape[-1] // bank.accepted.shape[1]
+    fields = (support, proof, *inputs)
+    queued = [
+        value.reshape((-1,) + value.shape[len(prefix) :]) for value in fields
+    ]
+    selected_games = games[..., 0].reshape(-1)
+    selected_observers = observers[..., 0].reshape(-1)
+
+    def run(words, evidence, game, observer, *values):
+        """Close independent owners while capturing their one original bank.
+
+        Args:
+            words: Current identity words in the declared scope or queue layout.
+            evidence: Original-card dependencies aligned with the current
+                support.
+            game: Original game index for this worker.
+            observer: Actual observer seat whose original records this worker
+                reads.
+            *values: Immutable scope fields retaining the independent owner
+                axis.
+
+        Returns:
+            The operation results for this observer's independent owners.
+        """
+        # All owners of this observer read the same immutable record bank.
+        # Capture it before mapping their separate support calculations.
+        local_bank = select_bank(bank, game, observer)
+        local_geometry = select_geometry(geometry, game, observer)
+
+        def owner(current, dependencies, *premises):
+            """Retain exactly the scalar producer's scope and closure profile.
+
+            Args:
+                current: Current support for this modeled owner.
+                dependencies: Evidence behind those current support words.
+                *premises: The original immutable ScopeInputs fields for this
+                    owner.
+
+            Returns:
+                The unchanged scalar result for one original owner scope.
+            """
+            # Rebuild this owner's premises and carry only its declared
+            # concealed
+            # cards; visible cards remain available through the unchanged scope.
+            scope = scope_records.ScopeInputs(*premises)
+            indices = jnp.nonzero(
+                scope.hidden, size=2 * hand, fill_value=scope.cards.shape[0]
+            )[0]
+            return operation(
+                current,
+                dependencies,
+                local_bank,
+                0,
+                0,
+                scope,
+                closure_indices=indices,
+                geometry=local_geometry,
+            )
+
+        return jax.vmap(owner)(words, evidence, *values)
+
+    result = workers.map_batches(
+        jax.vmap(run),
+        queued[0],
+        queued[1],
+        selected_games,
+        selected_observers,
+        *queued[2:],
+        width=128 // owners
+    )
+    return jax.tree.map(
+        lambda value: value.reshape(prefix + value.shape[1:]), result
+    )
+
+
+def project(context, bank, *, diagnostics, include_guarantees, owner_only):
+    """Project every original owner while reading its observer's bank once.
+
+    Args:
+        context: Prepared original support, sources, and observer-specific
+            premises.
+        bank: Immutable original clue records for the current games.
+        diagnostics: Static request for complete display roles and condition
+            pairs.
+        include_guarantees: Whether to return shared supplier reservation
+            packets.
+        owner_only: Whether the numerical output needs only each owner hand.
+
+    Returns:
+        Role and condition fields, plus guarantees when requested.
+    """
+    # Keep the owner axis inside each observer job. If only hand answers are
+    # needed, choose those positions before the role calculation begins.
+    shape = context.support.shape
+    prefix, owners, cards = shape[:2], shape[2], shape[3]
+    hand = cards // owners
+    fields = (context.support, context.dependencies,
+              *context.inputs, *context.sources)
+    if owner_only:
+        targets = jnp.arange(owners)[:, None] * hand + jnp.arange(hand)
+        fields += (jnp.broadcast_to(targets[None, None], shape[:-1] + (hand,)),)
+    queued = [value.reshape((-1,) + value.shape[2:]) for value in fields]
+    games = jnp.broadcast_to(jnp.arange(shape[0])[:, None], prefix).reshape(-1)
+    observers = context.observer_ids.reshape(-1)
+
+    def run(support, proof, game, observer, *values):
+        """Capture original records outside every owner's law calculation.
+
+        Args:
+            support: Current convention-supported identity words for each scope
+                card.
+            proof: Original-card dependencies behind the current support words.
+            game: Original game index for this worker.
+            observer: Actual observer seat whose original records this worker
+                reads.
+            *values: Scope premises, source fields, and optional owner-card
+                positions.
+
+        Returns:
+            Projected fields for every owner of this original observer.
+        """
+        # Select this observer's original records once, then let each owner read
+        # them alongside its own support and source evidence.
+        local_bank = select_bank(bank, game, observer)
+        geometry = select_geometry(context.geometry, game, observer)
+
+        def owner(words, evidence, *premises):
+            """Preserve the existing requested output and hidden-card profiles.
+
+            Args:
+                words: Current identity words in the declared scope or queue
+                    layout.
+                evidence: Original-card dependencies aligned with the current
+                    support.
+                *premises: Scope inputs, source certificates, and optional
+                    target
+                    positions.
+
+            Returns:
+                The requested role, condition, and optional guarantee fields.
+            """
+            # Reassemble the owner's aligned premises and certificates before
+            # asking
+            # the same role producer for the requested output profile.
+            inputs = scope_records.ScopeInputs(*premises[:13])
+            sources = clue_sources.SourceProofs(*premises[13:17])
+            indices = jnp.nonzero(
+                inputs.hidden, size=2 * hand, fill_value=cards)[0]
+            return scope_records.project_clues(
+                words, evidence, sources, local_bank, 0, 0, inputs,
+                diagnostics=diagnostics, include_guarantees=include_guarantees,
+                target_indices=premises[17] if owner_only else None,
+                closure_indices=indices, geometry=geometry)
+
+        return jax.vmap(owner)(support, proof, *values)
+
+    result = workers.map_batches(
+        jax.vmap(run), queued[0], queued[1], games, observers, *queued[2:],
+        width=128 // owners)
+    return jax.tree.map(
+        lambda value: value.reshape(prefix + value.shape[1:]), result)

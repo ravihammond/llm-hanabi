@@ -1,0 +1,273 @@
+"""Supply temporary literal game documents and a controllable replay boundary."""
+
+import json
+import io
+from pathlib import Path
+import sys
+from types import ModuleType
+
+
+def install_memory_game_files(monkeypatch, directory: Path) -> None:
+    """Keep legacy filesystem fixtures in memory while exercising normal file APIs.
+
+    Args:
+        monkeypatch: Scoped filesystem substitutions restored after each test.
+        directory: Isolated fixture directory whose JSON files are virtual.
+    """
+
+    # Keep virtual JSON contents in a local mapping and substitute only the fixture’s
+    # file operations.
+    contents = {}
+    original_open, original_write = Path.open, Path.write_text
+    original_glob, original_iterdir = Path.glob, Path.iterdir
+
+    def write(path, data, *args, **kwargs):
+        """Store fixture source text without creating any JSON file on disk.
+
+        Args:
+            path: Path requested through the substituted filesystem method.
+            data: Literal source text to retain for the virtual JSON file.
+            *args: Additional positional arguments accepted by the substituted interface.
+            **kwargs: Additional keyword arguments accepted by the substituted interface.
+
+        Returns:
+            Number of characters stored virtually or reported by the original writer.
+        """
+
+        # Store controlled JSON text in memory and delegate unrelated writes to the
+        # original method.
+        if path.parent == directory and path.suffix == ".json":
+            contents[path] = data
+            return len(data)
+        return original_write(path, data, *args, **kwargs)
+
+    def open_file(path, mode="r", *args, **kwargs):
+        """Expose the same stored bytes to normal text and binary readers.
+
+        Args:
+            path: Path requested through the substituted filesystem method.
+            mode: Read mode requested by the caller.
+            *args: Additional positional arguments accepted by the substituted interface.
+            **kwargs: Additional keyword arguments accepted by the substituted interface.
+
+        Returns:
+            Text or binary stream exposing the requested virtual or real contents.
+        """
+
+        # Return the virtual text or bytes for controlled files and forward other reads
+        # unchanged.
+        if path in contents:
+            assert mode in ("r", "rb")
+            return (
+                io.BytesIO(contents[path].encode())
+                if mode == "rb"
+                else io.StringIO(contents[path])
+            )
+        return original_open(path, mode, *args, **kwargs)
+
+    def glob(path, pattern):
+        """Discover the fixture files at their ordinary directory boundary.
+
+        Args:
+            path: Path requested through the substituted filesystem method.
+            pattern: Discovery pattern passed to the directory interface.
+
+        Returns:
+            Iterator over the virtual files or the original matching directory entries.
+        """
+
+        # Return the virtual entries only when discovery targets the fixture directory.
+        return iter(contents) if path == directory else original_glob(path, pattern)
+
+    def iterdir(path):
+        """Allow existing byte-preservation assertions to inspect the virtual corpus.
+
+        Args:
+            path: Path requested through the substituted filesystem method.
+
+        Returns:
+            Iterator over the virtual files or the original directory entries.
+        """
+
+        # Expose the virtual entries to byte-preservation checks without creating files.
+        return iter(contents) if path == directory else original_iterdir(path)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(Path, "glob", glob)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+class FakeRuntime:
+    """Represent only the seed and topology accepted by the replay adapter."""
+
+    def __init__(self, num_players: int, game_seed: int) -> None:
+        """Remember the fresh replay coordinates supplied by the verifier.
+
+        Args:
+            num_players: Fixed player count for the cached runtime.
+            game_seed: Seed whose next trajectory will be generated.
+        """
+        # No expected semantic values enter the runtime boundary.
+        self.num_players = num_players
+        self.game_seed = game_seed
+        self.played_actions = ()
+
+    def reset(self, game_seed: int) -> None:
+        """Start another trajectory using only its requested seed.
+
+        Args:
+            game_seed: Seed generating the next fixture trajectory.
+        """
+        # Reusing this object models the real runtime's retained executables.
+        self.game_seed = game_seed
+        self.played_actions = ()
+
+
+def game_identity(runtime: FakeRuntime) -> dict:
+    """Return the deterministic layout generated by the fake authority.
+
+    Args:
+        runtime: Fresh fake runtime carrying only seed and player count.
+
+    Returns:
+        Complete seed coordinates and an explicit fifty-card standard deck.
+    """
+    # The same physical layout deliberately suffices for these harness-only tests.
+    deck = [
+        f"{color}{rank}"
+        for color in "RYGWB"
+        for rank, copies in ((1, 3), (2, 2), (3, 2), (4, 2), (5, 1))
+        for _ in range(copies)
+    ]
+    return {
+        "num_players": runtime.num_players,
+        "game_seed": runtime.game_seed,
+        "deck_order": deck,
+        "seat_order": list(range(runtime.num_players)),
+    }
+
+
+def boundary(number: int, num_players: int = 2) -> dict:
+    """Describe one small semantic fixture before the next action.
+
+    Args:
+        number: Completed-action count identifying this boundary.
+        num_players: Fixed player count determining actor rotation.
+
+    Returns:
+        Literal facts sufficient to exercise full-structure comparison.
+    """
+    # The catalogue makes selected-action comparison observable without JAX.
+    return {
+        "boundary": number,
+        "observer_seat": number % num_players,
+        "hands": [
+            {
+                "seat": 0,
+                "cards": [
+                    {
+                        "card_id": 0,
+                        "hand_slot": 0,
+                        "physical_identity": "R1",
+                        "grounded": ["R1"],
+                        "meanings": {"play": []},
+                    }
+                ],
+            }
+        ],
+        "actions": [
+            {
+                "action_id": action,
+                "legal": action in (5, 6),
+                "follows": action == 6,
+                "violations": action == 5,
+            }
+            for action in range(21)
+        ],
+    }
+
+
+def replay_boundaries(runtime: FakeRuntime, actions: list[int]):
+    """Replay predetermined semantic facts with explicit operational failures.
+
+    Args:
+        runtime: Reusable fake authority coordinates.
+        actions: The exact requested trajectory, never approved semantic facts.
+
+    Yields:
+        Current boundary facts and the preceding selected-action verdict.
+
+    Raises:
+        ValueError: Action 99 represents a recorded illegal action.
+        RuntimeError: Action 98 represents an engine execution failure.
+    """
+    # Publish completed boundaries before reporting a later replay failure.
+    yield boundary(0, runtime.num_players), None
+    for turn, action in enumerate(actions, start=1):
+        if action == 99:
+            raise ValueError(f"recorded action 99 is illegal at boundary {turn - 1}")
+        if action == 98:
+            raise RuntimeError("synthetic engine failure")
+        selected = {"follows": action == 6, "violations": action == 5}
+        runtime.played_actions += (action,)
+        yield boundary(turn, runtime.num_players), selected
+
+
+def write_game(directory: Path, seed: int = 0, actions: tuple[int, ...] = ()) -> Path:
+    """Write an ordinary temporary game document for a verifier test.
+
+    Args:
+        directory: Pytest's temporary fixture directory, never approved storage.
+        seed: Public seed identifying the fake game.
+        actions: Exact action prefix included in its canonical filename.
+
+    Returns:
+        Path to the new temporary JSON file.
+    """
+    # Temporary expectations exercise infrastructure and confer no reviewed coverage.
+    document = {
+        **game_identity(FakeRuntime(2, seed)),
+        "actions": list(actions),
+        "boundaries": [boundary(turn) for turn in range(len(actions) + 1)],
+    }
+    filename = "-".join(map(str, (seed, 2, *actions))) + ".json"
+    path = directory / filename
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def install_fake_replay(monkeypatch) -> list[tuple[int, int]]:
+    """Replace the external replay dependency while preserving real verification.
+
+    Args:
+        monkeypatch: Pytest fixture restoring replaced imports and factory calls.
+
+    Returns:
+        Recorded runtime constructions for checking reuse across trajectories.
+    """
+    from rl.hgroup_verifier import command as verify
+
+    # Only generation is controlled; discovery, comparison and reporting remain real.
+    calls = []
+
+    def new_runtime(num_players: int, game_seed: int) -> FakeRuntime:
+        """Record each construction at the real generation dependency boundary.
+
+        Args:
+            num_players: Requested fixed player topology.
+            game_seed: First seed initialized by this runtime.
+
+        Returns:
+            Fresh coordinates for the deterministic replay fixture.
+        """
+        # Count new runtimes without coupling the test to a private cache layout.
+        calls.append((num_players, game_seed))
+        return FakeRuntime(num_players, game_seed)
+
+    capture = ModuleType("rl.hsm_profiler.capture")
+    capture.game_identity = game_identity
+    capture.replay_boundaries = replay_boundaries
+    monkeypatch.setitem(sys.modules, capture.__name__, capture)
+    monkeypatch.setattr(verify, "_new_runtime", new_runtime)
+    return calls

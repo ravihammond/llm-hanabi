@@ -1,0 +1,20 @@
+defaults:
+  - ippo_maxent
+  - _self_
+
+# Count-only adaptive-constraint smoke/config slice for 2-player high-entropy
+# IPPO. This is a runnable experiment config; smoke tests intentionally do not
+# run full training regression.
+
+# Convention Parameters
+"REWARD_SHAPING_MODE": "adaptive_constraint"
+"CONSTRAINT_CONTROLLER": "fixed_lambda"  # override with rcpo, pi, or pid
+"CONSTRAINT_OBJECTIVE": "balanced_max"
+"R_MIX": false
+"CONV_PI_INJECTION": false
+"CONV_ACTION_LOSS_MASKS": false
+"CONV_ACTION_MASKING_COEF": 0.0
+
+# Adaptive constraint defaults are inherited from base.yaml:
+# ALPHA_COND=0.05, ALPHA_GLOBAL=0.01, INITIAL_LAMBDA=0.0, MAX_LAMBDA=100.0,
+# RCPO_LR=0.01, PID_KP=0.05, PID_KI=0.005, PID_KD=0.0.

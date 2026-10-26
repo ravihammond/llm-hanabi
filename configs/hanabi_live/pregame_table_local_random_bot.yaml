@@ -1,0 +1,6 @@
+mode: pregame_table
+game:
+  seed: 900
+players:
+  - human
+  - random

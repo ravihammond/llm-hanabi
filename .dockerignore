@@ -1,185 +1,40 @@
-# =========================
-# Git / VCS
-# =========================
-.git/
-.gitignore
-.gitattributes
-.gitmodules
-**/.git/
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
 
-# =========================
-# OS / editor / IDE
-# =========================
 .DS_Store
-Thumbs.db
-Desktop.ini
-ehthumbs.db
-*.swp
-*.swo
-*~
-.vscode/
-.idea/
-*.iml
+.git
 
-# Shell / history / local configs
-.bash_history
-.zsh_history
-.python_history
-.viminfo
-.env
-.env.*
-.direnv/
-.envrc
-
-# =========================
-# Python caches / build
-# =========================
-__pycache__/
-**/__pycache__/
-*.py[cod]
-*.pyd
-*.pyo
-*.so
-*.dylib
-*.dll
-
-*.egg-info/
-.eggs/
-build/
-dist/
-pip-wheel-metadata/
-*.whl
-
-# If you ever use pytest / coverage
-.pytest_cache/
-.coverage
-.coverage.*
-htmlcov/
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-
-# Mypy / ruff / pylint caches
-.mypy_cache/
-.ruff_cache/
-.pytype/
-.pylint.d/
-
-# Jupyter
-.ipynb_checkpoints/
-**/.ipynb_checkpoints/
-*.ipynb
-
-# =========================
-# Virtual envs / tooling
-# =========================
-.venv/
-venv/
-ENV/
-env/
-.poetry/
-.pdm-build/
-**/.venv/
-**/venv/
-
-# =========================
-# Node (if you have any)
-# =========================
-node_modules/
-dist/
-*.tsbuildinfo
-.next/
-out/
-
-# =========================
-# ML / experiment artifacts
-# =========================
-wandb/
-**/wandb/
-outputs/
-**/outputs/
-results/
-**/results/
-tmp/
-**/tmp/
-runs/
-**/runs/
-logs/
-**/logs/
-checkpoints/
-**/checkpoints/
-tensorboard/
-**/tensorboard/
-lightning_logs/
-**/lightning_logs/
-
-# Model weights / large binaries
-*.pt
-*.pth
-*.ckpt
-*.safetensors
-*.onnx
-*.tflite
-*.pb
-*.npz
-*.npy
-*.h5
-*.hdf5
-*.pkl
-*.pickle
-
-# Datasets / big folders (add or remove as needed)
-data/
-dataset/
-datasets/
-**/data/
-**/datasets/
-data_output/
-**/data_output/
-
-# Your known big folder (from du output)
-embeddinggemma/
-**/embeddinggemma/
-
-# =========================
-# Caches that often explode
-# =========================
 .cache/
-**/.cache/
+.codex-runs/
 .local/
-**/.local/
-.config/
-**/.config/
+.venv
+**/.venv
+venv
+*/activate
+node_modules/
+**/node_modules/
 
-# Hugging Face / Torch / JAX caches (if they appear in-repo)
-.huggingface/
-**/.huggingface/
-hf_cache/
-**/hf_cache/
-torch_cache/
-**/torch_cache/
-jax_cache/
-**/jax_cache/
-xla_dump/
-**/xla_dump/
+dist/
+build/
+*.egg-info/
 
-# =========================
-# Docker / misc
-# =========================
-docker/
-**/docker/
-*.tar
-*.tgz
-*.zip
-*.7z
+wandb/
+tmp/
+**/outputs/
+results
+**/models/
+data_output/
+.sandcastle/logs/
+.sandcastle/worktrees/
+artifacts/
+runs/
 
-# Large media (rarely needed in build context)
-*.mp4
-*.mov
-*.avi
-*.wmv
-*.flv
-*.mkv
-*.tiff
-*.gif
+third_party/hanabi-live/.git
+third_party/hanabi-live/.husky/_/
+third_party/hanabi-live/hanabi-live
+third_party/hanabi-live/logs/
+third_party/hanabi-live/packages/data/src/version.js
+third_party/hanabi-live/public/css/main.*.min.css
+third_party/hanabi-live/public/js/bundles/*

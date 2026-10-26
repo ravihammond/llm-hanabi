@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# mutagen_sync.sh — one-way sync for code, two-way sync for poetry.lock
+# mutagen_sync.sh — one-way sync for code, two-way sync for uv.lock
 set -euo pipefail
 
 # --- Usage & args -------------------------------------------------------------
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <ssh-alias>"
-  echo "  ssh-alias: one of 'arrakis', 'f1'..'f13', or 'fw1'..'fw4'"
+  echo "  ssh-alias: one of 'arrakis', 'f1'..'f13', 'fw1'..'fw4', or flair nodes (cetus/crux/sauron/saruman/draco/leo/antlia/tucana/libra/gemini/auriga)"
   exit 1
 fi
 
@@ -23,9 +23,12 @@ arrakis)
 f[1-9] | f1[0-3] | fw[1-4])
   REMOTE_ROOT="~/research/hanabi/llm-hanabi"
   ;;
+cetus | crux | sauron | saruman | draco | leo | antlia | tucana | libra | gemini | auriga)
+  REMOTE_ROOT="~/research/hanabi/llm-hanabi"
+  ;;
 *)
   echo "Error: unsupported alias '$REMOTE_ALIAS'."
-  echo "Supported: arrakis, f1..f13, fw1..fw4"
+  echo "Supported: arrakis, f1..f13, fw1..fw4, cetus/crux/sauron/saruman/draco/leo/antlia/tucana/libra/gemini/auriga"
   exit 1
   ;;
 esac
@@ -37,15 +40,12 @@ LOCK_SESSION="${SESSION_BASE}-lock"
 
 # --- Ignore list from .gitignore ---------------------------------------------
 IGNORES_FILE="$LOCAL_ROOT/.gitignore"
-IGNORES=""
-if [[ -f "$IGNORES_FILE" ]]; then
-  IGNORES=$(
-    grep -v '^\s*#' "$IGNORES_FILE" |
-      sed '/^\s*$/d' |
-      grep -v '^COMMIT_HASH$' |
-      paste -sd, -
-  )
-fi
+IGNORES=$(
+  grep -v '^\s*#' "$IGNORES_FILE" |
+    sed '/^\s*$/d' |
+    grep -v '^COMMIT_HASH$' |
+    paste -sd, -
+)
 
 # --- Helpers -----------------------------------------------------------------
 terminate_session() {
@@ -54,62 +54,34 @@ terminate_session() {
 }
 
 remote_rm_path() {
-  local target_rel="${1:-}"
-
-  # Basic safety checks
-  if [[ -z "$target_rel" ]]; then
-    echo "Error: remote_rm_path called with empty path" >&2
-    return 2
-  fi
-  if [[ "$target_rel" == /* ]]; then
-    echo "Error: refusing to delete absolute path: $target_rel" >&2
-    return 2
-  fi
-  if [[ "$target_rel" == ".." || "$target_rel" == "../"* || "$target_rel" == *"/../"* || "$target_rel" == *"/.." ]]; then
-    echo "Error: refusing to delete path containing '..': $target_rel" >&2
-    return 2
-  fi
-  if [[ "$target_rel" == "." || "$target_rel" == "./"* ]]; then
-    echo "Error: refusing to delete '.'-relative path: $target_rel" >&2
-    return 2
-  fi
-
-  # Send REMOTE_ROOT + target to remote bash; do '~/' expansion on the remote.
-  ssh -T "$REMOTE_ALIAS" /usr/bin/env bash -s -- "$REMOTE_ROOT" "$target_rel" <<'REMOTE_BASH'
-set -euo pipefail
-remote_root="$1"
-target_rel="$2"
-
-# Expand "~/" into "$HOME/..." on the remote side
-if [[ "$remote_root" == "~/"* ]]; then
-  remote_root="$HOME/${remote_root:2}"
-fi
-
-echo "Deleting: $remote_root/$target_rel" >&2
-rm -rf -- "$remote_root/$target_rel"
-REMOTE_BASH
+  # Safely rm a path *on the remote* under $REMOTE_ROOT
+  # We expand '~' on the remote by using \$HOME.
+  local rel_under_home="${REMOTE_ROOT#~/}"
+  local target_rel="$1" # path relative to repo root
+  ssh -n "$REMOTE_ALIAS" "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
 }
 
-# --- Session A – code (one-way, poetry.lock ignored) -------------------------
+# --- Session A – code (one-way, uv.lock ignored) -----------------------------
+# Retain exclusions for existing artifacts as well as resources under the new code root.
 terminate_session "$CODE_SESSION"
 mutagen sync create \
   --name="$CODE_SESSION" \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="${IGNORES}${IGNORES:+,}poetry.lock,!/.env,!/.aws" \
+  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,.sandcastle/logs,.sandcastle/worktrees,.sandcastle/artifacts,/runs,src/rl/proxy_eval/p,src/rl/willflame/data,src/rl/pretrained,!/third_party/willflame-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
   "$REMOTE_ALIAS:$REMOTE_ROOT"
 
-# --- Session B – lock file (two-way, *only* poetry.lock) ---------------------
+# --- Session B – lock file (two-way, *only* uv.lock) -------------------------
 terminate_session "$LOCK_SESSION"
 mutagen sync create \
   --name="$LOCK_SESSION" \
   --sync-mode=two-way-safe \
   --ignore-vcs \
-  --ignore="*,!poetry.lock" \
+  --ignore="*,!uv.lock" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
@@ -125,7 +97,7 @@ conflicts=$(
     sort -u
 )
 
-if [[ -n "${conflicts}" ]]; then
+if [ -n "${conflicts}" ]; then
   echo "Conflicts detected:"
   echo "$conflicts"
   read -r -p "Delete these remote paths to resolve conflicts on '$REMOTE_ALIAS'? (y/N): " confirm

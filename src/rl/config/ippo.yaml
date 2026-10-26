@@ -1,0 +1,19 @@
+defaults:
+  - base
+  - _self_
+
+# Training Parameters
+"TOTAL_TIMESTEPS": 1e10
+
+# Logging Parameters
+"LOG_INTERVAL": 10000
+"WANDB_MODE": "online"
+"CHECKPOINTS": False
+
+# Convention Parameters
+"CONVENTIONS": ["play"]
+"VERIFIER_TYPE": "legacy-h-group-flat"
+"R_MIX": [0.0, 0.0, -0.5]
+
+# DEBUG
+"DEBUG": False

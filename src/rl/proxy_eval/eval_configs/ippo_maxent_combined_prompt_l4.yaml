@@ -1,0 +1,9 @@
+## Policy config for IPPO_MAXENT COMBINED_PROMPT level 4 (convention-based RL agent)
+
+type: rl_conv
+
+# Path to the training config.yaml inside the checkpoint directory
+config_yaml_path: /home/shashank/src/obl/obl_train/models/pipeline_v2/IPPO_MAXENT_COMBINED_PROMPT/IPPO_MAXENT_L0_R_MIX_0.2_0.2_0.2_0.2_0.2_0.2_0.2/config.yaml
+
+# Path to the checkpoint (first seed)
+params_path: /home/shashank/src/obl/obl_train/models/pipeline_v2/IPPO_MAXENT_COMBINED_PROMPT/IPPO_MAXENT_L0_R_MIX_0.2_0.2_0.2_0.2_0.2_0.2_0.2/IPPO_2P_R_MIX_seed_0.safetensors
