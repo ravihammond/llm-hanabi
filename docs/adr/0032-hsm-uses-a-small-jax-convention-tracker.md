@@ -201,12 +201,24 @@ Literal Grounded remains separate.
 
 ## Connections, responses and lifecycle
 
+Within one clue's four prerequisite stages, any eligible sequence of ordinary
+Prompts is permitted. One new forward Finesse is permitted only when every other
+prerequisite is an independently established Play. A new Prompt cannot be mixed
+with a new Finesse, and two new Finesses cannot be introduced by the same clue.
+These limits count new obligations, not earlier earned duties: an independently
+established pending Finesse may be reused as a Play while a later clue adds one
+new Finesse.
+
 A compatible original Play or Finesse alternative remains available in the
 receiver's or observer's hidden hand before considering a new hidden Prompt.
 Another supported Save identity does not erase that partial named meaning.
 The giver's own supplier still requires an independent identity witness.
-When only the observer's hidden partial meaning supports the connection, retain
-its inferred provenance so an eligible visible blind supplier keeps precedence.
+When only an inferred partial Play supplier in the observer's hidden hand
+supports the connection, an eligible visible blind supplier keeps precedence
+over that partial Play. An eligible ordinary Prompt always precedes a fresh
+Finesse, including when the Prompt belongs to the observer's hidden hand. Apply
+this priority for the giver, recipient and every observer; it does not itself
+establish identity certainty or an unconditional response duty.
 Receiver meanings and independently established suppliers retain their existing
 treatment. An observer's partial named fallback cannot select a smaller response
 window by skipping compatible originals that have independent useful-copy

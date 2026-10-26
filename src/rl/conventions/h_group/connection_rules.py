@@ -364,7 +364,7 @@ def _blind_supplier(facts, identity, supplier, allow_fallback):
 
 
 def _lane(facts, identity):
-    """Resolve every prerequisite rank while allowing at most one new blind step.
+    """Keep ordinary Prompt chains while admitting one new blind prerequisite.
 
     Args:
         facts: Original and conditioned facts for one observer.
@@ -380,17 +380,31 @@ def _lane(facts, identity):
     active = ranks < rank
     identities = color * 5 + jnp.minimum(ranks, 4)
     suppliers = jax.vmap(_clued_supplier, in_axes=(None, 0, None))(facts, identities, safe)
-    missing = active & ~suppliers.independent
-    only_one = jnp.sum(missing) == 1
+    # Prompts may follow Prompts through all four ranks. A fresh Finesse needs
+    # every other prerequisite independently established, including any reused
+    # old Finesse. This also excludes new mixed and multiple-Finesse chains.
+    unresolved = active & ~suppliers.independent
+    single_unresolved = jnp.sum(unresolved) == 1
 
     def complete(index, supplier):
-        """Fill the one permitted blind stage without changing original attempts."""
-        # A visible blind witness wins over an inferred hidden protected source.
+        """Choose one supplier without displacing an eligible ordinary Prompt.
+
+        Args:
+            index: Original prerequisite position in the four-stage sequence.
+            supplier: Existing clued supplier and its independent provenance.
+
+        Returns:
+            The original supplier or its permitted fresh blind alternative.
+        """
+        # A hidden ordinary Prompt retains priority even without an identity
+        # witness. Only a partial hidden Play may yield to a visible blind copy;
+        # the clued search still owns eligibility and the giver's proof checks.
         blind = _blind_supplier(facts, identities[index], supplier, jnp.sum(active) == 1)
         present = blind.candidates[:, None] == facts.cards[None, :]
         visible = jnp.any(present & (facts.visible[None, :] == (jnp.uint32(1) << identities[index])))
-        replace = supplier.inferred & only_one & (blind.role != 0) & visible
-        use_blind = replace | ((supplier.role == 0) & only_one)
+        partial_play = supplier.inferred & (supplier.role == 1)
+        replace = partial_play & single_unresolved & (blind.role != 0) & visible
+        use_blind = replace | ((supplier.role == 0) & single_unresolved)
         return jax.tree.map(lambda old, new: jnp.where(use_blind, new, old), supplier, blind)
 
     suppliers = jax.vmap(complete)(jnp.arange(4), suppliers)
