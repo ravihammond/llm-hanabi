@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, discard_rules, hsm_types, jobs, knowledge, lifecycle, records
-from . import literal, workers, work_counts
+from . import literal, receiver_projection, workers, work_counts
 from .game_topology import Topology
 
 
@@ -142,7 +142,7 @@ class HSM:
             jnp.zeros(masks.shape, jnp.bool_),
             jnp.zeros(masks.shape, jnp.bool_),
             jnp.zeros(masks.shape[:-1], jnp.uint32),
-            jnp.zeros(masks.shape[:-1], jnp.bool_))
+            jnp.zeros(masks.shape[:-1], jnp.bool_), receiver_projection.empty(masks.shape))
         # A fresh game has no accepted clues, duties or positive sources. Only
         # physical matching is needed; convention passes begin after real moves.
         pairs = players * (players + 1) // 2

@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 
 from . import card_rules, hsm_types, knowledge, role_projection, scope_recovery, workers
+from . import receiver_decisions
 
 
 class BoundaryCompleteness(NamedTuple):
@@ -164,12 +165,41 @@ def _compact_notes(support, good, finesse, observed, trash, duplicated, clued):
                       jnp.where(finesse_note != 0, finesse_note, fallback))
 
 
-def _completeness(state, context):
+def _receiver_completeness(complete, decisions, actors):
+    """Mark only receiver questions affected by an unrepresented reading.
+
+    Args:
+        complete: Existing physical and factual completion packet.
+        decisions: Current decision projection for the requested observer.
+        actors: Actual acting seats whose response priority is being reported.
+
+    Returns:
+        Completion with uncertain receiver meanings distinguished from absence.
+    """
+    # Grounded, Trash and observed factual evidence remain independently known.
+    unknown = decisions.incomplete
+    priority = decisions.priority_incomplete[..., None]
+    notes = complete.card_notes.at[..., 1:8].set(
+        complete.card_notes[..., 1:8] & ~unknown[..., None])
+    notes = notes.at[..., 3:5].set(notes[..., 3:5] & ~priority[..., None])
+    notes = notes.at[..., 9].set(notes[..., 9] & ~unknown)
+    ready = complete.ready & ~unknown[..., None]
+    ready = ready.at[..., 1:3].set(ready[..., 1:3] & ~priority[..., None])
+    games = jnp.arange(actors.shape[0])
+    return complete._replace(
+        card_notes=notes, ready=ready, known_trash=complete.known_trash & ~unknown,
+        conditions=complete.conditions & ~(unknown | priority),
+        note_identities=complete.note_identities & ~unknown,
+        responses=complete.responses & ~decisions.priority_incomplete[games, actors])
+
+
+def _completeness(state, context, decisions=None):
     """Keep operational failures visible on the fields they can invalidate.
 
     Args:
         state: Original tracker with explicit unresolved and capacity flags.
         context: Requested original observer contexts and numerical feasibility.
+        decisions: Optional projected receiver questions for this observer.
 
     Returns:
         BoundaryCompleteness with one status per consumed diagnostic field.
@@ -185,7 +215,10 @@ def _completeness(state, context):
     notes = jnp.broadcast_to(cards[..., None], shape + (10,))
     notes = notes.at[..., 0].set(jnp.broadcast_to(physical[:, None, None], shape))
     ready = jnp.broadcast_to(cards[..., None], shape + (3,))
-    return BoundaryCompleteness(notes, ready, cards, cards, cards, cards, complete)
+    result = BoundaryCompleteness(notes, ready, cards, cards, cards, cards, complete)
+    if decisions is not None:
+        result = _receiver_completeness(result, decisions, context.observer_ids[:, 0])
+    return result
 
 
 def _collect_tile(state, authority, topology):
@@ -212,27 +245,31 @@ def _collect_tile(state, authority, topology):
     playable = card_rules.playable_mask(authority)[:, None, None]
     roles, ready = role_projection.finish(roles, ready, facts.support_masks,
                                           facts.good_touch_masks, playable, dead)
+    decisions = receiver_decisions.current(
+        facts.replace(role_masks=roles, ready_masks=ready), dead[:, 0, 0], playable[:, 0, 0],
+        card_rules.remaining_copies(authority))
+    roles, ready = decisions.role_masks, decisions.ready_masks
 
     # Shared matching and supplier calculations already produced the cached
     # facts. No cohort or duplicate solver runs again for these display fields.
     observed = knowledge.observed_self(context, state.clues).masks
     observed = observed[:, 0].reshape(state.hand_card_ids.shape)
     trash = facts.grounded_masks & dead
-    known = (facts.support_masks != 0)
-    known &= (facts.support_masks & ~(trash | facts.duplicated_masks)) == 0
+    known = (decisions.support_masks != 0)
+    known &= (decisions.support_masks & ~(trash | decisions.duplicated_masks)) == 0
     cards = state.hand_card_ids
     clued = state.literal_positive[games[:, None, None], jnp.maximum(cards, 0)]
     clued &= cards >= 0
-    note = _compact_notes(facts.support_masks, facts.good_touch_masks, roles[..., 2],
-                           observed, trash, facts.duplicated_masks, clued)
+    note = _compact_notes(decisions.support_masks, decisions.good_touch_masks, roles[..., 2],
+                           observed, trash, decisions.duplicated_masks, clued)
     notes = jnp.concatenate((facts.grounded_masks[..., None],
-                              facts.good_touch_masks[..., None], roles,
-                              trash[..., None], facts.duplicated_masks[..., None]), -1)
+                              decisions.good_touch_masks[..., None], roles,
+                              trash[..., None], decisions.duplicated_masks[..., None]), -1)
     required, prioritized = _responses(state, actors)
     return BoundaryDiagnostics(
         notes, ready, known, _paired_conditions(pairs, cards), observed, note,
         required, prioritized, state.early_game[games, actors],
-        _completeness(state, context))
+        _completeness(state, context, decisions))
 
 
 def collect_boundary(state, authority, topology):

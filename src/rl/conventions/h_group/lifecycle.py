@@ -284,9 +284,22 @@ def _independent_play(state, before, game, observer, lookup, event, dead):
     beliefs = bank.touch_belief_masks[game, observer]
     positive |= provenance.union(jnp.where(original, beliefs, 0), (0, 1))
 
+    # A rejected clue can independently explain this play. Its current focus
+    # stays separate from older broad touches; neither supplier roles nor
+    # response-narrowed support may make that explanation look certain.
+    receiver_focus = jnp.uint32(0)
+    if state.ready.receiver is not None:
+        receiver = state.ready.receiver
+        position = game, observer, event.actor, slot
+        positive |= receiver.side_beliefs[position]
+        receiver_focus = receiver.focus_domains[position]
+        receiver_focus &= provenance.union(receiver.focus_roles[position], 0)
+        receiver_focus &= domain & ~dead
+
     # Duplicate alternatives can be ignored only after independent positivity
     # exists; identity knowledge by itself never manufactures that permission.
     known = (domain != 0) & ((domain & ~lookup.playable) == 0)
+    known |= (receiver_focus != 0) & ((receiver_focus & ~lookup.playable) == 0)
     duplicated = state.ready.duplicated_masks[game, observer, event.actor, slot]
     useful = domain & positive & ~(dead | duplicated)
     blockers = useful & ~lookup.playable

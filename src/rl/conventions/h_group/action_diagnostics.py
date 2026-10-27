@@ -72,13 +72,14 @@ def _columns(shape, names, values):
                       for name in names], axis=-1)
 
 
-def _finish(diagnostics, classification, active):
+def _finish(diagnostics, classification, active, incomplete=False):
     """Suppress inactive evidence and mark operationally incomplete questions.
 
     Args:
         diagnostics: Independent per-rule and action reasons.
         classification: Verdict and operational status from the same calculation.
         active: Publicly legal actions represented by this producer.
+        incomplete: Receiver uncertainty, distinct from operational failure.
 
     Returns:
         Canonical diagnostic arrays with explicit consumed completeness.
@@ -86,7 +87,9 @@ def _finish(diagnostics, classification, active):
     # Failed calculations publish no invented proof. Neutral illegal rows still
     # have complete empty fields, matching the requested-action contract.
     complete = ~(classification.unresolved | classification.capacity_overflow)
-    enabled = active & complete
+    complete &= ~(active & incomplete)
+    enabled = active & ~classification.capacity_overflow
+    enabled &= ~(classification.unresolved & ~incomplete)
     return ActionDiagnostics(
         diagnostics.rule_follows & enabled[..., None],
         diagnostics.rule_violations & enabled[..., None],
@@ -122,7 +125,7 @@ def play(facts, classification, hand_size):
         rule_follows=_columns(shape, RuleKind, follow),
         rule_violations=_columns(shape, RuleKind, violation),
         facts=_columns(shape, ACTION_FACT_NAMES, values))
-    return _finish(result, classification, facts.active)
+    return _finish(result, classification, facts.active, facts.incomplete)
 
 
 def discard(facts, classification, available, hand_size):
@@ -149,7 +152,7 @@ def discard(facts, classification, available, hand_size):
         rule_follows=_columns(shape, RuleKind, follow),
         rule_violations=_columns(shape, RuleKind, violation),
         facts=_columns(shape, ACTION_FACT_NAMES, values))
-    return _finish(result, classification, facts.active)
+    return _finish(result, classification, facts.active, facts.incomplete)
 
 
 def _clue_stage_roles(play, words, focus):
@@ -257,7 +260,7 @@ def clue(result, hand_size):
         _columns(shape, RuleKind, violation), _columns(shape, ACTION_FACT_NAMES, values),
         meanings, focus, jnp.where(focus_bad[:, None], focus, -1), sides,
         jnp.ones(shape, jnp.bool_))
-    return _finish(diagnostic, result.classification, context.clue.active)
+    return _finish(diagnostic, result.classification, context.clue.active, judge.incomplete)
 
 
 def merge(left, right):

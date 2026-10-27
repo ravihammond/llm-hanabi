@@ -165,6 +165,9 @@ def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
         touched_card_ids=jnp.full(groups + (topology.hand_size,), -1, jnp.int32),
         focus_card_ids=jnp.full(observers, -1, jnp.int32),
         accepted=jnp.zeros(observers, jnp.bool_),
+        interpreted=jnp.zeros(observers, jnp.bool_),
+        unresolved_focus_masks=jnp.zeros(observers, jnp.uint32),
+        belief_retired=jnp.zeros(observers, jnp.bool_),
         play_routes=empty_play_routes(observers),
         save_routes=empty_save_routes(observers),
         touch_masks=jnp.zeros(touches, jnp.uint32),
@@ -227,10 +230,23 @@ def insert(state, plan, actual_clue):
         retired=bank.play_routes.retired | replaced[..., None])
     old_saves = bank.save_routes.replace(
         retired=bank.save_routes.retired | replaced[..., None])
+    interpreted = plan.accepted if plan.interpreted is None else plan.interpreted
+    unresolved = (jnp.zeros_like(plan.focus_masks) if plan.unresolved_focus_masks is None
+                  else plan.unresolved_focus_masks)
+    # Receiver supersession has its own lifetime; it cannot retire trusted facts.
+    replacement = apply[:, None] & interpreted & (plan.focus_masks != 0)
+    prior = (bank.interpreted | bank.accepted) & (
+        bank.focus_card_ids == plan.focus_card_ids[..., None])
+    retired_beliefs = bank.belief_retired | (replacement[..., None] & prior)
     updates = {name: _write_group(getattr(bank, name), getattr(plan, name),
                                  index, apply, 1) for name in shared}
     updates.update({name: _write_group(getattr(bank, name), getattr(plan, name),
                                       index, apply, 2) for name in observed})
+    updates["interpreted"] = _write_group(bank.interpreted, interpreted, index, apply, 2)
+    updates["unresolved_focus_masks"] = _write_group(
+        bank.unresolved_focus_masks, unresolved, index, apply, 2)
+    updates["belief_retired"] = _write_group(
+        retired_beliefs, jnp.zeros_like(interpreted), index, apply, 2)
     updates["play_routes"] = jax.tree.map(
         lambda old, new: _write_group(old, new, index, apply, 2),
         old_routes, plan.play_routes)

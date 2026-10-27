@@ -55,6 +55,7 @@ class Supplier(NamedTuple):
     giver_valid: jax.Array
     possible_owners: jax.Array
     inferred: jax.Array
+    structural_possible: jax.Array | bool = False
 
 
 class Lane(NamedTuple):
@@ -68,6 +69,8 @@ class Lane(NamedTuple):
             assumptions, independently of its receiver compatibility.
         independent: Per-stage existing Play guarantees available without this
             clue; temporary admission facts, never additional retained records.
+        structural_possible: Whether the original windows admit this reading
+            before source-dependent qualification, without adding blind stages.
     """
 
     identity: jax.Array
@@ -80,6 +83,7 @@ class Lane(NamedTuple):
     assumed: jax.Array | bool = False
     evidence_allowed: jax.Array | bool = True
     independent: jax.Array | bool = False
+    structural_possible: jax.Array | bool = False
 
 
 class Result(NamedTuple):
@@ -90,6 +94,7 @@ class Result(NamedTuple):
     recognized_masks: jax.Array
     unsafe_masks: jax.Array
     completed_masks: jax.Array
+    unresolved_masks: jax.Array | None = None
 
 
 def _contained(domain, allowed):
@@ -321,7 +326,8 @@ def _clued_supplier(facts, identity, focus_identity):
     alternative = jax.tree.map(lambda a, b: jnp.where(use_inferred, a, b), inferred, fallback)
     resolved = jax.tree.map(lambda a, b: jnp.where(jnp.sum(preferred) == 1, a, b), direct, alternative)
     shared, copies = _shared_play_supplier(facts, guaranteed, preferred, count, possible)
-    return jax.tree.map(lambda a, b: jnp.where(shared, a, b), copies, resolved)
+    selected = jax.tree.map(lambda a, b: jnp.where(shared, a, b), copies, resolved)
+    return selected._replace(structural_possible=jnp.any(possible) | (selected.role != 0))
 
 
 def _blind_supplier(facts, identity, supplier, allow_fallback):
@@ -358,9 +364,12 @@ def _blind_supplier(facts, identity, supplier, allow_fallback):
     cards = jnp.concatenate((facts.cards[index[order]], facts.cards[facts.focus][None]))
     use = jnp.concatenate((jnp.where(conditional, window, qualified)[order], fallback[None]))
     candidates = _candidates(cards, use)
+    # A hidden responder may read the same original window differently from
+    # the giver. Keep that uncertainty without selecting a response candidate.
+    possible = (supplier.owner_count == 0) & jnp.any(window)
     return Supplier(jnp.where(permitted, 3, 0), candidates, conditional,
                      supplier.owner_count, jnp.bool_(False), permitted,
-                     supplier.possible_owners, jnp.bool_(False))
+                     supplier.possible_owners, jnp.bool_(False), possible)
 
 
 def _lane(facts, identity):
@@ -405,7 +414,10 @@ def _lane(facts, identity):
         partial_play = supplier.inferred & (supplier.role == 1)
         replace = partial_play & single_unresolved & (blind.role != 0) & visible
         use_blind = replace | ((supplier.role == 0) & single_unresolved)
-        return jax.tree.map(lambda old, new: jnp.where(use_blind, new, old), supplier, blind)
+        selected = jax.tree.map(lambda old, new: jnp.where(use_blind, new, old), supplier, blind)
+        # Unknown sources cannot relax the existing one-new-blind-stage rule.
+        possible = supplier.structural_possible | (single_unresolved & blind.structural_possible)
+        return selected._replace(structural_possible=possible | (selected.role != 0))
 
     suppliers = jax.vmap(complete)(jnp.arange(4), suppliers)
     valid = (identity < 25) & (rank >= facts.heights[color]) & jnp.all(~active | (suppliers.role != 0))
@@ -415,11 +427,14 @@ def _lane(facts, identity):
     # old useful originals from newly promised useful copies. A visible blind
     # replacement above has its own proof and clears this flag.
     assumed = active & suppliers.inferred & (suppliers.role == 2)
+    possible = (identity < 25) & (rank >= facts.heights[color])
+    possible &= jnp.all(~active | suppliers.structural_possible)
     return Lane(safe.astype(jnp.int8), valid, giver_valid, masks,
                  jnp.where(active, suppliers.role, 0).astype(jnp.uint8),
                  jnp.where(active[:, None], suppliers.candidates, -1),
                  active & suppliers.conditional, assumed,
-                 independent=active & suppliers.independent)
+                 independent=active & suppliers.independent,
+                 structural_possible=possible)
 
 
 def _lower_fallback(facts, lanes):
@@ -438,7 +453,8 @@ def _lower_fallback(facts, lanes):
     # default before mapping the same fixed lane operation over their arrays.
     assumed = jnp.asarray(lanes.assumed, jnp.bool_)
     assumed = assumed.reshape(assumed.shape + (1,) * (lanes.roles.ndim - assumed.ndim))
-    lanes = lanes._replace(assumed=jnp.broadcast_to(assumed, lanes.roles.shape))
+    lanes = lanes._replace(assumed=jnp.broadcast_to(assumed, lanes.roles.shape),
+        structural_possible=jnp.broadcast_to(lanes.structural_possible, lanes.valid.shape))
 
     def attach(lane):
         """Copy the common fallback window only when every alternative agrees."""
@@ -456,7 +472,8 @@ def _lower_fallback(facts, lanes):
         windows = jnp.full((4, 5), -1, jnp.int32).at[0].set(candidates)
         conditional = jnp.zeros(4, jnp.bool_).at[0].set(True)
         replacement = Lane(lane.identity, lane.valid, jnp.bool_(True), masks,
-                           roles, windows, conditional, jnp.zeros(4, jnp.bool_))
+                           roles, windows, conditional, jnp.zeros(4, jnp.bool_),
+                           structural_possible=lane.structural_possible)
         return jax.tree.map(lambda old, new: jnp.where(use, new, old), lane, replacement)
 
     return jax.vmap(attach)(lanes)
@@ -637,7 +654,7 @@ def _build_observer(saved_masks, *values):
         *values: Array fields of one observer's immutable Inputs record.
 
     Returns:
-        Five admitted lanes and compact recognition, unsafe and completed masks.
+        Admitted lanes and compact recognition, safety, completion and unknown words.
     """
     # A color or rank clue permits at most five identities by game structure.
     facts = Inputs(*values)
@@ -657,7 +674,10 @@ def _build_observer(saved_masks, *values):
     evidence = lanes.valid & lanes.evidence_allowed
     recognized = provenance.union(jnp.where(evidence & lanes.giver_valid, bits, 0), 0)
     completed_mask = provenance.union(jnp.where(evidence & completed, bits, 0), 0)
-    return lanes, recognized, unsafe, completed_mask
+    # Missing geometry is not proof that another player has no interpretation.
+    # Preserve only readings the original bounded construction could support.
+    unresolved = provenance.union(jnp.where(lanes.structural_possible & ~lanes.valid, bits, 0), 0)
+    return lanes, recognized, unsafe, completed_mask, unresolved
 
 
 def build(inputs, saved_masks=None):
@@ -682,10 +702,10 @@ def build(inputs, saved_masks=None):
         # Only fixed local route arrays leave the worker workspace.
         return value.reshape(shape + value.shape[1:])
 
-    lanes, recognized, unsafe, completed = jax.tree.map(restore, result)
+    lanes, recognized, unsafe, completed, unresolved = jax.tree.map(restore, result)
     routes = records.make_play_routes(lanes.identity, lanes.valid, lanes.masks,
         lanes.roles, lanes.candidates, lanes.conditional,
         evidence_allowed=lanes.evidence_allowed)
     masks = provenance.union(jnp.where(lanes.valid,
                                       jnp.uint32(1) << lanes.identity.astype(jnp.uint32), 0), -1)
-    return Result(routes, masks, recognized, unsafe, completed)
+    return Result(routes, masks, recognized, unsafe, completed, unresolved)

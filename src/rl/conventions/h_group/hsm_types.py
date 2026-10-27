@@ -256,7 +256,7 @@ class SaveRoutes:
 
 @struct.dataclass
 class ClueRecords:
-    """Retain original clue geometry and each observer's accepted meanings.
+    """Retain original clue geometry, receiver meanings, and trusted evidence.
 
     Attributes:
         count: Number of actual clues received [B], including rejected meanings.
@@ -267,6 +267,9 @@ class ClueRecords:
         touched_card_ids: Original touched IDs [B, 64, H], otherwise -1.
         focus_card_ids: Observer-specific focus IDs [B, O, 64], otherwise -1.
         accepted: Original observer acceptance [B, O, 64].
+        interpreted: Original receiver interpretation admission [B, O, 64].
+        unresolved_focus_masks: Unrepresented receiver identities [B, O, 64].
+        belief_retired: Superseded receiver focus meanings [B, O, 64].
         play_routes: Original Play alternatives and bounded supplier stages.
         save_routes: Original stage-free Five, Two and Critical Save alternatives.
         touch_masks: Retained touched-card identity restrictions [B, O, 64, H].
@@ -285,6 +288,9 @@ class ClueRecords:
     touched_card_ids: jax.Array
     focus_card_ids: jax.Array
     accepted: jax.Array
+    interpreted: jax.Array
+    unresolved_focus_masks: jax.Array
+    belief_retired: jax.Array
     play_routes: PlayRoutes
     save_routes: SaveRoutes
     touch_masks: jax.Array
@@ -336,6 +342,23 @@ class ClueRecords:
 
 
 @struct.dataclass
+class ReceiverOverlay:
+    """Keep bounded receiver meanings separate from factual calculation inputs.
+
+    Attributes:
+        focus_domains: Currently supported receiver focus words [B, O, P, H].
+        focus_roles: Play, Five, Two, and Critical Save words [B, O, P, H, 4].
+        side_beliefs: Independently retained side positivity [B, O, P, H].
+        uncertainty: Unresolved interpretation flags [B, O, P, H].
+    """
+
+    focus_domains: jax.Array
+    focus_roles: jax.Array
+    side_beliefs: jax.Array
+    uncertainty: jax.Array
+
+
+@struct.dataclass
 class ReadyFacts:
     """Cache the current boundary's observer-safe card deductions.
 
@@ -351,6 +374,7 @@ class ReadyFacts:
         useful_copy_guaranteed: Independent useful-copy promises [B, O, P, H].
         required_masks: Owner's guaranteed useful cohort identities [B, O, P].
         simplified: Scopes using physical knowledge at this boundary [B, O, P].
+        receiver: Shared receiver overlay, or None for native component inputs.
     """
 
     grounded_masks: jax.Array
@@ -363,6 +387,7 @@ class ReadyFacts:
     useful_copy_guaranteed: jax.Array
     required_masks: jax.Array
     simplified: jax.Array
+    receiver: ReceiverOverlay | None = None
 
 
 @struct.dataclass
@@ -432,6 +457,9 @@ class CluePlan:
         side_reserved_dependencies: Original reservation sources [B, O, H, 2].
         classification: Frozen actual giver classification, with fields [B].
         trusted_touch: Frozen giver clean-touch trust [B].
+        interpreted: Receiver admission [B, O], or None to inherit accepted.
+        unresolved_focus_masks: Unrepresented receiver identities [B, O], or
+            None when native inputs declare no unresolved reading.
     """
 
     giver: jax.Array
@@ -451,6 +479,8 @@ class CluePlan:
     side_reserved_dependencies: jax.Array
     classification: HSMClassification
     trusted_touch: jax.Array
+    interpreted: jax.Array | None = None
+    unresolved_focus_masks: jax.Array | None = None
 
     @property
     def play_masks(self):

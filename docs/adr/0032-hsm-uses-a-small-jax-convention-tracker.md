@@ -86,6 +86,25 @@ classification and response learning, but never physical matching, mandatory
 useful-copy counts or hidden supplier certificates. Named meanings remain
 independent: a duplicate can retain its Play, Prompt or Finesse meaning.
 
+Game-legal rejected clues can also retain compatible interpretations under
+`interpreted`; `accepted` remains the factual-evidence gate. One small receiver
+overlay is reduced during the existing final group projection, outside the four
+deduction rounds. It retains current focus meanings, independent side
+beliefs and uncertainty. A shared decision accessor supplies perceived support,
+Good Touch, protection and readiness to action rules and canonical inspection.
+It never supplies matching restrictions, supplier certificates or copy guarantees.
+
+Named focus positivity follows the current original routes rather than an
+unconditional touch-history union. Corrections release unanimous perceived
+reservations without erasing side history. One public singleton-count reduction
+withdraws inconsistent rejected promises locally; it is not another propagation
+pass. Candidate literals filter the existing overlay against already-computed
+Grounded support, without another chronological traversal or matching job.
+Unsupported connection geometry remains explicit uncertainty, including possible
+response priority, and creates no definite duty. Public reveals and Stable Card
+IDs continue to govern departures and replacements. Independent mistaken ordinary
+plays can veto response attribution but cannot confirm connecting assumptions.
+
 Within one clue, a response is semantically ready only when every compatible
 alternative prescribes it. A Prompt in a Play alternative cannot grant permission
 while a compatible Save leaves that supplier waiting. Independently established
@@ -401,7 +420,7 @@ applicable alternative permits an expendable side, including a same-clue
 duplicate, Save exception or completion exception. Empty compatible support
 never proves usefulness. Withheld sides receive no new factual touch mask,
 strength or dependency; literal clues and previous supported meanings survive.
-Separately admit fresh receiver beliefs for an accepted supported Play/Save
+Separately admit fresh receiver beliefs for a compatible interpreted Play/Save
 meaning or an independently justified clean touch. Derive side beliefs from
 conditioned receiver possibilities and the literal clue before duplication,
 new focus reservations or observer-visible identity filtering. Equivalent sides

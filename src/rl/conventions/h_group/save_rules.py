@@ -17,6 +17,7 @@ class SaveResult(NamedTuple):
     routes: hsm_types.SaveRoutes
     masks: jax.Array
     pending_masks: jax.Array
+    receiver_blocked_masks: jax.Array | None = None
 
 
 def _collective_predecessors(facts, original_ready, source, ready, other, ones):
@@ -44,22 +45,20 @@ def _collective_predecessors(facts, original_ready, source, ready, other, ones):
     return required & playable & ~waiting & ones
 
 
-def _two_blockers(facts, original_ready, chop_slots):
-    """Find independent copies or playable predecessors that preclude Two Save.
+def _blockers_from_sources(facts, original_ready, chop_slots, source):
+    """Find Two Save exclusions in one already masked reader's card words.
 
     Args:
         facts: Original permissions and conditioned readers [B, R, cards].
         original_ready: Facts before any prospective response pass [B, R, P, H].
         chop_slots: Original literal Chop positions [B, P], or H if absent.
+        source: Identity words available to the requested reader [B, R, cards].
 
     Returns:
         Identity words [B, R] blocked by an original independent card.
     """
-    # The giver keeps their original self-knowledge; the recipient reads the
-    # conditioned hand, and other cards use the restored giver source reader.
-    source = jnp.where(facts.owners == facts.giver[..., None], facts.support,
-                       jnp.where(facts.owners == facts.target[..., None],
-                                 facts.conditioned, facts.conditioned_sources))
+    # Visibility changes the identity words, never the original Chop positions
+    # or the requirement that a predecessor already had play permission.
     singleton = duplicates.singleton(source)
     positions = jnp.arange(facts.cards.shape[-1])
     other = (facts.cards >= 0) & (positions != facts.focus[..., None])
@@ -83,6 +82,25 @@ def _two_blockers(facts, original_ready, chop_slots):
         facts, original_ready, source, ready, other, ones)
 
     return copies | (predecessors << jnp.uint32(1))
+
+
+def _two_blockers(facts, original_ready, chop_slots):
+    """Find original giver exclusions without borrowing recipient visibility.
+
+    Args:
+        facts: Original permissions and conditioned readers [B, R, cards].
+        original_ready: Pre-clue permissions for those same observers.
+        chop_slots: Original literal Chop positions [B, P], or H if absent.
+
+    Returns:
+        Two Save identities excluded by the original giver's information.
+    """
+    # Preserve the factual rule's established reader choices exactly. Rejected
+    # receiver readings use the same predicate with their own prepared words.
+    source = jnp.where(facts.owners == facts.giver[..., None], facts.support,
+                       jnp.where(facts.owners == facts.target[..., None],
+                                 facts.conditioned, facts.conditioned_sources))
+    return _blockers_from_sources(facts, original_ready, chop_slots, source)
 
 
 def _routes(fives, twos, critical):
@@ -112,7 +130,8 @@ def _routes(fives, twos, critical):
     return records.make_save_routes(selected, kinds, alive), masks
 
 
-def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining):
+def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining,
+          *, receiver_sources=None):
     """Admit all named Saves from shared eligibility and original source facts.
 
     Args:
@@ -123,6 +142,8 @@ def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining):
         original_ready: Pre-pass permissions for the same observers [B, R, ...].
         chop_slots: Original literal Chop positions for every owner [B, P].
         remaining: Public unplayed, undiscarded physical copies [B, 25].
+        receiver_sources: Optional prepared recipient-reader words [B, R, cards]
+            used only to qualify rejected receiver interpretations.
 
     Returns:
         All admitted Five, Two and Critical Save alternatives, with no pending
@@ -148,4 +169,10 @@ def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining):
     twos &= jnp.where(rank_two[:, None], ~_two_blockers(facts, original_ready, chop_slots), 0)
     routes, masks = _routes(fives, twos, critical)
 
-    return SaveResult(routes, masks, jnp.zeros_like(masks))
+    # Keep recipient exclusions outside the original verdict and route bank.
+    # Admission applies them only when the giver's clue was not accepted.
+    receiver_blocked = None
+    if receiver_sources is not None:
+        receiver_blocked = _blockers_from_sources(
+            facts, original_ready, chop_slots, receiver_sources)
+    return SaveResult(routes, masks, jnp.zeros_like(masks), receiver_blocked)

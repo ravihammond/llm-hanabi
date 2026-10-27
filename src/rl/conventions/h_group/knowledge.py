@@ -1229,7 +1229,8 @@ def _role_jobs(
     *,
     diagnostics=False,
     include_guarantees=False,
-    owner_only=False
+    owner_only=False,
+    include_receivers=False,
 ):
     """Read original group laws with only the static output profile requested.
 
@@ -1242,6 +1243,7 @@ def _role_jobs(
             packet.
 
         owner_only: Whether the numerical output needs only each owner hand.
+        include_receivers: Append the cheap rejected-clue owner projection.
 
     Returns:
         Three role fields, or five fields for semantic supplier preparation.
@@ -1253,9 +1255,13 @@ def _role_jobs(
         diagnostics=diagnostics,
         include_guarantees=include_guarantees,
         owner_only=owner_only,
+        include_receivers=include_receivers,
     )
-    return jax.tree.map(
-        lambda value: scope_recovery.clear(value, scope_recovery.withheld(context)), projected)
+    factual = projected[:-1] if include_receivers else projected
+    factual = jax.tree.map(
+        lambda value: scope_recovery.clear(value, scope_recovery.withheld(context)), factual)
+    # These beliefs read Grounded premises, not a failed semantic conclusion.
+    return factual + projected[-1:] if include_receivers else factual
 
 
 def project_diagnostics(context, bank):
@@ -1294,8 +1300,8 @@ def project_ready(context, bank, topology):
     context = scope_recovery.repair(context, ~cohorts.feasible)
     cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
-    roles, ready, conditions, reserved_mask, reserved_dependencies = _role_jobs(
-        context, bank, include_guarantees=True, owner_only=True)
+    roles, ready, conditions, reserved_mask, reserved_dependencies, receiver = _role_jobs(
+        context, bank, include_guarantees=True, owner_only=True, include_receivers=True)
     duplicate = _source_projections(context, cohorts, sources,
                                     reserved_mask, reserved_dependencies)
     support = _owner_hands(context.support, topology.hand_size)
@@ -1330,7 +1336,7 @@ def project_ready(context, bank, topology):
     required = jnp.where(permitted, required, 0)
     facts = hsm_types.ReadyFacts(context.physical.grounded_masks, *selected[:3],
                                 role_words, ready_words, selected[3], guaranteed, required,
-                                context.simplified)
+                                context.simplified, receiver=receiver)
     failed = jnp.any(~context.physical.feasible, -1)
     return KnowledgeResult(facts, failed)
 

@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import card_rules, hsm_types
+from . import card_rules, hsm_types, receiver_decisions
 
 
 class DiscardFacts(NamedTuple):
@@ -16,6 +16,7 @@ class DiscardFacts(NamedTuple):
     chop: jax.Array
     priority: jax.Array
     occupied: jax.Array
+    incomplete: jax.Array | bool = False
 
 
 class DiscardActionFacts(NamedTuple):
@@ -28,6 +29,7 @@ class DiscardActionFacts(NamedTuple):
     required: jax.Array
     active: jax.Array
     support: jax.Array
+    incomplete: jax.Array | bool = False
 
 
 def _contained(words, allowed):
@@ -59,8 +61,13 @@ def actor_facts(state, authority):
     games = jnp.arange(state.hand_card_ids.shape[0])
     actors = jnp.argmax(authority.cur_player_idx, axis=-1)
     observers = jnp.arange(state.early_game.shape[1])
-    support = state.ready.support_masks[games[:, None], observers, actors[:, None]]
-    duplicate = state.ready.duplicated_masks[games[:, None], observers, actors[:, None]]
+    acting = jax.tree.map(lambda value: value[games[:, None], observers, actors[:, None]],
+                          state.ready)
+    decisions = receiver_decisions.current(
+        acting, card_rules.dead_mask(authority), card_rules.playable_mask(authority),
+        card_rules.remaining_copies(authority))
+    support = decisions.support_masks
+    duplicate = decisions.duplicated_masks
     cards = state.hand_card_ids[games, actors]
     occupied = cards >= 0
     positive = state.literal_positive[games[:, None], jnp.maximum(cards, 0)]
@@ -76,7 +83,8 @@ def actor_facts(state, authority):
     first_trash = jnp.min(jnp.where(trash, slots, cards.shape[-1]), axis=-1)
     priority = (known & ~trash) | (trash & (slots == first_trash[..., None]))
     priority |= chop[:, None] & ~jnp.any(trash, axis=-1)[..., None]
-    return DiscardFacts(support, known, chop, priority, occupied)
+    uncertain = jnp.any(decisions.incomplete, -1) | decisions.priority_incomplete
+    return DiscardFacts(support, known, chop, priority, occupied, uncertain)
 
 
 def _active(authority, actions, legal, occupied, topology):
@@ -147,7 +155,8 @@ def prepare_discards(state, authority, action_ids, legal, topology):
         games[:, 0], actors[:, 0], actors[:, 0], :, 2] != 0, axis=-1)
     active = _active(authority, action_ids, legal, facts.occupied[games, slots], topology)
     return DiscardActionFacts(known, chop, priority, early, required[:, None],
-                              active, facts.support[games, actors, slots])
+                              active, facts.support[games, actors, slots],
+                              facts.incomplete[games, actors])
 
 
 def classify_prepared_discards(state, facts, available, incomplete):
@@ -166,7 +175,8 @@ def classify_prepared_discards(state, facts, available, incomplete):
     violation = ~facts.priority | facts.required | (facts.early & available[:, None])
     overflow = facts.active & state.capacity_overflow[:, None]
     unresolved = facts.active & (state.unresolved[:, None] | (facts.support == 0)
-                                 | (facts.early & incomplete[:, None]))
+                                 | (facts.early & incomplete[:, None])
+                                 | (facts.incomplete & ~facts.required))
     resolved = facts.active & ~overflow & ~unresolved
     return hsm_types.HSMClassification(
         resolved & ~violation & (facts.known | facts.chop), resolved & violation,
@@ -216,4 +226,4 @@ def end_early_game(state, authority, action_ids, legal, topology):
                      facts.occupied[games, slots, None], topology)[:, 0]
     ending = active & facts.chop[games, slots]
     known = facts.known[games[:, None], jnp.arange(state.early_game.shape[1]), slots[:, None]]
-    return state.early_game & ~(ending[:, None] & ~known)
+    return state.early_game & ~(ending[:, None] & ~known & ~facts.incomplete)

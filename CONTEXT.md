@@ -16,7 +16,10 @@ _Avoid_: Actual identity
 An identity in the modeled owner's supported receiver beliefs or factual positive evidence that is neither Trash nor Duplicated. Current usefulness can change without rewriting the original interpretation. Good Touch alone does not establish a physical identity or a mandatory useful-copy guarantee.
 
 **Receiver touch belief**:
-The modeled recipient's interpretation of an accepted positive clue, retained separately from physical restrictions and useful-copy guarantees. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
+The modeled recipient's interpretation of a positive clue, retained separately from factual acceptance, physical restrictions and useful-copy guarantees. A game-legal convention violation can leave a mistaken interpretation. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Independent side beliefs survive a focus correction; named focus beliefs depend on the surviving original meaning. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
+
+**Perceived reservation**:
+A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Inconsistent or unsupported interpretations remain uncertain instead of supplying a definite action permission.
 
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.

@@ -18,6 +18,13 @@ class ObserverBank(NamedTuple):
     accepted: jax.Array
     side_reserved_masks: jax.Array
     side_reserved_dependencies: jax.Array
+    interpreted: jax.Array
+    unresolved_focus_masks: jax.Array
+    belief_retired: jax.Array
+    touch_belief_masks: jax.Array
+    giver: jax.Array
+    target: jax.Array
+    touched_card_ids: jax.Array
 
 
 def select_bank(bank, game, observer):
@@ -55,8 +62,14 @@ def select_bank(bank, game, observer):
         bank.accepted,
         bank.side_reserved_masks,
         bank.side_reserved_dependencies,
+        bank.interpreted,
+        bank.unresolved_focus_masks,
+        bank.belief_retired,
+        bank.touch_belief_masks,
     )
-    return ObserverBank(bank.count[game][None], *jax.tree.map(select, fields))
+    shared = (bank.giver, bank.target, bank.touched_card_ids)
+    return ObserverBank(bank.count[game][None], *jax.tree.map(select, fields),
+                        *(value[game][None] for value in shared))
 
 
 def select_geometry(geometry, game, observer):
@@ -177,7 +190,8 @@ def map_owners(
     )
 
 
-def project(context, bank, *, diagnostics, include_guarantees, owner_only):
+def project(context, bank, *, diagnostics, include_guarantees, owner_only,
+            include_receivers=False):
     """Project every original owner while reading its observer's bank once.
 
     Args:
@@ -189,6 +203,7 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
         include_guarantees: Whether to return shared supplier reservation
             packets.
         owner_only: Whether the numerical output needs only each owner hand.
+        include_receivers: Append rejected-clue beliefs in the same group visit.
 
     Returns:
         Role and condition fields, plus guarantees when requested.
@@ -254,7 +269,8 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
                 words, evidence, sources, local_bank, 0, 0, inputs,
                 diagnostics=diagnostics, include_guarantees=include_guarantees,
                 target_indices=premises[17] if owner_only else None,
-                closure_indices=indices, geometry=geometry)
+                closure_indices=indices, geometry=geometry,
+                include_receivers=include_receivers)
 
         return jax.vmap(owner)(support, proof, *values)
 
