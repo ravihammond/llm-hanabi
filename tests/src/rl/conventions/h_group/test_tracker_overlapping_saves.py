@@ -1,4 +1,4 @@
-"""Retain delayed Plays beside independently justified original-card Saves."""
+"""Preserve uncertain Saves beside ordinary Plays without early readiness."""
 
 import copy
 
@@ -44,16 +44,16 @@ def recipient_save_boundary(request):
 
 @pytest.mark.jax
 @pytest.mark.parametrize("observer", (0, 1, 2), ids=("giver", "recipient", "third"))
-def test_delayed_plays_keep_separate_ready_and_save_meanings(
+def test_delayed_plays_keep_saves_without_matching_supplier_proof(
         recipient_save_boundary, observer):
-    """Keep every original observer's ready, connected and protective sets.
+    """Resolve meaning precedence consistently in every original observer scope.
 
     Args:
         recipient_save_boundary: Genuine Five or Critical public-event history.
         observer: Original giver, recipient or third player's knowledge scope.
     """
-    # The protected sets must coexist with the full delayed connection.
-    # An already established lower card never becomes a new Prompt or Finesse.
+    # Bob can play his lower card without knowing its colour. Another observer
+    # seeing that colour cannot remove Bob's legitimate Save interpretation.
     game, save_class = recipient_save_boundary
     if save_class == "five":
         rank, supplier, focus, word = 4, 22, 19, 8650760

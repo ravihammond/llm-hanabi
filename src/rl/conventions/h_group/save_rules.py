@@ -12,7 +12,7 @@ from . import duplicates, hsm_types, provenance, records
 
 
 class SaveResult(NamedTuple):
-    """Keep independently admitted Save meanings beside the original Play routes."""
+    """Keep factual Save alternatives beside their active named meaning masks."""
 
     routes: hsm_types.SaveRoutes
     masks: jax.Array
@@ -147,7 +147,8 @@ def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining,
 
     Returns:
         All admitted Five, Two and Critical Save alternatives, with no pending
-        heuristic questions. Play alternatives remain independently retained.
+        heuristic questions. The shared connection builder retains existing Play
+        dependencies while excluding new responses for these saved identities.
     """
     # The common producer already required Chop, a useful future identity and
     # no known recipient Trash. Distinguish public classes before source tests.

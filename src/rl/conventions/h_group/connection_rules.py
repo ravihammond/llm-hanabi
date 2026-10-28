@@ -67,10 +67,12 @@ class Lane(NamedTuple):
             the Prompt identity and response role themselves remain unchanged.
         evidence_allowed: Whether this interpretation may establish connecting
             assumptions, independently of its receiver compatibility.
-        independent: Per-stage existing Play guarantees available without this
-            clue; temporary admission facts, never additional retained records.
+        independent: Per-stage ordinary Play guarantees needing no new response;
+            temporary admission facts, never additional retained records.
         structural_possible: Whether the original windows admit this reading
             before source-dependent qualification, without adding blind stages.
+        refined: Whether a recipient deduction supplies a newly ordinary
+            prerequisite that the original permissions could not supply.
     """
 
     identity: jax.Array
@@ -84,6 +86,7 @@ class Lane(NamedTuple):
     evidence_allowed: jax.Array | bool = True
     independent: jax.Array | bool = False
     structural_possible: jax.Array | bool = False
+    refined: jax.Array | bool = False
 
 
 class Result(NamedTuple):
@@ -95,6 +98,7 @@ class Result(NamedTuple):
     unsafe_masks: jax.Array
     completed_masks: jax.Array
     unresolved_masks: jax.Array | None = None
+    established_masks: jax.Array | None = None
 
 
 def _contained(domain, allowed):
@@ -171,6 +175,26 @@ def _established(facts):
     retained = facts.roles[:, 0] | facts.roles[:, 2]
     return jnp.where(ordinary, facts.support,
                      jnp.where(_contained(facts.support, retained), retained, 0))
+
+
+def _post_clue_permission(facts, identity):
+    """Read independent owner permission at one ordinary prerequisite stage.
+
+    Args:
+        facts: Original knowledge and support conditioned by the actual clue.
+        identity: Prerequisite whose earlier ranks are already supplied.
+
+    Returns:
+        Identity words whose complete owner domain can play at this stage.
+    """
+    # The giver keeps original self-knowledge. Only the incoming clue's actual
+    # deductions may narrow another owner's domain; the focus is not assumed.
+    domain = jnp.where(facts.owners == facts.giver, facts.support, facts.conditioned)
+    color = jnp.uint32(31) << ((identity // 5).astype(jnp.uint32) * jnp.uint32(5))
+    frontier = (facts.playable & ~color) | (jnp.uint32(1) << identity.astype(jnp.uint32))
+    ordinary = _contained(domain, frontier) | _contained(facts.good & domain, frontier)
+    ordinary |= (facts.ready[:, 0] != 0) & _contained(domain & ~facts.dead, frontier)
+    return jnp.where(ordinary, domain, jnp.uint32(0))
 
 
 def _retained_supplier(facts, required, established, eligible):
@@ -271,13 +295,13 @@ def _shared_play_supplier(facts, guaranteed, preferred, count, possible):
     return shared, supplier
 
 
-def _clued_supplier(facts, identity, focus_identity):
+def _clued_supplier(facts, identity, established):
     """Retain established copies, a unique new duty or a compatible reading.
 
     Args:
         facts: One original observer and candidate clue context.
         identity: Prerequisite identity index.
-        focus_identity: Focus interpretation currently being considered.
+        established: Independently available supplier permission words.
 
     Returns:
         Protected original candidates, with permission and proof kept separate.
@@ -294,7 +318,6 @@ def _clued_supplier(facts, identity, focus_identity):
     collective = ((facts.required & required) != 0) & (jnp.arange(players) == facts.giver)
     proven |= collective & possible
     count = jnp.sum(proven)
-    established = _established(facts)
     old_play = eligible & ((established & required) != 0)
     guaranteed = old_play & witnessed
     preferred = _preferred_owners(proven, collective, eligible, old_play, guaranteed)
@@ -372,12 +395,65 @@ def _blind_supplier(facts, identity, supplier, allow_fallback):
                      supplier.possible_owners, jnp.bool_(False), possible)
 
 
-def _lane(facts, identity):
+def _clued_stages(facts, identities, active, saved):
+    """Resolve a saved focus through actual recipient deductions when possible.
+
+    Args:
+        facts: Independent owner facts for one incoming clue.
+        identities: Four bounded prerequisite identities in rank order.
+        active: Stages required by this focus interpretation.
+        saved: Whether this exact focus identity has an eligible named Save.
+
+    Returns:
+        Original supplier windows and whether recipient refinement was needed.
+    """
+    # Existing permissions remain the default. A saved focus can additionally
+    # use a recipient deduction, followed by ordinary outside dependencies.
+    original = _established(facts)
+    recipient = facts.owners == facts.target
+
+    def stage(carry, values):
+        """Extend an ordinary prefix without borrowing a new response duty.
+
+        Args:
+            carry: Ordinary-prefix validity and prior recipient refinement.
+            values: Current prerequisite identity and whether it is needed.
+
+        Returns:
+            Updated prefix facts and the original selected supplier window.
+        """
+        # A missing or prompted predecessor cannot justify a later ordinary
+        # extension. Previously established permissions still remain available.
+        ordinary_prefix, refined = carry
+        identity, needed = values
+        required = jnp.uint32(1) << identity.astype(jnp.uint32)
+        permission = _post_clue_permission(facts, identity)
+        use = saved & ordinary_prefix & (recipient | refined)
+        established = original | jnp.where(use, permission, jnp.uint32(0))
+        supplier = _clued_supplier(facts, identity, established)
+
+        # Only a chosen recipient supplier can establish the extension. An
+        # unrelated possible card cannot lend permission to another window.
+        member = (supplier.candidates[:, None] == facts.cards) & (supplier.candidates[:, None] >= 0)
+        newly_ordinary = use & recipient & ((permission & ~original & required) != 0)
+        already_ordinary = jnp.any(member & ((original & required) != 0))
+        refinement = jnp.any(member & newly_ordinary) & ~already_ordinary
+        refined |= needed & (supplier.role == 1) & refinement
+        ordinary_prefix &= ~needed | (supplier.role == 1)
+        return (ordinary_prefix, refined), supplier
+
+    (_, refined), suppliers = jax.lax.scan(
+        stage, (jnp.bool_(True), jnp.bool_(False)), (identities, active))
+    return suppliers, refined
+
+
+def _lane(facts, identity, saved_masks):
     """Keep ordinary Prompt chains while admitting one new blind prerequisite.
 
     Args:
         facts: Original and conditioned facts for one observer.
         identity: One focus identity, or 25 for an unused lane.
+        saved_masks: Eligible named Saves in this information scope.
 
     Returns:
         Complete bounded route retaining original candidate alternatives.
@@ -388,7 +464,8 @@ def _lane(facts, identity):
     ranks = facts.heights[color] + jnp.arange(4)
     active = ranks < rank
     identities = color * 5 + jnp.minimum(ranks, 4)
-    suppliers = jax.vmap(_clued_supplier, in_axes=(None, 0, None))(facts, identities, safe)
+    saved = (saved_masks & (jnp.uint32(1) << safe.astype(jnp.uint32))) != 0
+    suppliers, refined = _clued_stages(facts, identities, active, saved)
     # Prompts may follow Prompts through all four ranks. A fresh Finesse needs
     # every other prerequisite independently established, including any reused
     # old Finesse. This also excludes new mixed and multiple-Finesse chains.
@@ -434,7 +511,7 @@ def _lane(facts, identity):
                  jnp.where(active[:, None], suppliers.candidates, -1),
                  active & suppliers.conditional, assumed,
                  independent=active & suppliers.independent,
-                 structural_possible=possible)
+                 structural_possible=possible, refined=refined)
 
 
 def _lower_fallback(facts, lanes):
@@ -524,7 +601,10 @@ def _stage_safe(facts, lane, completed):
     focus_bit = jnp.uint32(1) << lane.identity.astype(jnp.uint32)
     self_supply = (lane.masks == focus_bit) & jnp.any(lane.candidates == facts.cards[facts.focus], axis=-1)
     bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
-    existing = jnp.any(((lane.masks[:, None] & bits) != 0) & (facts.counts[None, :] > 0), axis=-1)
+    # Pack earlier useful-copy promises once instead of expanding every stage
+    # against every identity. Any overlap still spends an existing promise.
+    counted = provenance.union(jnp.where(facts.counts > 0, bits, jnp.uint32(0)), 0)
+    existing = (lane.masks & counted) != 0
     repeated = jnp.sum(new[None, :] & (lane.masks[:, None] == lane.masks[None, :]), axis=-1) > 1
     side = facts.touched & eligible & ~facts.known_side
     # The incoming literal clue already rules out other ranks on touched sides.
@@ -643,6 +723,36 @@ def _prefix_safe(facts, lane):
     return safe, assumed
 
 
+def _established_focus_masks(facts, lanes, bits):
+    """Identify ordinary connections that exclude a recipient's Save reading.
+
+    Args:
+        facts: Original permissions and actual-clue-conditioned owner knowledge.
+        lanes: Surviving connections after safety and qualification.
+        bits: Packed focus identities for those same connections.
+
+    Returns:
+        Newly resolved focus identities with independently matched prerequisites.
+    """
+    # Seeing another player's card can certify a possible connection without
+    # telling that player its colour. Their own sources need an owner witness.
+    known = identity_witness.witnessed(
+        facts.conditioned, jnp.bool_(False), facts.dead, facts.useful_copy_guaranteed)
+    matching = (facts.owners != facts.target) | ((known & lanes.masks[..., None]) != 0)
+    # The same original must supply both certificates; two alternative copies
+    # cannot lend each other independence and a matching identity.
+    matching &= ~facts.conditions
+    member = (lanes.candidates[..., None] == facts.cards) & (lanes.candidates[..., None] >= 0)
+    matched = jnp.any(member & matching[..., None, :], axis=(-1, -2))
+
+    # Keep the existing actor certificate too. Only a newly resolved recipient
+    # dependency displaces its Save; old ordinary overlaps remain unchanged.
+    ordinary = (lanes.roles == 1) & lanes.independent & matched
+    established = jnp.all((lanes.masks == 0) | ordinary, axis=-1)
+    established &= lanes.valid & lanes.evidence_allowed & lanes.refined
+    return provenance.union(jnp.where(established, bits, 0), 0)
+
+
 # Full-observer admission and actor-only questions share this scalar program.
 # Reuse its trace without changing the caller's bounded parallel worker queue.
 @jax.jit
@@ -661,13 +771,21 @@ def _build_observer(saved_masks, *values):
     identities = jnp.arange(25, dtype=jnp.int32)
     allowed = (facts.domain & (jnp.uint32(1) << identities)) != 0
     selected = jnp.sort(jnp.where(allowed, identities, 25))[:5]
-    lanes = jax.vmap(_lane, in_axes=(None, 0))(facts, selected)
+    lanes = jax.vmap(_lane, in_axes=(None, 0, None))(facts, selected, saved_masks)
+    bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
+
+    # A saved focus needs no new response. Keep existing Play dependencies,
+    # but never retain a missing prerequisite as an unresolved instruction.
+    existing = jnp.all((lanes.masks == 0) | (lanes.roles == 1), axis=-1)
+    permitted = ((saved_masks & bits) == 0) | existing
+    lanes = lanes._replace(valid=lanes.valid & permitted,
+                          structural_possible=lanes.structural_possible & permitted)
+
     lanes = _lower_fallback(facts, lanes)
     completed = jax.vmap(_completed, in_axes=(None, 0))(facts, lanes)
     stage_safe = jax.vmap(_stage_safe, in_axes=(None, 0, 0))(facts, lanes, completed)
     prefix_safe, assumed = jax.vmap(_prefix_safe, in_axes=(None, 0))(facts, lanes)
     safe = stage_safe & prefix_safe
-    bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
     unsafe = provenance.union(jnp.where(lanes.valid & ~safe, bits, 0), 0)
     lanes = lanes._replace(valid=lanes.valid & safe, assumed=assumed)
     lanes = connection_qualification.qualify(facts, lanes, saved_masks)
@@ -677,7 +795,8 @@ def _build_observer(saved_masks, *values):
     # Missing geometry is not proof that another player has no interpretation.
     # Preserve only readings the original bounded construction could support.
     unresolved = provenance.union(jnp.where(lanes.structural_possible & ~lanes.valid, bits, 0), 0)
-    return lanes, recognized, unsafe, completed_mask, unresolved
+    established = _established_focus_masks(facts, lanes, bits)
+    return lanes, recognized, unsafe, completed_mask, unresolved, established
 
 
 def build(inputs, saved_masks=None):
@@ -702,10 +821,10 @@ def build(inputs, saved_masks=None):
         # Only fixed local route arrays leave the worker workspace.
         return value.reshape(shape + value.shape[1:])
 
-    lanes, recognized, unsafe, completed, unresolved = jax.tree.map(restore, result)
+    lanes, recognized, unsafe, completed, unresolved, established = jax.tree.map(restore, result)
     routes = records.make_play_routes(lanes.identity, lanes.valid, lanes.masks,
         lanes.roles, lanes.candidates, lanes.conditional,
         evidence_allowed=lanes.evidence_allowed)
     masks = provenance.union(jnp.where(lanes.valid,
                                       jnp.uint32(1) << lanes.identity.astype(jnp.uint32), 0), -1)
-    return Result(routes, masks, recognized, unsafe, completed, unresolved)
+    return Result(routes, masks, recognized, unsafe, completed, unresolved, established)

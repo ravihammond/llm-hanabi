@@ -209,7 +209,7 @@ def _clue_meanings(result, columns):
     save = jax.tree.map(lambda value: value[games, columns], result.saved.routes)
     recognized = (result.judgement.visible & result.judgement.recognized) != 0
     alive = play.alive & recognized[:, None]
-    saved = save.alive & recognized[:, None]
+    saved = save.alive & ~save.retired & recognized[:, None]
     words = jnp.uint32(1) << jnp.maximum(play.identities, 0).astype(jnp.uint32)
     save_words = jnp.uint32(1) << jnp.maximum(save.identities, 0).astype(jnp.uint32)
     slots = jnp.maximum(result.context.focus_slots[games, columns], 0)

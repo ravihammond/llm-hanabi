@@ -10,7 +10,8 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions.h_group import (
-    action_diagnostics, card_rules, connection_rules, knowledge, provenance, records, support_lanes,
+    action_diagnostics, authority, card_rules, connection_rules, knowledge, provenance,
+    records, support_lanes,
 )
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import clue_rule_test_support
@@ -25,7 +26,7 @@ prepare_supplier_notes = jax.jit(partial(
 
 
 def conditioned_recipient_inputs(prior_play: int):
-    """Declare original mixed support beside its candidate-conditioned singleton.
+    """Declare unresolved supplier knowledge beside its original permissions.
 
     Args:
         prior_play: Existing named Play identity word on the original supplier.
@@ -33,12 +34,12 @@ def conditioned_recipient_inputs(prior_play: int):
     Returns:
         Current typed connection inputs with one game and one requested observer.
     """
-    # The caller has already conditioned original9 as G2. Original5 then allows
-    # G1; the builder must reuse its old permission only if that permission fits.
+    # No actual clue distinguishes the supplier's G1/G2 possibilities. A focus
+    # hypothesis cannot become independent knowledge that the supplier is G1.
     cards = jnp.full((15,), -1, jnp.int32).at[5].set(5).at[6].set(9)
     support = jnp.zeros(15, jnp.uint32).at[5].set(GREEN_ONE | GREEN_TWO)
     support = support.at[6].set(GREEN_TWO)
-    conditioned = support.at[5].set(GREEN_ONE)
+    conditioned = support
     protected = jnp.zeros(15, jnp.bool_).at[5:7].set(True)
     roles = jnp.zeros((15, 6), jnp.uint32).at[5, 0].set(prior_play)
     values = connection_rules.Inputs(
@@ -100,6 +101,171 @@ def test_conditioned_recipient_reuses_only_compatible_original_play_permission(
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("prior_play", (GREEN_ONE, 0, GREEN_TWO))
+def test_negative_rank_clue_establishes_ordinary_supplier(prior_play: int) -> None:
+    """Retain an ordinary connection when a Save clue independently reveals G1.
+
+    Args:
+        prior_play: Original named permission, which the literal deduction replaces.
+    """
+    # A Two Save touches the focus and misses the older G1/G2. Its owner now
+    # knows G1 without assuming any connecting response to the focus.
+    inputs = conditioned_recipient_inputs(prior_play)
+    twos = jnp.uint32(sum(1 << identity for identity in (1, 6, 11, 16, 21)))
+    restriction = inputs.restriction.at[0, 0, 5:10].set(~twos)
+    restriction = restriction.at[0, 0, 6].set(twos)
+    conditioned = inputs.support.at[0, 0, 5].set(GREEN_ONE)
+    inputs = inputs._replace(
+        kind=jnp.ones_like(inputs.kind), restriction=restriction,
+        touched=jnp.zeros_like(inputs.touched).at[0, 0, 6].set(True),
+        conditioned=conditioned, conditioned_sources=conditioned)
+
+    result = connection_rules.build(inputs, jnp.full_like(inputs.domain, GREEN_TWO))
+    assert int(result.play_masks[0, 0]) == GREEN_TWO
+    assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 0, 0, 0]
+    assert result.routes.candidate_ids[0, 0, 0, 0].tolist() == [5, -1, -1, -1, -1]
+
+
+def future_supplier_inputs(other_identity: int):
+    """Describe a saved G4 with two original prerequisite candidates.
+
+    Args:
+        other_identity: Blue alternative beside the supplier's G3 possibility.
+
+    Returns:
+        Public builder inputs with G2 and an independently ambiguous Three.
+    """
+    # A Four clue reaches owner1's G4 and resolves their G2/G4 as G2. Owner2's
+    # ambiguous card is outside that hand, so both Blue possibilities survive
+    # the actual clue instead of borrowing an impossible post-clue domain.
+    inputs = conditioned_recipient_inputs(0)
+    domain = jnp.zeros_like(inputs.support).at[0, 0, 10].set(
+        (1 << 12) | (1 << other_identity))
+    domain = domain.at[0, 0, 6].set(1 << 13).at[0, 0, 7].set(GREEN_TWO | (1 << 13))
+    conditioned = domain.at[0, 0, 7].set(GREEN_TWO)
+    fours = jnp.uint32(sum(1 << identity for identity in (3, 8, 13, 18, 23)))
+    restriction = inputs.restriction.at[0, 0, 5:10].set(~fours)
+    restriction = restriction.at[0, 0, 6].set(fours)
+    return inputs._replace(
+        observer=jnp.full_like(inputs.observer, 2), kind=jnp.ones_like(inputs.kind),
+        cards=inputs.cards.at[0, 0, 5].set(-1).at[0, 0, 7].set(7).at[0, 0, 10].set(10),
+        support=domain, conditioned=conditioned, sources=conditioned,
+        conditioned_sources=conditioned, good=domain,
+        visible=jnp.where(inputs.owners != 2, conditioned, jnp.uint32(0)),
+        gotten=inputs.gotten.at[0, 0, 5].set(False).at[0, 0, 7].set(True).at[0, 0, 10].set(True),
+        restriction=restriction,
+        touched=jnp.zeros_like(inputs.touched).at[0, 0, 6].set(True),
+        domain=jnp.full_like(inputs.domain, 1 << 13),
+        heights=jnp.asarray([[[0, 0, 1, 0, 2]]], jnp.int32),
+        dead=jnp.full_like(inputs.dead, GREEN_ONE | (1 << 20) | (1 << 21)),
+        playable=jnp.full_like(inputs.playable, 1 | (1 << 5) | GREEN_TWO | (1 << 15) | (1 << 22)))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("other_identity, expected", ((22, 1 << 13), (23, 0)),
+                         ids=("both-playable", "unplayable-blue-four"))
+def test_saved_focus_uses_only_wholly_playable_future_supplier(
+    other_identity: int, expected: int,
+) -> None:
+    """Distinguish a delayed ordinary Play from a newly required Prompt.
+
+    Args:
+        other_identity: Blue alternative beside the supplier's G3 possibility.
+        expected: Admitted G4 Play word, absent when a Prompt would be needed.
+    """
+    # The actual Four clue identifies G2. After it plays, G3/B3 is wholly playable;
+    # G3/B4 still needs a new instruction and cannot explain a saved G4.
+    inputs = future_supplier_inputs(other_identity)
+    result = connection_rules.build(inputs, jnp.full_like(inputs.domain, 1 << 13))
+    assert int(result.play_masks[0, 0]) == expected
+    if expected:
+        assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 1, 0, 0]
+        assert result.routes.candidate_ids[0, 0, 0, :2, 0].tolist() == [7, 10]
+    else:
+        assert int(result.unresolved_masks[0, 0]) == 0
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("case", ("missing", "focus", "repeated", "prompt_then_ordinary"))
+def test_future_permission_requires_distinct_nonfocus_prerequisites(case: str) -> None:
+    """Reject an incomplete chain without borrowing its focus or spent original.
+
+    Args:
+        case: Remove G2, offer the focus, or reuse an ordinary or prompted card.
+    """
+    # Start from two independently playable prerequisites, then remove G2.
+    # The later stage's future permission cannot complete this missing stage.
+    inputs = future_supplier_inputs(22)
+    domain = inputs.support.at[0, 0, 7].set(0)
+    roles = inputs.roles
+    restriction, touched, kind = inputs.restriction, inputs.touched, inputs.kind
+    if case == "focus":
+        # A Green clue can leave G2/G4 on the focus. Its own older Play meaning
+        # must not let that single card supply the prerequisite of its G4 reading.
+        domain = domain.at[0, 0, 10].set(1 << 12)
+        domain = domain.at[0, 0, 6].set(GREEN_TWO | (1 << 13))
+        roles = roles.at[0, 0, 6, 0].set(GREEN_TWO | (1 << 13))
+        green = jnp.uint32(31 << 10)
+        restriction = restriction.at[0, 0, 5:10].set(~green)
+        restriction = restriction.at[0, 0, 6].set(green)
+        kind = jnp.zeros_like(kind)
+    elif case in ("repeated", "prompt_then_ordinary"):
+        # Using original10 as G2 spends the card even when that first stage
+        # needs a Prompt. Its newly ordinary G3 reading cannot supply it again.
+        domain = domain.at[0, 0, 10].set(GREEN_TWO | (1 << 12))
+        if case == "repeated":
+            roles = roles.at[0, 0, 10, 0].set(GREEN_TWO | (1 << 12))
+    inputs = inputs._replace(
+        cards=inputs.cards.at[0, 0, 7].set(-1),
+        gotten=inputs.gotten.at[0, 0, 7].set(False),
+        support=domain, conditioned=domain, sources=domain,
+        conditioned_sources=domain, good=domain, roles=roles,
+        restriction=restriction, touched=touched, kind=kind)
+
+    # Let the Prompt reach physical safety without a Save rejecting it first.
+    saved = None if case == "prompt_then_ordinary" else jnp.full_like(inputs.domain, 1 << 13)
+    result = connection_rules.build(inputs, saved)
+    assert int(result.play_masks[0, 0]) == 0
+    assert int(result.recognized_masks[0, 0]) == 0
+    assert not bool(result.routes.alive.any())
+    if case in ("repeated", "prompt_then_ordinary"):
+        assert int(result.unsafe_masks[0, 0]) == 1 << 13
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("known", (False, True), ids=("ambiguous", "known-three"))
+def test_future_play_permission_does_not_certify_the_givers_identity(known: bool) -> None:
+    """Keep future usefulness separate from a hidden giver's identity guarantee.
+
+    Args:
+        known: Whether the giver independently knows G3 rather than G2/G3.
+    """
+    # G2 is supplied by the recipient. The giver's other card becomes useful
+    # as G3 after that play, but completing G2 is not evidence of its identity.
+    inputs = future_supplier_inputs(22)
+    own = (1 << 12) if known else GREEN_TWO | (1 << 12)
+    domain = inputs.support.at[0, 0, 10].set(0).at[0, 0, 0].set(own)
+    conditioned = inputs.conditioned.at[0, 0, 10].set(0).at[0, 0, 0].set(own)
+    visible = jnp.where(inputs.owners != 0, conditioned, jnp.uint32(0))
+    inputs = inputs._replace(
+        observer=jnp.zeros_like(inputs.observer),
+        cards=inputs.cards.at[0, 0, 10].set(-1).at[0, 0, 0].set(0),
+        gotten=inputs.gotten.at[0, 0, 10].set(False).at[0, 0, 0].set(True),
+        support=domain, conditioned=conditioned, sources=conditioned,
+        conditioned_sources=conditioned, good=domain, visible=visible,
+        useful_copy_guaranteed=inputs.useful_copy_guaranteed.at[0, 0, 0].set(True))
+
+    result = connection_rules.build(inputs, jnp.full_like(inputs.domain, 1 << 13))
+    expected = (1 << 13) if known else 0
+    assert int(result.play_masks[0, 0]) == expected
+    assert int(result.recognized_masks[0, 0]) == expected
+    assert int(result.unresolved_masks[0, 0]) == 0
+    if known:
+        assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 1, 0, 0]
+        assert result.routes.candidate_ids[0, 0, 0, :2, 0].tolist() == [7, 0]
+
+
+@pytest.mark.jax
 def test_already_playable_supplier_keeps_its_original_recognition_certificate():
     """Preserve the existing established-reading certificate before any fallback."""
     # The protected seed-one history exposed a lost giver certificate. A
@@ -139,14 +305,14 @@ def positive_white_two_boundary(source):
     Returns:
         Genuine three-player authority beside the declared current source records.
     """
-    # Cathy's final original W1 is publicly played; her original11 W2 remains
-    # rank-clued in its same slot. No incidental setup permission is presumed.
+    # Save Cathy's Fives before her Two so both setup clues have an ordinary
+    # Chop explanation. Playing W1 then leaves original11 in its same slot.
     game = Scenario(3, {
         0: (0, 5, 10, 15, 20),
         1: (17, 3, 8, 13, 23),
         2: (4, 16, 9, 14, 15),
     }, draws=(24,))
-    for action in (26, 24, 9):
+    for action in (29, 21, 9):
         result = game.advance(action)
         assert result.capacity_overflow.tolist() == [False]
         assert result.unresolved.tolist() == [False]
@@ -154,23 +320,23 @@ def positive_white_two_boundary(source):
     assert int(game.state.hand_card_ids[0, 2, 1]) == 11
     assert bool(game.state.literal_positive[0, 11])
     bank = original_clue_geometry(game.state.clues)
-    bank = bank.replace(accepted=bank.accepted.at[0, :, 0].set(True))
+    bank = bank.replace(accepted=bank.accepted.at[0, :, 1].set(True))
 
     # Both W2/B2 alternatives stay within the same original clue. Only the
     # source family differs; expected Prompt, Play or readiness is never supplied.
     if source == "save":
         saves = bank.save_routes.replace(
-            identities=bank.save_routes.identities.at[0, :, 0, :2].set(
+            identities=bank.save_routes.identities.at[0, :, 1, :2].set(
                 jnp.asarray((16, 21), jnp.int8)),
-            kinds=bank.save_routes.kinds.at[0, :, 0, :2].set(jnp.uint8(4)),
-            alive=bank.save_routes.alive.at[0, :, 0, :2].set(True))
+            kinds=bank.save_routes.kinds.at[0, :, 1, :2].set(jnp.uint8(4)),
+            alive=bank.save_routes.alive.at[0, :, 1, :2].set(True))
         bank = bank.replace(save_routes=saves,
-                            focus_card_ids=bank.focus_card_ids.at[0, :, 0].set(11))
+                            focus_card_ids=bank.focus_card_ids.at[0, :, 1].set(11))
     else:
         bank = bank.replace(
-            touch_masks=bank.touch_masks.at[0, :, 0, 1].set(WHITE_BLUE_TWOS),
-            touch_strength=bank.touch_strength.at[0, :, 0, 1].set(jnp.uint8(1)),
-            touch_dependencies=bank.touch_dependencies.at[0, :, 0, 1].set(
+            touch_masks=bank.touch_masks.at[0, :, 1, 1].set(WHITE_BLUE_TWOS),
+            touch_strength=bank.touch_strength.at[0, :, 1, 1].set(jnp.uint8(1)),
+            touch_dependencies=bank.touch_dependencies.at[0, :, 1, 1].set(
                 provenance.card_bits(jnp.int32(11))))
     game.state = game.state.replace(clues=bank)
     prepared = prepare_supplier_notes(game.state, game.authority)
@@ -189,8 +355,8 @@ def test_each_original_positive_source_uses_clued_white_two_before_finesse(
     Args:
         source: Original Save or weak-touch origin of the same W2/B2 promise.
     """
-    # The old stored/joint packing is retired. The sole current record
-    # retains both identities, while its source family remains independently seen.
+    # Both source families retain the same W2/B2 uncertainty. Neither makes
+    # the card playable until a later clue supplies the connecting instruction.
     game = positive_white_two_boundary(source)
     for action in (29, 24):
         incidental = game.advance(action)
@@ -202,8 +368,8 @@ def test_each_original_positive_source_uses_clued_white_two_before_finesse(
     assert int(facts.role_masks[0, 2, 2, 1, 0]) == 0
     assert int(facts.good_touch_masks[0, 2, 2, 1]) == WHITE_BLUE_TWOS
     assert int(facts.role_masks[0, 2, 2, 1, 4]) == (WHITE_BLUE_TWOS if source == "save" else 0)
-    assert int(bank.save_routes.masks[0, 2, 0]) == (WHITE_BLUE_TWOS if source == "save" else 0)
-    assert int(bank.touch_masks[0, 2, 0, 1]) == (0 if source == "save" else WHITE_BLUE_TWOS)
+    assert int(bank.save_routes.masks[0, 2, 1]) == (WHITE_BLUE_TWOS if source == "save" else 0)
+    assert int(bank.touch_masks[0, 2, 1, 1]) == (0 if source == "save" else WHITE_BLUE_TWOS)
     preclue_play = game.evaluate((6,))
     assert preclue_play.follows.tolist() == [[False]]
     assert preclue_play.violations.tolist() == [[True]]
@@ -297,6 +463,7 @@ def test_new_color_clue_conditions_the_old_two_before_prompt_precedence(
     assert verdict.violations.tolist() == [False]
     assert verdict.capacity_overflow.tolist() == [False]
     assert verdict.unresolved.tolist() == [False]
+    assert diagnostic.facts[:, names.index("direct_route")].tolist() == [False]
     assert diagnostic.facts[:, names.index("prompt_route")].tolist() == [compatible]
     assert diagnostic.facts[:, names.index("finesse_route")].tolist() == [not compatible]
     selected = game.advance(15 + color)
@@ -350,13 +517,18 @@ def independently_excluded_yellow_inputs(independent, strong):
     yellow = jnp.uint32(sum(1 << identity for identity in range(5, 10)))
     restrictions = jnp.full(15, (1 << 25) - 1, jnp.uint32).at[10:].set(~yellow)
     restrictions = restrictions.at[10].set(yellow)
+    # Alice really sees the other hands, including Cathy's Y4 focus. Her own
+    # supplier stays hidden; only the independent old note can exclude its Y5.
+    owners = jnp.repeat(jnp.arange(3, dtype=jnp.int32), 5)
+    physical = authority.pack_identities(game.authority.player_hands)[0].reshape(15)
+    visible = jnp.where(owners != 0, physical, jnp.uint32(0))
 
     # Yellow2 and the assumed first Yellow5 are declared component premises.
     # The assumed singleton never replaces the original supported source word.
     inputs = connection_rules.Inputs(
-        cards, jnp.repeat(jnp.arange(3, dtype=jnp.int32), 5), jnp.int32(0),
+        cards, owners, jnp.int32(0),
         jnp.int32(1), jnp.int32(2), jnp.int32(0), jnp.int32(10), jnp.uint32(1 << 8),
-        support, assumed, support, assumed, jnp.zeros(15, jnp.uint32),
+        support, assumed, support, assumed, visible,
         game.state.literal_positive[0, cards], facts.good_touch_masks[0, 0].reshape(15),
         facts.role_masks[0, 0].reshape(15, 6), facts.ready_masks[0, 0].reshape(15, 3),
         facts.condition_flags[0, 0].reshape(15),
@@ -375,10 +547,10 @@ def independently_excluded_yellow_inputs(independent, strong):
 def test_prompt_skips_only_the_independently_excluded_original_yellow_five(
     independent: bool, strong: bool,
 ) -> None:
-    """Keep every this fixture provenance control without old arbitrary guard search.
+    """Skip an older Yellow Five only when its identity is independently known.
 
     Args:
-        independent: Retain an accepted independent Yellow5 origin, or poison only.
+        independent: Retain accepted Yellow5 evidence rather than an assumption.
         strong: Original weak-positive versus strong distinct-useful source kind.
     """
     # The native route must not skip original4 merely because a hypothetical
@@ -396,6 +568,7 @@ def test_prompt_skips_only_the_independently_excluded_original_yellow_five(
         assert result.routes.candidate_ids[0, 0, 0, 0].tolist() == [3, -1, -1, -1, -1]
         assert int(result.routes.stage_roles[0, 0, 0, 0]) == 2
         assert int(result.routes.stage_identity_masks[0, 0, 0, 0]) == 1 << 7
+        assert bool(result.routes.evidence_allowed[0, 0, 0])
         route = jax.tree.map(lambda value: value[0, 0], result.routes)
         views = support_lanes.group_views(
             route, records.empty_save_routes(()), 10, jnp.asarray((4, 3, 10)),
@@ -416,12 +589,12 @@ def duplicated_white_two_boundary():
         Genuine authority with current records for the original mixed and exact
         White2 promises; all published duplication facts remain produced.
     """
-    # Alice's original3 really is W2. Cathy's original11 remains W2/B2 to her
-    # owner, while a real W1 play advances the stack without replacing either.
+    # Save Cathy's Fives before her Two, then advance White with a real W1.
+    # Alice's original3 and Cathy's original11 remain in their original slots.
     game = Scenario(3, {0: (0, 5, 10, 16, 20),
                         1: (17, 3, 8, 13, 23), 2: (4, 16, 9, 14, 15)},
                     draws=(24,))
-    for action in (26, 24, 9, 29, 26, 20):
+    for action in (29, 21, 9, 29, 26, 20):
         update = game.advance(action)
         assert update.capacity_overflow.tolist() == [False]
         assert update.unresolved.tolist() == [False]
@@ -434,7 +607,7 @@ def duplicated_white_two_boundary():
 
     # Only the old declared evidence is supplied. The two different originals
     # retain separate dependencies, so Cathy cannot establish her own duplicate.
-    for group, slot, identity_word, original in ((0, 1, WHITE_BLUE_TWOS, 11),
+    for group, slot, identity_word, original in ((1, 1, WHITE_BLUE_TWOS, 11),
                                                  (3, 3, 1 << 16, 3)):
         bank = bank.replace(
             accepted=bank.accepted.at[0, :, group].set(True),
@@ -459,7 +632,7 @@ def test_duplicated_original_positive_connector_never_invents_blind_white_two():
     assert int(facts.good_touch_masks[0, 2, 2, 1]) == 1 << 21
     assert int(facts.duplicated_masks[0, 2, 2, 1]) == 1 << 16
     assert int(facts.grounded_masks[0, 2, 2, 1] & card_rules.dead_mask(game.authority)[0]) == 0
-    assert int(game.state.clues.touch_masks[0, 2, 0, 1]) == WHITE_BLUE_TWOS
+    assert int(game.state.clues.touch_masks[0, 2, 1, 1]) == WHITE_BLUE_TWOS
     assert int(game.state.clues.touch_masks[0, 2, 3, 3]) == 1 << 16
     preview, diagnostic = clue_rule_test_support.inspect_clue(game, 13)
     finesse = action_diagnostics.ACTION_FACT_NAMES.index("finesse_route")

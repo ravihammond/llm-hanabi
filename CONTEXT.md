@@ -34,6 +34,55 @@ by an independently established Play. Prior useful-copy promises and named
 meanings remain usable. This limits unsupported inference; it does not classify
 every excluded hypothetical assignment as physically impossible.
 
+**Save precedence**:
+An eligible named Save excludes a new Prompt, Finesse or unresolved connecting
+demand for the same focus identity in the same information scope. Immediate
+Plays and chains using ordinary Play dependencies remain possible, including
+dependencies whose identities are still conditional. Existing ordinary Play/Save
+overlaps remain intact. A new Save meaning is replaced only when resolving that
+Save conflict newly establishes an ordinary route through a recipient deduction,
+and every prerequisite has an independent matching supplier certificate in the
+relevant information scope. This is not a normalization of existing meanings.
+Mere ordinary play permission preserves same-identity Play/Save uncertainty:
+an unknown playable One need not match a saved Two, as in
+[2 Save, Question 2](docs/h-group/2-save.md#the-2-save-question-2).
+For a recipient-owned supplier, the certificate must use the recipient's
+complete knowledge after the actual clue. The giver seeing its physical colour
+cannot erase uncertainty in the recipient's Save interpretation.
+This distinction applies to every Save class. Independent knowledge after the
+actual clue may establish a matching supplier; assuming a connecting identity
+cannot.
+The existing role-retirement flag removes the named Save while its independent
+identity evidence and absence of a supplier demand remain factual alternatives.
+Provisional Save eligibility still supplies factual clue justification. A
+conditional Play cannot force its hypothetical connector to exist, or erase the
+saved focus when that connector is later revealed as another identity.
+A Save for one identity does not erase another identity's Play interpretation or
+an obligation established by an earlier clue. Excluded connections are never
+admitted as retained or unresolved alternatives, so later Save retirement cannot
+revive them. Save Principle protection is broader than a named Save and does not
+trigger this rule.
+
+**Ordinary Play dependency**:
+A connecting card with existing ordinary permission or a compatible prior Play
+or Finesse permission. These original permissions remain the default. For an
+exact focus identity with an eligible named Save, the tracker can also use the
+recipient's independent knowledge after the actual clue. Positive and negative
+literal deductions can provide that knowledge without creating a new Prompt.
+The route must keep an ordinary prefix; after a chosen recipient supplier newly
+qualifies, later ordinary dependencies in other hands may complete the route.
+At each prerequisite, only that colour advances through the earlier ranks;
+other colours retain their current public playable ranks. The complete supported
+domain or qualified Good Touch domain must be playable there. Earlier ranks are
+not removed from Good Touch merely because the proposed route would complete
+them. The full identity domain and actual public Trash facts remain intact.
+The giver keeps original self-knowledge and existing identity-witness requirements.
+Permission to play an ambiguous card does not identify it, and a proposed focus
+identity or response cannot supply its own independent justification.
+This uses the existing four prerequisite stages and conditioned knowledge, with
+no additional solver, matching job or history traversal. Resolved meanings feed
+the unchanged canonical snapshot path.
+
 **Established connecting evidence**:
 Permission for an original Play interpretation to establish its connecting
 assumptions. Admission qualifies this separately from receiver compatibility.

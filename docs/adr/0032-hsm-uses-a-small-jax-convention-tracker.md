@@ -100,10 +100,11 @@ reservations without erasing side history. One public singleton-count reduction
 withdraws inconsistent rejected promises locally; it is not another propagation
 pass. Candidate literals filter the existing overlay against already-computed
 Grounded support, without another chronological traversal or matching job.
-Unsupported connection geometry remains explicit uncertainty, including possible
-response priority, and creates no definite duty. Public reveals and Stable Card
-IDs continue to govern departures and replacements. Independent mistaken ordinary
-plays can veto response attribution but cannot confirm connecting assumptions.
+Unsupported connection geometry that passes admission remains explicit
+uncertainty, including possible response priority, and creates no definite duty.
+Public reveals and Stable Card IDs continue to govern departures and replacements.
+Independent mistaken ordinary plays can veto response attribution but cannot
+confirm connecting assumptions.
 
 Within one clue, a response is semantically ready only when every compatible
 alternative prescribes it. A Prompt in a Play alternative cannot grant permission
@@ -220,6 +221,97 @@ Literal Grounded remains separate.
 
 ## Connections, responses and lifecycle
 
+An eligible named Save takes precedence over a new Prompt, Finesse or unresolved
+connecting demand for the same focus identity in each observer's information
+scope. Build Save alternatives first, then admit a saved identity's Play route
+only when every active prerequisite qualifies for the existing Play role. An
+immediate Play has no prerequisites; inactive stage padding imposes no condition.
+Existing Play dependencies remain eligible without an additional independent
+identity guarantee. Preserve ordinary Play/Save ambiguity across identities and
+earlier independent Prompt/Finesse obligations. The broader Save Principle
+protection flag does not control connection admission.
+
+Original ordinary permission and compatible prior Play/Finesse permissions
+remain the default. Extend these permissions only when resolving a connection
+for an exact focus identity with an eligible named Save. Such a route may use
+the recipient's complete independent support after the actual clue, including
+positive and negative literal deductions from the existing conditioning
+calculation. The giver's visible identity or an assumed focus identity cannot
+supply the owner's permission.
+
+Traverse the existing four prerequisite stages in order. Keep an ordinary
+prefix; a Prompt or missing supplier cannot justify promoting a later card.
+Within that prefix, recipient-owned cards may use their post-clue ordinary
+permission. Once a chosen recipient supplier newly qualifies, later ordinary
+dependencies in other hands may complete the route. An unrelated possible card
+cannot provide this extension to another selected supplier window. Non-Save
+routes retain the original supplier-classification policy.
+
+For each stage, advance only its colour through the route's earlier ranks;
+other colours retain their current public playable ranks. The complete supported
+domain, or the existing qualified Good Touch domain restricted by that support,
+must be playable there. Do not remove earlier ranks from Good Touch merely
+because the proposed route would complete them. Preserve the full identity
+domain and actual public Trash facts.
+
+Keep the giver's original self-knowledge, compatible prior Play/Finesse
+permissions and existing identity witnesses. Knowing that `{G3,B3}` will be
+playable after G2 does not prove which Three it is. The stage frontier never
+changes a hidden supplier's identity certificate. Existing candidate eligibility,
+Prompt ordering, focus exclusion and one-use original-card consumption remain
+in force. The ordered traversal retains the same four stages and five focus
+alternatives, using existing conditioned support. It adds no solver, inference
+pass, matching job, history traversal or search dimension.
+
+Apply this decision once in the shared connection builder before lower-focus
+fallback, safety checks and qualification. Exclude rejected routes from both
+valid and structurally possible alternatives, so they cannot reserve suppliers,
+contribute unsafe or completion evidence, or return as unresolved connections.
+They enter no retained records and cannot revive when a Save retires. This is a
+fixed reduction over the existing five alternatives and four prerequisite stages;
+it adds no matching jobs, propagation passes, retained fields or snapshot paths.
+
+After connection safety and qualification, preserve existing ordinary Play/Save
+overlaps. Resolving a new Save conflict can replace its Save meaning only when
+the chosen recipient supplier needed the post-clue permission extension, and
+every active prerequisite has both ordinary permission and an independent
+matching supplier certificate in that information scope. An already established
+connection does not trigger normalization of the Save label. Apply this rule
+uniformly across Five, Two and Critical Saves. A merely possible ordinary
+connection preserves the same-identity Save alternative:
+an unknown playable One does not guarantee the colour needed by a saved Two,
+as documented in [2 Save, Question 2](../h-group/2-save.md#the-2-save-question-2).
+Actual clue deductions can establish a matching supplier; an assumed focus or
+connector identity cannot. Reuse the existing per-stage independence flags to
+identify certified routes. For recipient-owned suppliers, also require the
+existing identity-witness predicate to certify the matching identity from the
+recipient's complete actual-clue-conditioned knowledge, using actual public
+Trash and existing useful-copy guarantees. The giver's visible physical card
+does not supply that recipient certificate or eliminate the recipient's Save
+uncertainty. When copies are alternatives, the same original must provide both
+independence and the matching identity certificate. An unconditional unknown
+copy cannot borrow identity evidence from another conditional copy. This adds
+no inference pass or retained field.
+
+For a newly resolved and certified ordinary route, retire the overlapping Save's
+named role with the existing retirement flag and remove its identity from the
+resolved Save mask.
+Keep the Save alternative alive as independent factual identity evidence and a
+counterexample to connecting assumptions. Deleting that alternative would make
+an optional connector seem necessary, and could erase the saved focus when a
+hypothetical supplier is later revealed as another identity. Existing focus
+touch evidence and original-card lifecycle rules continue to apply.
+
+Resolve these meanings once in the shared clue interpretation. Provisional Save
+eligibility remains available for factual clue checks and protection: an
+uncertified conditional Play must not invalidate an otherwise justified Save
+clue. This reuses the existing distinction between a role and its retained
+evidence, with no new retained state fields or inference pass. Prospective
+catalogues, selected records, beliefs and canonical diagnostics consume the
+resolved meanings from that same interpretation. Do not rerun admission or
+rewrite earlier independent records; existing accepted-focus replacement and
+retirement govern their lifecycle.
+
 Within one clue's four prerequisite stages, any eligible sequence of ordinary
 Prompts is permitted. One new forward Finesse is permitted only when every other
 prerequisite is an independently established Play. A new Prompt cannot be mixed
@@ -245,7 +337,8 @@ guarantees but lack the required named permission. Preserve the original Prompt
 window and order. This guard uses useful-copy guarantees, not Good Touch, and
 establishes no new identity proof.
 
-Missing or incompatible original permission permits the ordinary Prompt reading.
+For identities not excluded by Save precedence, a supplier lacking ordinary
+permission or a compatible prior Play/Finesse permits the ordinary Prompt reading.
 A safe original Prompt attempt carries its available-rank word into the next
 stage: Blue2 before Red2 can enable Blue3 before Red3, while a crossed Green3
 cannot borrow that advance. Admission, scope support and independent supplier
@@ -264,8 +357,8 @@ separate from proof that an identity holds unconditionally.
 Each existing connection alternative temporarily marks hidden Prompt stages
 that still require a new useful-copy assumption. When an observer models another
 receiver, build Save alternatives before qualifying connections and reuse those
-calculations. Independently supported routes and the observer-visible
-actual-focus route supply explanations after existing safety checks. Another
+calculations. Admitted routes with independent support or the observer-visible
+actual focus supply explanations after existing safety checks. Another
 hypothetical route may establish a new hidden
 Prompt only when every applicable actual-focus explanation requires the same
 original response prefix. Compare required identities, roles, conditional flags

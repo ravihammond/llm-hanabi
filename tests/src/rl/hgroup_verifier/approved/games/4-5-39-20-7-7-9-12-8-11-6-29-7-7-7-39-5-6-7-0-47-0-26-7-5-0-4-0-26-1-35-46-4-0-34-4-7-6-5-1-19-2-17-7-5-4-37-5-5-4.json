@@ -189682,7 +189682,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -189696,9 +189696,6 @@
             "immediate_play": [
               "G5",
               "B5"
-            ],
-            "delayed_play": [
-              "Y5"
             ],
             "five_save": [
               "Y5"

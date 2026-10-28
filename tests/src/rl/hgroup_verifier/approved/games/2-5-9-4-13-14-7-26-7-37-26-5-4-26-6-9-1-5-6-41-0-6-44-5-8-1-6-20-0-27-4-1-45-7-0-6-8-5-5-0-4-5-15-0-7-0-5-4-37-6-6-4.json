@@ -4354,19 +4354,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": true,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "Y2"
-            ],
             "two_save": [
               "R2",
               "Y2",
@@ -9514,7 +9511,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
@@ -9525,7 +9522,6 @@
           "minimum_value": false,
           "meaning_identities": {
             "delayed_play": [
-              "R2",
               "Y2"
             ],
             "two_save": [
@@ -14037,7 +14033,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -14049,9 +14045,6 @@
           "meaning_identities": {
             "immediate_play": [
               "Y2"
-            ],
-            "delayed_play": [
-              "R2"
             ],
             "two_save": [
               "R2"
@@ -23911,7 +23904,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
@@ -23922,8 +23915,7 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "R2",
-              "W2"
+              "R2"
             ],
             "two_save": [
               "G2",
@@ -53798,9 +53790,7 @@
                   "G5",
                   "B5"
                 ],
-                "play": [
-                  "Y5"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [
@@ -117221,19 +117211,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G2"
-            ],
             "critical_save": [
               "G2"
             ]
@@ -121644,19 +121631,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G2"
-            ],
             "critical_save": [
               "G2"
             ]
@@ -123256,7 +123240,9 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "G1"
+                ],
                 "prompt": [],
                 "finesse": []
               },
@@ -127689,7 +127675,9 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "G1"
+                ],
                 "prompt": [],
                 "finesse": []
               },

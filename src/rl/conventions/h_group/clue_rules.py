@@ -752,8 +752,40 @@ def _receiver_save_sources(context):
     return _card_words(selected)
 
 
+def _prefer_ordinary_plays(saved, connected):
+    """Resolve new focus meanings after retaining factual Save justification.
+
+    Args:
+        saved: Provisional named Save eligibility used by factual clue checks.
+        connected: Safe, qualified connections in the same observer scopes.
+
+    Returns:
+        Save meanings with newly resolved ordinary identities retired.
+    """
+    # The builder resolves only newly established recipient dependencies. Old
+    # overlaps and unknown connectors of a different colour retain their Saves.
+    words = connected.established_masks
+    # Retire the named Save, not its independent identity evidence. Its original
+    # alternative still prevents a conditional Play from identifying suppliers
+    # or erasing the protected identity when a possible connector proves wrong.
+    retired = saved.routes.retired | ((saved.routes.identity_masks & words[..., None]) != 0)
+    return saved._replace(routes=saved.routes.replace(retired=retired), masks=saved.masks & ~words)
+
+
 def _interpret(state, authority, clue, topology, prepared, original_ready):
-    """Run the same bounded clue rules for selected and hypothetical questions."""
+    """Run the same bounded clue rules for selected and hypothetical questions.
+
+    Args:
+        state: Original tracker records and current observer knowledge.
+        authority: Matching physical boundary, read through masked scopes.
+        clue: Decoded actual or prospective public clue.
+        topology: Static standard game dimensions.
+        prepared: Existing shared inference context for this operation.
+        original_ready: Frozen pre-clue permissions and priority facts.
+
+    Returns:
+        One interpretation containing factual checks and resolved meanings.
+    """
     # Permission and duplicate facts remain those of the shared original bank.
     context = _context(state, authority, clue, topology, prepared, original_ready)
     state = state.replace(ready=context.ready)
@@ -773,6 +805,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     touch = _complete_touch(context, connected, touch)
     classification, trusted, judgement = _classification(state, authority, context, connected,
                                                           saved, touch, original_ready)
+    saved = _prefer_ordinary_plays(saved, connected)
     return Interpretation(context, touch, connected, saved, classification, trusted,
                            _minimum_value(context, connected, touch), judgement)
 

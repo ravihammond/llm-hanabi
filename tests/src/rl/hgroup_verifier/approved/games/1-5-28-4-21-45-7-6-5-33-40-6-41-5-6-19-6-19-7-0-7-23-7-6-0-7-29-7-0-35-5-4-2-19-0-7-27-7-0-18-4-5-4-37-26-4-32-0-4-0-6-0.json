@@ -96191,7 +96191,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -96202,8 +96202,7 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G5",
-              "W5"
+              "G5"
             ],
             "five_save": [
               "R5",
@@ -119509,7 +119508,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -119520,8 +119519,7 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G5",
-              "W5"
+              "G5"
             ],
             "five_save": [
               "G5",
@@ -165849,7 +165847,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -165861,9 +165859,6 @@
           "meaning_identities": {
             "immediate_play": [
               "G5"
-            ],
-            "delayed_play": [
-              "B5"
             ],
             "five_save": [
               "B5"

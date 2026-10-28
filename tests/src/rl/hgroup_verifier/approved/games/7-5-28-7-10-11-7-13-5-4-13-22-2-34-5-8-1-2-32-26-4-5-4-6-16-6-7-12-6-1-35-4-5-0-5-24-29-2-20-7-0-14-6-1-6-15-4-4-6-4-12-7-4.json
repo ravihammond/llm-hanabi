@@ -4049,19 +4049,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": true,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "Y2"
-            ],
             "two_save": [
               "R2",
               "Y2",
@@ -4393,20 +4390,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": true,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "Y2",
-              "G2"
-            ],
             "two_save": [
               "R2",
               "Y2",
@@ -19420,7 +19413,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
@@ -19435,8 +19428,7 @@
             ],
             "delayed_play": [
               "R2",
-              "G2",
-              "W2"
+              "G2"
             ],
             "two_save": [
               "W2",

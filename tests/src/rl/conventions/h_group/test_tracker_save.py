@@ -34,15 +34,15 @@ def test_unclued_finesse_candidate_preserves_two_save(action, two_save):
     blind = action_diagnostics.ACTION_FACT_NAMES.index("finesse_route")
     assert diagnostic.focus_card_ids.tolist() == [[10]]
     assert diagnostic.facts[..., save].tolist() == [two_save]
-    if not two_save:
-        assert diagnostic.facts[..., blind].tolist() == [True]
+    assert diagnostic.facts[..., blind].tolist() == [not two_save]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]
     assert verdict.capacity_overflow.tolist() == [False]
     assert verdict.unresolved.tolist() == [False]
 
     # The selected clue retains that same meaning on original focus ID10.
-    # A recognized connection and a Save remain independent alternatives.
+    # A rank Save excludes the new blind response; the color clue still earns
+    # its original finesse because it supplies no named Save interpretation.
     selected = scenario.advance(action)
     assert selected.follows.tolist() == [True]
     assert selected.violations.tolist() == [False]
@@ -51,6 +51,9 @@ def test_unclued_finesse_candidate_preserves_two_save(action, two_save):
     assert int(scenario.state.hand_card_ids[0, 2, 0]) == 10
     saved = int(scenario.state.ready.role_masks[0, 0, 2, 0, 4])
     assert bool(saved & (1 << 21)) is two_save
+    if two_save:
+        routes = scenario.state.clues.play_routes
+        assert not bool((routes.alive[..., None] & (routes.stage_roles == 3)).any())
     if not two_save:
         routes = scenario.state.clues.play_routes
         blue_two = routes.alive[0, 0, 0] & (routes.identities[0, 0, 0] == 21)

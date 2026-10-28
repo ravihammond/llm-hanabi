@@ -33991,9 +33991,7 @@
                   "Y5",
                   "G5"
                 ],
-                "play": [
-                  "Y5"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [
@@ -75736,9 +75734,7 @@
                   "G5",
                   "B5"
                 ],
-                "play": [
-                  "Y5"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [
@@ -98630,9 +98626,7 @@
                   "G5",
                   "B5"
                 ],
-                "play": [
-                  "Y5"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [
@@ -98646,9 +98640,7 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "Y5"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
@@ -143331,7 +143323,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -143349,7 +143341,6 @@
               "G4"
             ],
             "critical_save": [
-              "G4",
               "B4"
             ]
           }
@@ -147518,7 +147509,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -147536,7 +147527,6 @@
               "G4"
             ],
             "critical_save": [
-              "G4",
               "B4"
             ]
           }
@@ -165561,7 +165551,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
@@ -165579,7 +165569,6 @@
               "G4"
             ],
             "critical_save": [
-              "G4",
               "B4"
             ]
           }
@@ -173773,7 +173762,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
@@ -173792,7 +173781,6 @@
               "W4"
             ],
             "critical_save": [
-              "G4",
               "B4"
             ]
           }
@@ -174121,7 +174109,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -174133,7 +174121,6 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G4",
               "W4"
             ],
             "critical_save": [
@@ -178128,7 +178115,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
@@ -178146,7 +178133,6 @@
               "G4"
             ],
             "critical_save": [
-              "G4",
               "B4"
             ]
           }
@@ -178475,7 +178461,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -178487,7 +178473,6 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G4",
               "W4"
             ],
             "critical_save": [
@@ -179182,7 +179167,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -179194,7 +179179,6 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G4",
               "W4"
             ],
             "critical_save": [
@@ -204490,8 +204474,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
-          "prompt_route": true,
+          "direct_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -204499,13 +204483,10 @@
           "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
-          "critical_save_meaning": true,
+          "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "G4"
-            ],
-            "critical_save": [
               "G4"
             ]
           }
@@ -205935,7 +205916,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": true,
+          "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -226921,9 +226902,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -226933,9 +226914,8 @@
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "B3",
-              "B4"
+            "immediate_play": [
+              "B3"
             ],
             "critical_save": [
               "B4"

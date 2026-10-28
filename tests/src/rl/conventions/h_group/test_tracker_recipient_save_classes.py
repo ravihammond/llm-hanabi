@@ -65,17 +65,18 @@ def _critical_boundary(color):
         hands = {0: (5, 10, 3, 0, 4), 1: (6, 11, 8, 7, 12),
                  2: (7, 12, 6, 11, 16)}
         draws = (10, 17, 21, 15, 22, 24, 20)
-        # Six successful plays leave the token bank full. Only future-Five
-        # clues spend tokens before the real discard, preserving prerequisites.
-        history = (5,) * 6 + (29, 29, 24, 0, 29, 24)
+        # Spend tokens before building the stacks: Cathy learns her Threes,
+        # then both leave through real plays. After R4 departs, Rank1 fillers
+        # touch only immediate or trash identities, without requesting Fours.
+        history = (27, 29, 24) + (5,) * 6 + (0, 25, 20)
     scenario = scenario_support.Scenario(3, hands, draws=draws)
     for action in history:
         setup = scenario.advance(action)
         assert setup.capacity_overflow.tolist() == [False]
         assert setup.unresolved.tolist() == [False]
 
-    # Rank5 fillers touch only future fives. They cannot offer any predecessor
-    # for R2 or R4 and never mark Bob's surviving original focus.
+    # The real plays and discard establish each public prerequisite. Setup
+    # clues leave Bob's surviving original focus unmarked in both cases.
     board = [1, 0, 0, 0, 0] if color else [0, 3, 3, 0, 0]
     assert scenario.authority.fireworks.sum(axis=-1).tolist() == [board]
     assert int(scenario.authority.discard_pile.sum(axis=1)[0, 0, 3]) == 1

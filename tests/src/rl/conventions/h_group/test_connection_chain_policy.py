@@ -112,11 +112,12 @@ def _chain(kinds, observer=0):
     return values
 
 
-def _build(values):
+def _build(values, saved=0):
     """Pass explicit premises through the same shared builder used by clues.
 
     Args:
         values: One original observer's component input fields.
+        saved: Independently admitted named Save identities for this observer.
 
     Returns:
         Actual original routes and recognition from the production builder.
@@ -125,7 +126,106 @@ def _build(values):
     inputs = connection_rules.Inputs(**{
         name: jnp.asarray(value)[None, None] for name, value in values.items()
     })
-    return connection_rules.build(inputs)
+    return connection_rules.build(inputs, jnp.asarray([[saved]], jnp.uint32))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("kinds", "saved"), (("P", 4), ("F", 4), ("PPP", 16), ("EP", 8)),
+    ids=("prompt", "finesse", "prompt-chain", "play-then-prompt"),
+)
+def test_named_save_does_not_create_a_new_connection(kinds, saved):
+    """Keep a saved focus from asking any observer for a new connection.
+
+    Args:
+        kinds: Existing Play, new Prompt or blind supplier premises.
+        saved: Independently admitted future Red Save identity.
+    """
+    # Every observer reads the same original suppliers. A saved focus may keep
+    # its old dependencies, but cannot ask these cards for a new response.
+    for observer in range(5):
+        result = _build(_chain(kinds, observer), saved=saved)
+        assert int(result.play_masks[0, 0]) == 0
+        assert int(result.recognized_masks[0, 0]) == 0
+        assert int(result.unresolved_masks[0, 0]) == 0
+        assert int(result.unsafe_masks[0, 0]) == 0
+        assert int(result.completed_masks[0, 0]) == 0
+
+
+@pytest.mark.jax
+def test_named_save_does_not_leave_an_unresolved_blind_connection():
+    """Reject a saved R3's unknown R2 demand without inventing a supplier."""
+    # Bob has a blind window but its visible Y2 cannot supply R2. Without a
+    # Save this is unresolved geometry; the Save removes the connecting demand.
+    values = _chain("F")
+    _card(values, 7, 6, (1 << 25) - 1)
+    possible = _build(values)
+    assert int(possible.unresolved_masks[0, 0]) == 4
+
+    saved = _build(values, saved=4)
+    assert int(saved.unresolved_masks[0, 0]) == 0
+    assert int(saved.play_masks[0, 0]) == 0
+    assert int(saved.unsafe_masks[0, 0]) == 0
+    assert int(saved.completed_masks[0, 0]) == 0
+
+
+@pytest.mark.jax
+def test_saved_higher_focus_cannot_lend_a_finesse_to_the_immediate_focus():
+    """Keep immediate R2 without the removed saved R3's conditional window."""
+    # A color clue leaves the recipient's R2/R3 ambiguity intact. Only the
+    # higher identity is saved, so the ordinary lower Play must remain usable.
+    values = _chain("F")
+    values["kind"] = np.int32(0)
+    values["domain"] = np.uint32(6)
+    values["support"][16] = values["conditioned"][16] = 6
+    result = _build(values, saved=4)
+    assert int(result.play_masks[0, 0]) == 2
+    assert int(result.unresolved_masks[0, 0]) == 0
+    live_roles = result.routes.alive[..., None] & (result.routes.stage_roles != 0)
+    assert not bool(live_roles.any())
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("kinds", ("", "E", "EEE"), ids=("immediate", "play", "plays"))
+def test_save_precedence_preserves_existing_play_dependencies(kinds):
+    """Keep an ordinary Play despite protection on its own or another identity.
+
+    Args:
+        kinds: Established dependencies preceding the focused Red identity.
+    """
+    # Role-one stages and inactive padding ask for no new response. The empty
+    # chain instead checks immediate R2 beside an independently saved R3.
+    values = _chain(kinds)
+    saved = 4 if not kinds else int(values["domain"])
+    result = _build(values, saved=saved)
+    assert int(result.play_masks[0, 0]) == int(values["domain"])
+    assert int(result.recognized_masks[0, 0]) == int(values["domain"])
+    assert int(result.unresolved_masks[0, 0]) == 0
+
+
+@pytest.mark.jax
+def test_saved_identity_preserves_another_identitys_finesse():
+    """Retain the R3 finesse when only the receiver's Y3 possibility is saved."""
+    # The same rank clue can mean R3 or Y3. Its Yellow Save must not decide
+    # which color the receiver holds or erase the separate Red connection.
+    values = _chain("F")
+    values["domain"] = np.uint32(132)
+    values["support"][16] = values["conditioned"][16] = 132
+    result = _build(values, saved=128)
+    assert int(result.play_masks[0, 0]) == 4
+    assert bool((result.routes.alive[..., None] & (result.routes.stage_roles == 3)).any())
+
+
+@pytest.mark.jax
+def test_saved_focus_preserves_a_conditioned_existing_play():
+    """Keep Bob's old R2 Play possibility without requiring identity certainty."""
+    # Bob's rank clue leaves other Twos possible, but he already holds an R2
+    # Play alternative. Reusing it for a saved R3 creates no new Prompt duty.
+    values = _chain("E", observer=1)
+    _card(values, 4, 1, _rank_word(2), protected=True, prior_role=0)
+    result = _build(values, saved=4)
+    assert int(result.play_masks[0, 0]) == 4
+    assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 0, 0, 0]
 
 
 @pytest.mark.jax
@@ -385,3 +485,80 @@ def test_old_waiting_finesse_can_be_reused_beside_one_new_finesse():
     assert not bool(values["ready"][8].any())
 
     _assert_route(_build(values), 5, (1, 1, 3, 0), (4, 8, 15))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "recipient_known, other_independent, expected",
+    ((False, False, 0), (False, True, 4), (True, False, 4)),
+    ids=("split-certificates", "independent-other-copy", "known-recipient-copy"),
+)
+def test_shared_play_keeps_both_certificates_on_the_same_original(
+    recipient_known, other_independent, expected,
+):
+    """Retire a Save only when one original supplies both required certificates.
+
+    Args:
+        recipient_known: Whether the recipient knows their own Red Two.
+        other_independent: Whether another owner's Red Two is unconditional.
+        expected: Focus identities whose Save meaning may be retired.
+    """
+    # The Three clue resolves an older Red One/Three to One. Both candidate
+    # Twos then become playable without revealing the recipient's Two colour.
+    values = _empty_facts(3)
+    values["heights"] = np.asarray((0, 1, 0, 0, 0), np.int32)
+    values["playable"] = np.uint32(sum(1 << i for i in (0, 6, 10, 15, 20)))
+    values["dead"] = np.uint32(1 << 5)
+    _card(values, 18, 0, (1 << 0) | (1 << 2), protected=True)
+    values["conditioned"][18] = np.uint32(1 << 0)
+    _card(values, 17, 1, 2 if recipient_known else 66, protected=True)
+    _card(values, 4, 1, 2, protected=True, prior_role=0)
+    values["conditions"][4] = not other_independent
+    values["restriction"][16:20] = np.uint32(((1 << 25) - 1) & ~_rank_word(3))
+    values["restriction"][16] = np.uint32(_rank_word(3))
+
+    # The uncertain recipient copy cannot lend its independence to the other
+    # copy's identity certificate. Either complete certificate suffices alone.
+    result = _build(values, saved=4)
+    assert int(result.play_masks[0, 0]) == 4
+    assert int(result.recognized_masks[0, 0]) == 4
+    assert int(result.established_masks[0, 0]) == expected
+    assert int(result.unsafe_masks[0, 0]) == 0
+    assert int(result.unresolved_masks[0, 0]) == 0
+    assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 1, 0, 0]
+    assert result.routes.candidate_ids[0, 0, 0, 0].tolist() == [18, -1, -1, -1, -1]
+    assert result.routes.candidate_ids[0, 0, 0, 1].tolist() == [17, 4, -1, -1, -1]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("old_copy_present", (True, False),
+                         ids=("already-ordinary", "recipient-refinement-needed"))
+def test_recipient_refinement_does_not_replace_an_existing_ordinary_save_overlap(
+    old_copy_present,
+):
+    """Keep an existing Save overlap when an old supplier already explains it.
+
+    Args:
+        old_copy_present: Retain the original established outside Red Three.
+    """
+    # Red Two and Red Three already explain the saved Red Four. The actual
+    # Four clue also tells the recipient their older Red Three/Four is Three.
+    values = _chain("EE")
+    _card(values, 17, 2, (1 << 2) | (1 << 3), protected=True)
+    values["conditioned"][17] = np.uint32(1 << 2)
+    values["restriction"][16:20] = np.uint32(((1 << 25) - 1) & ~_rank_word(4))
+    values["restriction"][16] = np.uint32(_rank_word(4))
+    if not old_copy_present:
+        _remove_card(values, 8)
+
+    # A newly understood extra copy is not a newly necessary dependency. Only
+    # removing the old Three makes this recipient deduction resolve the Save.
+    result = _build(values, saved=8)
+    assert int(result.play_masks[0, 0]) == 8
+    assert int(result.recognized_masks[0, 0]) == 8
+    assert int(result.established_masks[0, 0]) == (0 if old_copy_present else 8)
+    assert int(result.unsafe_masks[0, 0]) == 0
+    assert int(result.unresolved_masks[0, 0]) == 0
+    assert result.routes.stage_roles[0, 0, 0].tolist() == [1, 1, 0, 0]
+    expected = [17, 8, -1, -1, -1] if old_copy_present else [17, -1, -1, -1, -1]
+    assert result.routes.candidate_ids[0, 0, 0, 1].tolist() == expected

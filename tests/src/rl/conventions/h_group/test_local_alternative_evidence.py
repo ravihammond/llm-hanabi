@@ -154,7 +154,7 @@ def _assert_old_supplier_reuse(game, context, clue, facts, identity, word):
     """
     # A real existing Play stage uses the old card rather than making another
     # useful promise. Check the producer's complete local safety contract.
-    proposals = tuple(connection_rules._lane(facts, jnp.int32(value))
+    proposals = tuple(connection_rules._lane(facts, jnp.int32(value), jnp.uint32(0))
                       for value in (1, 6))
     natural = proposals[(identity == 6)]
     assert bool(natural.valid)
@@ -266,12 +266,13 @@ def test_known_original_play_cannot_manufacture_a_prompt_on_the_other_copy():
     # Two physical R1s can coexist. Only the already protected original may
     # supply this Prompt/Play lookup, and its known play permission determines
     # the role. The untouched second copy is absent from every candidate slot.
-    supplier = connection_rules._clued_supplier(facts, jnp.int32(0), jnp.int32(1))
+    supplier = connection_rules._clued_supplier(
+        facts, jnp.int32(0), connection_rules._established(facts))
     assert int(supplier.role) == 1
     assert supplier.candidates.tolist() == [1, -1, -1, -1, -1]
     assert bool(supplier.independent) and bool(supplier.giver_valid)
     assert not bool(supplier.conditional)
-    lane = connection_rules._lane(facts, jnp.int32(1))
+    lane = connection_rules._lane(facts, jnp.int32(1), jnp.uint32(0))
     assert bool(lane.valid)
     assert lane.roles.tolist() == [1, 0, 0, 0]
     assert not bool(jnp.any(lane.roles == 2))

@@ -105061,8 +105061,7 @@
                 ],
                 "play": [
                   "G3",
-                  "W3",
-                  "B3"
+                  "W3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -107118,12 +107117,12 @@
         {
           "action_id": 16,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -107138,11 +107137,11 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -107170,22 +107169,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
-          "play_meaning": true,
+          "save_principle": false,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 17,
@@ -108454,12 +108448,12 @@
         {
           "action_id": 36,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -108474,11 +108468,11 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -108506,25 +108500,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
-          "play_meaning": true,
+          "save_principle": false,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
-          "critical_save_meaning": true,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "W4"
-            ],
-            "critical_save": [
-              "G4"
-            ]
-          }
+          "critical_save_meaning": false,
+          "minimum_value": true
         },
         {
           "action_id": 37,
