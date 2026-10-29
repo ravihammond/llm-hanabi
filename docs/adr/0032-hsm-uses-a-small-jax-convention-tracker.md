@@ -89,8 +89,8 @@ independent: a duplicate can retain its Play, Prompt or Finesse meaning.
 Game-legal rejected clues can also retain compatible interpretations under
 `interpreted`; `accepted` remains the factual-evidence gate. One small receiver
 overlay is reduced during the existing final group projection, outside the four
-deduction rounds. It retains current focus meanings, independent side
-beliefs and uncertainty. A shared decision accessor supplies perceived support,
+deduction rounds. It retains current focus meanings and independent side
+beliefs as ordinary identity sets. A shared decision accessor supplies perceived support,
 Good Touch, protection and readiness to action rules and canonical inspection.
 It never supplies matching restrictions, supplier certificates or copy guarantees.
 
@@ -100,8 +100,27 @@ reservations without erasing side history. One public singleton-count reduction
 withdraws inconsistent rejected promises locally; it is not another propagation
 pass. Candidate literals filter the existing overlay against already-computed
 Grounded support, without another chronological traversal or matching job.
-Unsupported connection geometry that passes admission remains explicit
-uncertainty, including possible response priority, and creates no definite duty.
+Unsupported connection geometry supplies no new named meaning or speculative
+response priority. Coherent retained connections continue through the existing
+readiness rules. Conflicting rejected promises withdraw their dependent
+permissions and reservations locally, preserving independent side knowledge and
+older duties. Empty conventional interpretations use independent support or the
+already-computed Grounded fallback; they do not make action decisions incomplete.
+Independent singleton Good Touch beliefs on other cards in the same owner hand
+also account for identities in rejected interpretations. Remove those identities
+from the receiver's new meanings; withdraw an empty meaning normally. Preserve
+the target's independent useful beliefs so competing promises cannot make each
+other expendable. The shared decision accessor recognizes a card as discardable
+when every remaining possibility is Trash, Duplicated or accounted for this way.
+Only positive literal clue history enables this additional belief-based discard
+reason. Untouched cards keep ordinary physical-copy reasoning; a clued card
+needs no surviving receiver interpretation to qualify for the fallback.
+This belief judgment neither removes Grounded identities nor labels a sole
+remaining copy Duplicated. Sources exclude receiver-derived meanings and the
+target itself. Existing hand reductions compute coverage without another
+matching job, inference pass or stored field, and current facts automatically
+release it after corrections or departures.
+Every game-legal clue still applies positive and negative literal information.
 Public reveals and Stable Card IDs continue to govern departures and replacements.
 Independent mistaken ordinary plays can veto response attribution but cannot
 confirm connecting assumptions.
@@ -458,6 +477,13 @@ remains recorded, dead roles retire through the shared lifecycle, and ordinary
 copy counts still reject physically impossible identities.
 
 ## Touch and Save rules
+
+Ordinary physical-copy guards remain in force. A sole remaining identity cannot
+be classified as a duplicate of another card; independent evidence can exclude
+it from the target, otherwise it remains physically possible. Rejected-clue
+fallback uses existing mask reductions, record visits and deduction passes
+without another matching job or solver. Capture, full verification, profiler
+presentation and live consumers retain the same canonical snapshot.
 
 Good Touch and Save Principle retain separate raw evidence. A necessary Save
 exception permits an otherwise valid protective clue despite side Bad Touch,

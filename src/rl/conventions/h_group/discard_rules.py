@@ -61,22 +61,21 @@ def actor_facts(state, authority):
     games = jnp.arange(state.hand_card_ids.shape[0])
     actors = jnp.argmax(authority.cur_player_idx, axis=-1)
     observers = jnp.arange(state.early_game.shape[1])
+    cards = state.hand_card_ids[games, actors]
+    occupied = cards >= 0
+    positive = state.literal_positive[games[:, None], jnp.maximum(cards, 0)] & occupied
     acting = jax.tree.map(lambda value: value[games[:, None], observers, actors[:, None]],
                           state.ready)
     decisions = receiver_decisions.current(
         acting, card_rules.dead_mask(authority), card_rules.playable_mask(authority),
-        card_rules.remaining_copies(authority))
+        card_rules.remaining_copies(authority), clued=positive[:, None])
     support = decisions.support_masks
-    duplicate = decisions.duplicated_masks
-    cards = state.hand_card_ids[games, actors]
-    occupied = cards >= 0
-    positive = state.literal_positive[games[:, None], jnp.maximum(cards, 0)]
     slots = jnp.arange(cards.shape[-1])
     first = jnp.min(jnp.where(occupied & ~positive, slots, cards.shape[-1]), axis=-1)
     chop = (slots == first[:, None]) & occupied
     dead = card_rules.dead_mask(authority)[:, None, None]
     trash = _contained(support, dead) & occupied[:, None]
-    known = _contained(support, dead | duplicate) & occupied[:, None]
+    known = decisions.known_trash & occupied[:, None]
 
     # Duplicates have independent permission. Ordinary public Trash keeps its
     # original order, and Chop is available only when no public Trash remains.

@@ -245,9 +245,12 @@ def _collect_tile(state, authority, topology):
     playable = card_rules.playable_mask(authority)[:, None, None]
     roles, ready = role_projection.finish(roles, ready, facts.support_masks,
                                           facts.good_touch_masks, playable, dead)
+    cards = state.hand_card_ids
+    clued = state.literal_positive[games[:, None, None], jnp.maximum(cards, 0)]
+    clued &= cards >= 0
     decisions = receiver_decisions.current(
         facts.replace(role_masks=roles, ready_masks=ready), dead[:, 0, 0], playable[:, 0, 0],
-        card_rules.remaining_copies(authority))
+        card_rules.remaining_copies(authority), clued=clued)
     roles, ready = decisions.role_masks, decisions.ready_masks
 
     # Shared matching and supplier calculations already produced the cached
@@ -255,11 +258,7 @@ def _collect_tile(state, authority, topology):
     observed = knowledge.observed_self(context, state.clues).masks
     observed = observed[:, 0].reshape(state.hand_card_ids.shape)
     trash = facts.grounded_masks & dead
-    known = (decisions.support_masks != 0)
-    known &= (decisions.support_masks & ~(trash | decisions.duplicated_masks)) == 0
-    cards = state.hand_card_ids
-    clued = state.literal_positive[games[:, None, None], jnp.maximum(cards, 0)]
-    clued &= cards >= 0
+    known = decisions.known_trash
     note = _compact_notes(decisions.support_masks, decisions.good_touch_masks, roles[..., 2],
                            observed, trash, decisions.duplicated_masks, clued)
     notes = jnp.concatenate((facts.grounded_masks[..., None],

@@ -256,9 +256,15 @@ def test_impossible_save_counts_withdraw_only_the_conflicting_beliefs():
         assert card["meanings"]["critical_save"] == []
         assert card["meanings"]["good_touch"] == []
         assert not card["known_trash"]
+        assert not card.get("unresolved_evidence")
 
     # Alice's independently clued W5 does not depend on either false promise.
     assert hands[0][0]["meanings"]["five_save"] == ["W5"]
+    assert not report.snapshot.get("unresolved_evidence")
+    for action in report.snapshot["actions"]:
+        if action["legal"]:
+            assert not action.get("unresolved", False)
+            assert not action.get("unresolved_evidence")
 
 
 @pytest.mark.jax

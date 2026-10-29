@@ -349,13 +349,13 @@ class ReceiverOverlay:
         focus_domains: Currently supported receiver focus words [B, O, P, H].
         focus_roles: Play, Five, Two, and Critical Save words [B, O, P, H, 4].
         side_beliefs: Independently retained side positivity [B, O, P, H].
-        uncertainty: Unresolved interpretation flags [B, O, P, H].
+        withdrawn: Contradictory focus assumptions withdrawn locally [B, O, P, H].
     """
 
     focus_domains: jax.Array
     focus_roles: jax.Array
     side_beliefs: jax.Array
-    uncertainty: jax.Array
+    withdrawn: jax.Array
 
 
 @struct.dataclass

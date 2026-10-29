@@ -516,8 +516,8 @@ def public_play_save_boundary():
         assert update.capacity_overflow.tolist() == [False]
         assert update.unresolved.tolist() == [False]
 
-    # All setup actions are physically legal; violating setup clues contribute
-    # only their literal information. The final source-learning clue must Follow.
+    # All setup actions are physically legal. This supplier has literal
+    # information but no established role; the final source-learning clue must Follow.
     supplier = int(scenario.state.hand_card_ids[0, 0, 3])
     focus = int(scenario.state.hand_card_ids[0, 0, 4])
     assert int(scenario.state.literal_masks[0, supplier]) == 7

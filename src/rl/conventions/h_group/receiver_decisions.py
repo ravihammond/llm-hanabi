@@ -9,7 +9,7 @@ from . import duplicates, provenance
 
 
 class DecisionFacts(NamedTuple):
-    """Describe perceived card permissions, never independent suppliers."""
+    """Describe receiver permissions and expendability, never physical suppliers."""
 
     support_masks: jax.Array
     good_touch_masks: jax.Array
@@ -19,28 +19,28 @@ class DecisionFacts(NamedTuple):
     condition_flags: jax.Array
     incomplete: jax.Array
     priority_incomplete: jax.Array
+    known_trash: jax.Array
 
 
 def possible_priority(facts):
-    """Read unresolved response priority without constructing card decisions.
+    """Keep unsupported receiver readings outside required response priority.
 
     Args:
         facts: Original ReadyFacts with optional receiver interpretations.
 
     Returns:
-        Incomplete priority flags on the existing observer/owner axes.
+        Complete priority flags on the existing observer/owner axes.
     """
-    # Missing geometry cannot certify the absence of a response obligation.
-    if facts.receiver is None:
-        return jnp.zeros(facts.support_masks.shape[:-1], jnp.bool_)
-    return jnp.any((facts.receiver.uncertainty & jnp.uint8(2)) != 0, axis=-1)
+    # Only established response roles impose a duty. A rejected interpretation
+    # does not create a speculative obligation for an intervening player.
+    return jnp.zeros(facts.support_masks.shape[:-1], jnp.bool_)
 
 
 def _other_reservations(words):
-    """Collect other focus reservations with two linear hand scans.
+    """Collect other cards' useful reservations with two linear hand scans.
 
     Args:
-        words: Unanimous useful focus identities with hand slots last.
+        words: Independently inferred useful identities with hand slots last.
 
     Returns:
         Reserved identities at each slot, excluding that slot's own promise.
@@ -55,29 +55,29 @@ def _other_reservations(words):
             | jnp.concatenate((after[..., 1:], empty), axis=-1))
 
 
-def _count_limits(facts, incomplete, remaining):
+def _count_limits(facts, withdrawn, remaining):
     """Check singleton assertions once against public remaining copies.
 
     Args:
         facts: Factual owner words and the separate receiver overlay.
-        incomplete: Existing uncertainty on those owner cards.
+        withdrawn: Focus assumptions already withdrawn on those owner cards.
         remaining: Public remaining counts [B, 25], or None for native callers.
 
     Returns:
         Conflicting rejected focuses and identities with no room for this card.
     """
-    # Each physical slot contributes at most once. An uncertain interpretation
+    # Each physical slot contributes at most once. A withdrawn interpretation
     # supplies no count premise; its independently prepared factual word stays.
     domain = facts.receiver.focus_domains
     if remaining is None:
-        return jnp.zeros_like(incomplete), jnp.zeros_like(domain)
-    asserted = jnp.where((domain != 0) & ~incomplete, domain, facts.support_masks)
+        return jnp.zeros_like(withdrawn), jnp.zeros_like(domain)
+    asserted = jnp.where((domain != 0) & ~withdrawn, domain, facts.support_masks)
     bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
     occupied = duplicates.singleton(asserted)[..., None] & ((asserted[..., None] & bits) != 0)
     count = jnp.sum(occupied, axis=-2, dtype=jnp.int32)
     capacity = remaining.reshape((remaining.shape[0],) + (1,) * (count.ndim - 2) + (25,))
     excess = provenance.union(jnp.where(count > capacity, bits, 0), -1)
-    conflict = ~incomplete & duplicates.singleton(domain) & ((domain & excess[..., None]) != 0)
+    conflict = ~withdrawn & duplicates.singleton(domain) & ((domain & excess[..., None]) != 0)
     # A known occupant already owns its copy. Every other candidate would need
     # one additional copy, rather than becoming a duplicate of the last one.
     demand = count[..., None, :] + (~occupied).astype(jnp.int32)
@@ -85,56 +85,131 @@ def _count_limits(facts, incomplete, remaining):
     return conflict, unavailable
 
 
-def _consistent_overlay(facts, remaining):
-    """Withdraw inconsistent rejected promises while preserving their history.
+def _withdraw(overlay, withdrawn):
+    """Release a rejected focus and its permissions without erasing side history.
 
     Args:
-        facts: Original factual and receiver packets for this boundary.
-        remaining: Optional public remaining-copy counts.
+        overlay: Current receiver focus and independent side interpretations.
+        withdrawn: Focus assumptions contradicted by the current calculation.
 
     Returns:
-        A temporary filtered overlay, decision uncertainty, and capacity limits.
+        Locally filtered meanings whose withdrawn focuses use factual support.
     """
-    # Existing unresolved interactions remain conservative. The count check
-    # adds uncertainty only to its conflicting focuses and their side readers.
-    overlay = facts.receiver
-    incomplete = (overlay.uncertainty & jnp.uint8(1)) != 0
-    incomplete |= (overlay.side_beliefs != 0) & jnp.any(incomplete, axis=-1)[..., None]
-    conflict, unavailable = _count_limits(facts, incomplete, remaining)
-    withdrawn = provenance.union(jnp.where(conflict, overlay.focus_domains, 0), -1)
-    dependent = (overlay.side_beliefs & withdrawn[..., None]) != 0
-    incomplete |= conflict | dependent
+    # The original records remain available at the next boundary. Only these
+    # current focus assertions disappear; unrelated factual duties stay intact.
+    withdrawn |= overlay.withdrawn
     return overlay.replace(
-        focus_domains=jnp.where(conflict, 0, overlay.focus_domains),
-        focus_roles=jnp.where(conflict[..., None], 0, overlay.focus_roles)), incomplete, unavailable
+        focus_domains=jnp.where(withdrawn, 0, overlay.focus_domains),
+        focus_roles=jnp.where(withdrawn[..., None], 0, overlay.focus_roles),
+        withdrawn=withdrawn)
 
 
-def _roles(facts, overlay, domain, incomplete, named, playable):
+def _filter_accounted_focus(overlay, accounted):
+    """Remove receiver readings already supplied by independent Good Touch.
+
+    Args:
+        overlay: Current receiver interpretations, outside factual inference.
+        accounted: Useful identities already inferred on other owner cards.
+
+    Returns:
+        Surviving meanings, with empty interpretations withdrawn normally.
+    """
+    # An older useful copy can reject a new reading without identifying either
+    # physical card. Keep the original records available for later corrections.
+    domain = overlay.focus_domains & ~accounted
+    exhausted = (overlay.focus_domains != 0) & (domain == 0)
+    filtered = overlay.replace(
+        focus_domains=domain, focus_roles=overlay.focus_roles & domain[..., None])
+    return _withdraw(filtered, exhausted)
+
+
+def _reserved_support(facts, dead, remaining, accounted):
+    """Apply coherent receiver reservations with a local factual fallback.
+
+    Args:
+        facts: Independent card facts and current receiver interpretations.
+        dead: Broadcast permanently unusable identity words.
+        remaining: Optional public remaining-copy counts.
+        accounted: Independently inferred useful identities on other cards.
+
+    Returns:
+        Filtered receiver meanings, decision support, and perceived duplicates.
+    """
+    # Existing Good Touch beliefs precede rejected interpretations. Those
+    # interpretations cannot certify their own source or spend its useful copy.
+    overlay = _filter_accounted_focus(facts.receiver, accounted)
+    facts = facts.replace(receiver=overlay)
+    conflict, unavailable = _count_limits(facts, facts.receiver.withdrawn, remaining)
+    overlay = _withdraw(facts.receiver, conflict)
+    domain = overlay.focus_domains
+    named = provenance.union(overlay.focus_roles, -1)
+    reserving = duplicates.singleton(domain) & ((domain & ~named) == 0)
+    reserved = _other_reservations(jnp.where(reserving, domain & ~dead, 0))
+    support = jnp.where(domain != 0, domain, facts.support_masks)
+    extra = reserved & overlay.side_beliefs
+
+    # A reservation cannot erase every possibility of an independent side.
+    # Withdraw its contributing focuses and release their exclusions together,
+    # using one identity reduction rather than retrying physical inference.
+    narrowed = support & ~(extra & unavailable)
+    inconsistent = (support != 0) & (narrowed == 0)
+    disputed = provenance.union(jnp.where(inconsistent, extra & unavailable, 0), -1)
+    conflicting = reserving & ((domain & disputed[..., None]) != 0)
+    overlay = _withdraw(overlay, conflicting | inconsistent)
+    extra &= ~disputed[..., None]
+    extra = jnp.where(overlay.withdrawn, 0, extra)
+    support = jnp.where(overlay.focus_domains != 0,
+                        overlay.focus_domains, facts.support_masks)
+    support &= ~(extra & unavailable)
+    return overlay, support, extra & ~unavailable
+
+
+def _known_trash(support, dead, duplicated, accounted, clued):
+    """Recognize expendable beliefs without claiming another physical copy.
+
+    Args:
+        support: Nonempty receiver possibilities, including literal fallback.
+        dead: Publicly unusable identity words.
+        duplicated: Independently supported physical duplication words.
+        accounted: Useful identities already inferred on other owner cards.
+        clued: Positive literal history, broadcast to the owner-card axes.
+
+    Returns:
+        Cards whose every possibility is dead or already accounted for.
+    """
+    # Literal uncertainty can survive an empty conventional interpretation.
+    # A covered sole Five is expendable by belief, never physically Duplicated.
+    # Untouched cards have no useful-card assumption to withdraw this way.
+    accounted = jnp.where(clued, accounted, 0)
+    return (support != 0) & ((support & ~(dead | duplicated | accounted)) == 0)
+
+
+def _roles(facts, overlay, domain, named, playable):
     """Add only surviving receiver focus roles and unanimous immediate plays.
 
     Args:
         facts: Independently prepared factual role and readiness words.
         overlay: Consistent temporary receiver meanings.
         domain: Surviving rejected focus words.
-        incomplete: Whether these decisions remain unresolved.
         named: Union of the active receiver focus meanings.
         playable: Broadcast public playable identities.
 
     Returns:
         Combined decision roles and readiness without changing factual facts.
     """
-    # A Save, delayed identity, or unknown reading prevents a new direct reply.
+    # A Save or delayed identity prevents a new direct reply. Ordinary identity
+    # uncertainty stays in the complete domain instead of becoming a failure.
     roles = facts.role_masks.at[..., 0].set(
         facts.role_masks[..., 0] | overlay.focus_roles[..., 0])
     roles = roles.at[..., 3:6].set(roles[..., 3:6] | overlay.focus_roles[..., 1:4])
-    immediate = (domain != 0) & ~incomplete & ((domain & ~playable) == 0)
+    immediate = (domain != 0) & ((domain & ~playable) == 0)
     immediate &= provenance.union(overlay.focus_roles[..., 1:4], -1) == 0
     ready = facts.ready_masks.at[..., 0].set(
         facts.ready_masks[..., 0] | jnp.where(immediate, domain & named, 0))
     return roles, ready
 
 
-def current(facts, dead, playable, remaining=None):
+def current(facts, dead, playable, remaining=None, *, clued=False):
     """Combine current receiver interpretations with independently prepared facts.
 
     Args:
@@ -142,45 +217,42 @@ def current(facts, dead, playable, remaining=None):
         dead: Public permanently unusable identity words [B].
         playable: Public immediately playable identity words [B].
         remaining: Optional public remaining-copy counts [B, 25].
+        clued: Positive literal history for belief-only discard reasoning.
 
     Returns:
         DecisionFacts for the same observer, owner and card axes as facts.
     """
-    # Native callers without a receiver packet retain their existing behavior.
+    # Use the same singleton Good Touch belief that justifies an ordinary play.
+    # Receiver overlays never feed this source, and a card cannot cover itself.
+    shape = (dead.shape[0],) + (1,) * (facts.support_masks.ndim - 1)
+    dead, playable = dead.reshape(shape), playable.reshape(shape)
+    sources = jnp.where(duplicates.singleton(facts.good_touch_masks), facts.good_touch_masks, 0)
+    accounted = _other_reservations(sources)
+    # Competing useful beliefs do not identify which card owns the copy. Keep
+    # each existing belief unless independent physical duplication disproves it.
+    accounted &= ~facts.good_touch_masks
     empty = jnp.zeros_like(facts.support_masks, dtype=jnp.bool_)
     result = DecisionFacts(
         facts.support_masks, facts.good_touch_masks, facts.duplicated_masks,
         facts.role_masks, facts.ready_masks, facts.condition_flags,
-        empty, jnp.any(empty, axis=-1))
+        empty, jnp.any(empty, axis=-1),
+        _known_trash(facts.support_masks, dead, facts.duplicated_masks, accounted, clued))
     if facts.receiver is None:
         return result
 
     # Receiver words are an interpretation of hidden cards, not a restriction
     # on the factual matching result. Only the decision view is narrowed here.
-    overlay, incomplete, unavailable = _consistent_overlay(facts, remaining)
-    shape = (dead.shape[0],) + (1,) * (facts.support_masks.ndim - 1)
-    dead, playable = dead.reshape(shape), playable.reshape(shape)
+    overlay, support, perceived = _reserved_support(facts, dead, remaining, accounted)
     domain = overlay.focus_domains
     focused = domain != 0
-    support = jnp.where(focused, domain, facts.support_masks)
     named = provenance.union(overlay.focus_roles, -1)
-    singleton = focused & ((domain & (domain - jnp.uint32(1))) == 0)
-    reserving = singleton & ~incomplete & ((domain & ~named) == 0)
-    reserved = _other_reservations(jnp.where(reserving, domain & ~dead, 0))
-    # A last-copy reservation removes an impossible extra identity from this
-    # decision domain. The independent side ledger remains available to fixes.
-    extra = reserved & overlay.side_beliefs
-    narrowed = support & ~(extra & unavailable)
-    inconsistent = (support != 0) & (narrowed == 0)
-    incomplete |= inconsistent
-    support = jnp.where(inconsistent, support, narrowed)
-    duplicated = facts.duplicated_masks | (extra & ~unavailable)
+    duplicated = facts.duplicated_masks | perceived
     positive = jnp.where(focused, named, facts.good_touch_masks)
-    positive |= overlay.side_beliefs
+    positive |= overlay.side_beliefs & ~accounted
     good = support & positive & ~(dead | duplicated)
-    good = jnp.where(incomplete, 0, good)
 
-    roles, ready = _roles(facts, overlay, domain, incomplete, named, playable)
+    roles, ready = _roles(facts, overlay, domain, named, playable)
     priority = possible_priority(facts)
     return DecisionFacts(support, good, duplicated, roles, ready,
-                         facts.condition_flags, incomplete, priority)
+                         facts.condition_flags, empty, priority,
+                         _known_trash(support, dead, duplicated, accounted, clued))

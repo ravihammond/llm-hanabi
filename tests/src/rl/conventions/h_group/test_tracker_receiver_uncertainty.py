@@ -1,4 +1,4 @@
-"""Keep unsupported receiver connections uncertain without corrupting facts."""
+"""Keep rejected receiver connections usable without inventing obligations."""
 
 import pytest
 
@@ -10,10 +10,11 @@ from tests.src.rl.hsm_profiler.profiler_generation_test_support import (
 
 
 @pytest.mark.jax
-def test_unsupported_false_finesse_reports_uncertainty_without_a_duty():
-    """Retain Bob's possible response without certifying his visible wrong card."""
+def test_unsupported_false_finesse_keeps_complete_decisions_without_a_duty():
+    """Let Bob continue from ordinary knowledge after an unsupported Finesse."""
     # Alice sees that Bob's newest B1 cannot supply R1 for Cathy's R2. Bob
-    # cannot see that mismatch, so the bounded model must not certify no duty.
+    # cannot see that mismatch. An unsupported connection still cannot create
+    # a response obligation or make his independently grounded hand unusable.
     game = scenario_support.Scenario(
         3, {0: (3, 8, 13, 18, 23),
             1: (2, 7, 12, 17, 20),
@@ -28,19 +29,19 @@ def test_unsupported_false_finesse_reports_uncertainty_without_a_duty():
     assert card["physical_identity"] == "B1"
     assert card["meanings"]["finesse"] == []
     assert card["ready"]["finesse"] == []
-    assert "meanings.finesse" in card.get("unresolved_evidence", ())
-    assert "grounded" not in card.get("unresolved_evidence", ())
-    assert "required_finesse_cards" in snapshot.get("unresolved_evidence", ())
+    assert not card.get("unresolved_evidence")
+    assert not snapshot.get("unresolved_evidence")
+    assert snapshot["required_finesse_cards"] == []
 
-    # Missing connection geometry does not establish that an unrelated clue
-    # respects the possible response priority. Literal information still works.
+    # Bob's independent clues use their ordinary rules. There is no speculative
+    # Finesse priority to make either an action or its explanation incomplete.
     twos = next(row for row in snapshot["actions"] if row["action_id"] == 21)
-    assert twos["legal"] and not twos["follows"]
-    assert twos.get("unresolved") is True
+    assert twos["legal"] and twos["follows"]
+    assert not twos.get("unresolved", False)
     assert not bool(game.state.ready.useful_copy_guaranteed[0, 1, 1, 4])
 
-    # A separate definite violation does not settle the unknown response reason.
-    # The verdict can be complete while its individual explanation stays partial.
+    # A genuinely bad clue remains a complete violation rather than becoming
+    # acceptable merely because the earlier connection was discarded.
     red = next(row for row in snapshot["actions"] if row["action_id"] == 10)
     assert red["violations"] and not red.get("unresolved", False)
-    assert red.get("unresolved_evidence")
+    assert not red.get("unresolved_evidence")

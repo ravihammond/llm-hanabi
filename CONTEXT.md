@@ -19,10 +19,19 @@ An identity in the modeled owner's supported receiver beliefs or factual positiv
 The modeled recipient's interpretation of a positive clue, retained separately from factual acceptance, physical restrictions and useful-copy guarantees. A game-legal convention violation can leave a mistaken interpretation. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Independent side beliefs survive a focus correction; named focus beliefs depend on the surviving original meaning. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
 
 **Perceived reservation**:
-A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Inconsistent or unsupported interpretations remain uncertain instead of supplying a definite action permission.
+A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Contradictory promises withdraw their dependent reservations; unsupported connections create no speculative duty. Ordinary identity uncertainty remains an identity set rather than an incomplete calculation.
 
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.
+
+**Rejected clue fallback**:
+A game-legal convention violation always supplies its positive and negative
+literal information. Coherent receiver interpretations survive. When no meaning
+survives, retain independent knowledge and use already-computed Grounded wherever
+withdrawn assumptions supplied the restrictions. Continue ordinary Trash,
+Duplicated and usefulness classification without inventing a duty or making
+action decisions incomplete. Physical inconsistency and capacity failures remain
+operational errors.
 
 **Possible receiver Play interpretation**:
 A compatible reading admitted by the bounded convention rules in the modeled
@@ -119,6 +128,10 @@ failure.
 
 **Duplicated identity**:
 An identity currently redundant because another independently supported copy is available. A permitted visible, convention-marked card can establish that copy even when its owner's useful interpretation differs from its actual identity. Physical capacity must still permit the target and independent occupants to coexist, for every target whether clued or unclued. A visible supplier cannot bypass this guard. Duplication removes the identity from Good Touch without erasing supported identity information or other retained meanings.
+The sole remaining copy of an identity cannot be Duplicated against another
+card: independent evidence may exclude that identity from the target, while an
+unproved alternative remains physically possible. Good Touch alone is insufficient
+to identify the other card.
 _Avoid_: Trash
 
 **Trash identity**:
@@ -126,7 +139,15 @@ An identity permanently unusable because its rank has already been played or an 
 _Avoid_: Duplicated identity
 
 **Known-discardable card**:
-A card established as expendable through Trash, Duplicated, or both. Being expendable does not place every such card in the same discard-priority order.
+A card whose remaining possibilities are Trash, Duplicated, or already accounted
+for by another card's independent singleton Good Touch belief in the same hand.
+This last reason applies to positively clued cards, including clues with no
+surviving interpretation; untouched cards retain the physical-copy rules.
+It is a receiver decision, not physical duplication: a sole Five
+can remain Grounded without granting a new useful interpretation. Existing useful
+beliefs on the target remain protected, so two uncertain promises cannot make
+each other discardable. Being expendable does not place every such card in the
+same discard-priority order.
 
 **Duplicate discard**:
 A discard justified by established duplication, available independently of ordinary Trash-before-Chop priority. There is no ordering among duplicate discards, and their availability does not block an otherwise permitted ordinary Trash or Chop discard.

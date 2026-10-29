@@ -103,8 +103,11 @@ def _play_permissions(state, authority, games, actors, slots, active):
     """
     # Good Touch can justify a play while duplicated identity alternatives remain.
     own = jax.tree.map(lambda value: value[games[:, 0], actors[:, 0], actors[:, 0]], state.ready)
+    cards = state.hand_card_ids[games[:, 0], actors[:, 0]]
+    clued = state.literal_positive[games, jnp.maximum(cards, 0)] & (cards >= 0)
     decisions = receiver_decisions.current(
-        own, dead_mask(authority), playable_mask(authority), remaining_copies(authority))
+        own, dead_mask(authority), playable_mask(authority), remaining_copies(authority),
+        clued=clued)
     support = decisions.support_masks[games, slots]
     good = decisions.good_touch_masks[games, slots]
     ready = decisions.ready_masks[games, slots]

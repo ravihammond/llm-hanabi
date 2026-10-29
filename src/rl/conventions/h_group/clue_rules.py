@@ -273,12 +273,11 @@ def _context(state, authority, clue, topology, prepared, original_ready):
                                       jnp.maximum(ids, 0)]
     dead = card_rules.dead_mask(authority)
     decisions = receiver_decisions.current(state.ready, dead, card_rules.playable_mask(authority),
-                                            card_rules.remaining_copies(authority))
+                                            card_rules.remaining_copies(authority),
+                                            clued=positive[:, None])
     gotten = positive[:, None, :, :] | jnp.any(decisions.role_masks != 0, axis=-1)
     gotten &= (ids >= 0)[:, None, :, :]
-    trash = _contained(decisions.support_masks,
-                       dead[:, None, None, None] | decisions.duplicated_masks)
-    trash &= ~decisions.incomplete
+    trash = decisions.known_trash & ~decisions.incomplete
     sources, witnesses = _sources(state, authority, clue, dead,
                                   conditioned.original_supplier_readers,
                                   state.ready.support_masks, prepared.observer_ids)
@@ -880,9 +879,8 @@ def _retained_meanings(state, result):
     accepted = jnp.broadcast_to(classification.follows[:, None], connected.play_masks.shape)
     operational = clue.active & ~state.unresolved & ~classification.capacity_overflow
     operational &= jnp.all(context.conditioned.feasible, axis=(1, 2))
-    unresolved = (jnp.zeros_like(connected.play_masks) if connected.unresolved_masks is None
-                  else connected.unresolved_masks)
-    unresolved = jnp.where(operational[:, None] & ~accepted, unresolved, 0)
+    # Unsupported geometry is no meaning, rather than an incomplete instruction.
+    unresolved = jnp.zeros_like(connected.play_masks)
     meanings = connected.play_masks | saved.masks | unresolved
     interpreted = accepted | (operational[:, None] & (meanings != 0))
 
