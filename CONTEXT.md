@@ -42,6 +42,11 @@ useful-copy Prompt may occur only at the first prerequisite not already supplied
 by an independently established Play. Prior useful-copy promises and named
 meanings remain usable. This limits unsupported inference; it does not classify
 every excluded hypothetical assignment as physically impossible.
+Rejected readings still require their original connections to remain possible.
+Literal corrections and wrong original departures withdraw disproved focus
+meanings and their perceived reservations, while preserving independent side
+beliefs and earlier obligations. A replacement card cannot repair an old
+connection merely by having the required identity.
 
 **Save precedence**:
 An eligible named Save excludes a new Prompt, Finesse or unresolved connecting

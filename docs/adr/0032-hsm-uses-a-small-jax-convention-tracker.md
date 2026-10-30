@@ -106,6 +106,17 @@ readiness rules. Conflicting rejected promises withdraw their dependent
 permissions and reservations locally, preserving independent side knowledge and
 older duties. Empty conventional interpretations use independent support or the
 already-computed Grounded fallback; they do not make action decisions incomplete.
+The existing final lane projection also checks rejected interpretations against
+Grounded possibilities and their original connection geometry. It reuses the
+same stage and physical-count calculation without importing factual useful-copy
+promises. Compatibility preserves a possible reading; factual acceptance alone
+allows its consequences to enter supplier evidence, restrictions or duties.
+Disproving the last original connector withdraws its dependent focus meaning
+and perceived reservation while retaining independent side beliefs. Successful
+original completion and surviving original alternatives remain valid; a new
+draw cannot substitute for an original connector. Original records stay intact
+for later reconsideration, with no extra traversal, matching job or retained
+state field.
 Independent singleton Good Touch beliefs on other cards in the same owner hand
 also account for identities in rejected interpretations. Remove those identities
 from the receiver's new meanings; withdraw an empty meaning normally. Preserve

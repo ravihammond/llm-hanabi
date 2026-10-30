@@ -41,24 +41,28 @@ def condition(receiver, grounded):
         side_beliefs=receiver.side_beliefs & grounded)
 
 
-def _focus_words(bank, index):
+def _focus_words(bank, index, possible):
     """Read surviving focus meanings without inventing unsupported connections.
 
     Args:
         bank: Original retained records, without factual admission masking.
         index: Shared game, observer, and original group coordinates.
+        possible: Current compatibility from the existing Play-then-Save lanes.
 
     Returns:
         Compatible identity words and four active focus roles.
     """
-    # An admitted route retains its focus identity even when its prerequisites
-    # are waiting. Missing geometry alone creates neither a meaning nor a duty.
+    # Waiting remains a valid interpretation, but a disproved connection does
+    # not. Reuse factual meanings' compatibility check without requiring the
+    # supplier certificates that rejected clues cannot provide.
     play = jax.tree.map(lambda value: value[index], bank.play_routes)
     save = jax.tree.map(lambda value: value[index], bank.save_routes)
-    play_words = provenance.union(jnp.where(play.alive, play.identity_masks, 0), 0)
-    save_words = provenance.union(jnp.where(save.alive, save.identity_masks, 0), 0)
-    active_play = provenance.union(jnp.where(play.alive & ~play.retired, play.identity_masks, 0), 0)
-    active_save = save.alive & ~save.retired
+    play_possible = possible[:hsm_types.MAX_PLAY_ROUTES]
+    save_possible = possible[hsm_types.MAX_PLAY_ROUTES:]
+    play_words = provenance.union(jnp.where(play_possible, play.identity_masks, 0), 0)
+    save_words = provenance.union(jnp.where(save_possible, save.identity_masks, 0), 0)
+    active_play = provenance.union(jnp.where(play_possible & ~play.retired, play.identity_masks, 0), 0)
+    active_save = save_possible & ~save.retired
     save_roles = provenance.union(jnp.where(
         active_save[:, None] & (save.kinds[:, None] == jnp.arange(3, 6)),
         save.identity_masks[:, None], 0), 0)
@@ -88,7 +92,7 @@ def _side_words(current, bank, index, scope, targets, admitted):
     return current.side_beliefs | (words & scope.ground[targets])
 
 
-def add_group(current, bank, game, observer, group, scope, targets):
+def add_group(current, bank, game, observer, group, scope, targets, possible):
     """Add one rejected clue's unary receiver interpretation to owner output.
 
     Args:
@@ -99,6 +103,7 @@ def add_group(current, bank, game, observer, group, scope, targets):
         group: Original chronological group index.
         scope: Already-masked Grounded and public premises for this owner.
         targets: Current positions of the owner cards requested by the caller.
+        possible: Current compatibility from the existing Play-then-Save lanes.
 
     Returns:
         Updated overlay without changing factual domains or supplier evidence.
@@ -111,7 +116,7 @@ def add_group(current, bank, game, observer, group, scope, targets):
     focus = bank.focus_card_ids[index]
     present = (scope.cards == focus) & (focus >= 0)
     ground = provenance.union(jnp.where(present, scope.ground, 0), 0)
-    words, roles = _focus_words(bank, index)
+    words, roles = _focus_words(bank, index, possible)
     words &= ground
     roles &= ground & ~scope.dead
     here = present[targets] & scope.owned[targets] & live & (words != 0)

@@ -37,25 +37,25 @@ class ScopeInputs(NamedTuple):
     bits: jax.Array
 
 
-def _factual_routes(routes, accepted):
-    """Keep rejected receiver alternatives inactive in factual lane readers.
+def _admitted_routes(routes, admitted):
+    """Select admitted alternatives without changing their original records.
 
     Args:
         routes: Native routes or their prepared numerical program.
-        accepted: Original factual admission for this group.
+        admitted: Whether this calculation may examine the group's alternatives.
 
     Returns:
-        The same operands with factual compatibility gated by admission.
+        The same native or prepared operands with compatibility gated by admission.
     """
     # Prepared programs encode the same compatibility flag as native records.
     if hasattr(routes, "lane_words"):
-        words = jnp.where(accepted, routes.lane_words,
+        words = jnp.where(admitted, routes.lane_words,
                           routes.lane_words & jnp.uint16(0xFEFF))
         return routes._replace(lane_words=words)
-    return routes.replace(alive=routes.alive & accepted)
+    return routes.replace(alive=routes.alive & admitted)
 
 
-def group_at(bank, game, observer, group):
+def group_at(bank, game, observer, group, *, include_receivers=False):
     """Read one original group without broadcasting its bank over all scopes.
 
     Args:
@@ -64,6 +64,8 @@ def group_at(bank, game, observer, group):
         game: Original physical game index in the retained bank.
         observer: Actual observer seat whose retained meanings are being read.
         group: Original chronological clue-group index in the retained bank.
+        include_receivers: Include rejected readings for compatibility checks,
+            without admitting their factual consequences.
 
     Returns:
         Original Play routes, Save routes, focus ID and this observer's
@@ -85,10 +87,15 @@ def group_at(bank, game, observer, group):
         # All route leaves share these three leading retained-record axes.
         return value[game, observer, group]
 
+    # Only the final receiver projection also examines rejected readings.
+    # Return factual acceptance separately so compatibility cannot create trust.
     accepted = bank.accepted[game, observer, group]
+    admitted = accepted
+    if include_receivers:
+        admitted |= bank.interpreted[game, observer, group]
     return (
-        _factual_routes(jax.tree.map(read, bank.play_routes), accepted),
-        _factual_routes(jax.tree.map(read, bank.save_routes), accepted),
+        _admitted_routes(jax.tree.map(read, bank.play_routes), admitted),
+        _admitted_routes(jax.tree.map(read, bank.save_routes), admitted),
         bank.focus_card_ids[game, observer, group],
         accepted,
     )
@@ -269,7 +276,7 @@ def join_clues(support, proof, bank, game, observer, scope,
             geometry, game, observer, index)
         if group_geometry is not None and group_geometry.program is not None:
             # Prepared operands preserve original flags and all reader evidence.
-            routes = _factual_routes(group_geometry.program, accepted)
+            routes = _admitted_routes(group_geometry.program, accepted)
         dependency = _reader_dependencies(
             routes, focus, evidence, scope, group_geometry)
         if compact:
@@ -341,7 +348,7 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
         )
         if group_geometry is not None and group_geometry.program is not None:
             # Prepared operands preserve original flags and all reader evidence.
-            routes = _factual_routes(group_geometry.program, accepted)
+            routes = _admitted_routes(group_geometry.program, accepted)
         candidate = clue_sources.group_proofs(
             routes,
             saves,
@@ -493,6 +500,55 @@ def _projection_sources(current, rows, routes, saves, focus, possible,
     return collective + side
 
 
+def _projection_premises(support, scope, closure, accepted, include_receivers):
+    """Keep rejected readings separate from factual convention assumptions.
+
+    Args:
+        support: Current convention-supported identities for this owner view.
+        scope: Its independent Grounded possibilities and public facts.
+        closure: Already-prepared physical and useful-copy count premises.
+        accepted: Whether the original clue supplies trusted factual evidence.
+        include_receivers: Whether this projection also checks rejected readings.
+
+    Returns:
+        Identity words and count premises for the existing lane calculation.
+    """
+    # Pure factual projections have no rejected readings to check.
+    if not include_receivers:
+        return support, closure
+
+    # Accepted clues keep their original readers. A rejected clue instead asks
+    # whether its original connection still fits literal and physical facts;
+    # it cannot borrow a useful-copy promise to make its interpretation true.
+    words = jnp.where(accepted, support, scope.ground)
+    closure = closure._replace(
+        strong=closure.strong & accepted,
+        external_once=jnp.where(accepted, closure.external_once, 0),
+        external_twice=jnp.where(accepted, closure.external_twice, 0))
+    return words, closure
+
+
+def _merge_group_roles(previous, added, focus_cards):
+    """Merge one clue's facts while replacing its older response labels.
+
+    Args:
+        previous: Accumulated roles, readiness and conditions from older clues.
+        added: The current clue's roles, readiness and conditions.
+        focus_cards: Which output cards are the current clue's original focus.
+
+    Returns:
+        Combined roles, readiness and conditions for the next original group.
+    """
+    # A newer focused Play replaces Prompt/Finesse labels on that card. Other
+    # cards and identity alternatives keep their independently established roles.
+    roles, ready, conditions = previous[:3]
+    extra_roles, extra_ready, extra_conditions = added
+    replaced = jnp.where(focus_cards, extra_roles[:, 0], 0)
+    roles = roles.at[:, 1:3].set(roles[:, 1:3] & ~replaced[:, None])
+    ready = ready.at[:, 1:3].set(ready[:, 1:3] & ~replaced[:, None])
+    return roles | extra_roles, ready | extra_ready, conditions | extra_conditions
+
+
 def _project_group(
     index, current, support, proof, bank, game, observer, scope, original,
     qualified, diagnostics, include_guarantees, lookup=None,
@@ -536,11 +592,13 @@ def _project_group(
     """
 
     # Current compatibility and original stage lookup are shared by every law.
-    roles, ready, conditions = current[:3]
-    routes, saves, focus, accepted = group_at(bank, game, observer, index)
+    routes, saves, focus, accepted = group_at(
+        bank, game, observer, index, include_receivers=include_receivers)
     group_geometry = record_geometry.group_at(geometry, game, observer, index)
-    local = views(routes, saves, focus, support, proof, scope, lookup,
-                  closure_indices, group_geometry, closure_geometry)
+    words, closure = _projection_premises(
+        support, scope, closure_geometry, accepted, include_receivers)
+    local = views(routes, saves, focus, words, proof, scope, lookup,
+                  closure_indices, group_geometry, closure)
     outer = scope.hidden & ~scope.owned & (scope.cards != focus)
     windows = jnp.where(outer[None], original[None], local.domains)
     possible = local.possible & accepted
@@ -567,17 +625,13 @@ def _project_group(
         routes, saves, focus, scope.cards, support, local.domains, possible,
         windows, scope.dead, **({} if diagnostics else {
             "target_indices": target_indices, "geometry": group_geometry}))
-    # A newer focused Play replaces old response labels, while the original
-    # stage constraints and other candidates keep their independent meanings.
-    replaced = jnp.where(scope.cards[targets] == focus, extra_roles[:, 0], 0)
-    roles = roles.at[:, 1:3].set(roles[:, 1:3] & ~replaced[:, None])
-    ready = ready.at[:, 1:3].set(ready[:, 1:3] & ~replaced[:, None])
-    result = (roles | extra_roles, ready | extra_ready,
-              conditions | extra_conditions)
+    result = _merge_group_roles(current, (extra_roles, extra_ready, extra_conditions),
+                                scope.cards[targets] == focus)
     result = result + certificates if include_guarantees else result
     if include_receivers:
         result += (receiver_projection.add_group(
-            current[-1], bank, game, observer, index, scope, targets),)
+            current[-1], bank, game, observer, index, scope, targets,
+            local.possible),)
     return result
 
 
