@@ -6037,6 +6037,9 @@
                 "colors": [],
                 "ranks": []
               },
+              "observed_finesse": [
+                "R1"
+              ],
               "literal_clued": false
             }
           ]

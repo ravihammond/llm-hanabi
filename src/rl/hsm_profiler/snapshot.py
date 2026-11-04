@@ -239,15 +239,15 @@ def _card(
 def _observed_finesse_fields(
     masks: Any, seat: int, slot: int
 ) -> dict[str, list[str]]:
-    """Project certified observer evidence for one occupied card.
+    """Project retained observer annotations for one occupied card.
 
     Args:
-        masks: Certified host observation masks from the same inspection.
+        masks: Visible-Finesse masks from the same upstream inspection.
         seat: Physical seat containing the card.
         slot: Current hand position of the card.
 
     Returns:
-        The observation field when certified identities exist.
+        The observation field when visible connection identities exist.
     """
     # Read the completed evidence without adding another interpretation.
     identities = identity_codes(masks[0, seat, slot])

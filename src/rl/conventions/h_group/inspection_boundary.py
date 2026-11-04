@@ -139,7 +139,7 @@ def _compact_notes(support, good, finesse, observed, trash, duplicated, clued):
         support: Complete supported identity words [B, P, H].
         good: Independently useful Good Touch identity words.
         finesse: Certified diagnostic Finesse identity words.
-        observed: Original SELF observed-Finesse words.
+        observed: Original SELF visible-Finesse annotation words.
         trash: Public dead identities within ordinary Grounded knowledge.
         duplicated: Independently supplied duplicate identities.
         clued: Positive literal clue flags for the original current cards.
@@ -255,7 +255,7 @@ def _collect_tile(state, authority, topology):
 
     # Shared matching and supplier calculations already produced the cached
     # facts. No cohort or duplicate solver runs again for these display fields.
-    observed = knowledge.observed_self(context, state.clues).masks
+    observed = knowledge.observed_self(context, state.clues, diagnostics=True).masks
     observed = observed[:, 0].reshape(state.hand_card_ids.shape)
     trash = facts.grounded_masks & dead
     known = decisions.known_trash

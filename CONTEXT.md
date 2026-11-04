@@ -215,7 +215,22 @@ Finesse; when no interpretation remains, ordinary rejected-clue fallback applies
 Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. Raw Good Touch violation evidence can coexist with a final Follow verdict; the exception does not excuse a bad focus, an unsafe connection or a missed required Finesse. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception. [ADR 0032](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules) states the current rule and supersedes the conflicting introduction in the Save Principle reference.
 
 **Compact card note**:
-A concise description that prioritizes legitimate Good Touch identities and independently established Finesse notes, then an ordinary Duplicated or Trash fallback. Ordinary fallback identities come only from nonempty retained knowledge: Duplicated requires a positive literal clue and exclusively Duplicated/Trash possibilities, while Trash requires exclusively permanently useless possibilities. An eligible fallback preserves every retained identity, including Trash; duplication or discardability alone does not narrow identity. Diagnostic sets and negative clues cannot create positive notes or change action obligations. Presentation consumes the canonical snapshot without adding another interpretation.
+A concise description that prioritizes legitimate Good Touch identities, then
+established owner Finesse identities or upstream observer Finesse annotations,
+then an ordinary Duplicated or Trash fallback. An observer annotation retains a
+uniquely visible original Finesse candidate from a compatible, qualified
+interpretation, including while its prerequisites wait or the focus remains
+ambiguous. Its visible identity can supply the existing note and Finesse marker;
+it does not identify a hidden candidate, establish a supplier proof, or grant a
+response. Finesse readiness remains a separate fact.
+Ordinary fallback identities come only from nonempty retained knowledge:
+Duplicated requires a positive literal clue and exclusively Duplicated/Trash
+possibilities, while Trash requires exclusively permanently useless
+possibilities. An eligible fallback preserves every retained identity, including
+Trash; duplication or discardability alone does not narrow identity. Other
+diagnostic sets and negative clues cannot create positive notes or change action
+obligations. Presentation consumes the canonical snapshot without adding another
+interpretation.
 _Avoid_: Complete diagnostic record
 
 **Diagnostic identity category**:

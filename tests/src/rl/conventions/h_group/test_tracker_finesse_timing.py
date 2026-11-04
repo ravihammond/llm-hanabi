@@ -2,6 +2,9 @@
 
 import pytest
 
+from hanabi_live.profiler_notes import format_card_note
+from rl.hsm_profiler.snapshot_display import card_notes
+
 from tests.src.rl.hsm_profiler.profiler_generation_test_support import (
     advance_following,
     assert_runtime_complete,
@@ -240,8 +243,14 @@ def _postpone_white_one(runtime, focus, prerequisite, blind):
     assert waiting["observer_seat"] == 0
     alice = waiting["hands"][0]["cards"][3]
     assert alice["card_id"] == blind
+    assert alice["meanings"]["finesse"] == ["W2"]
+    assert alice["note_identities"] == ["W2"]
+    assert format_card_note(alice) == "[f][p2]"
     assert alice["ready"]["finesse"] == []
     assert blind not in [card["card_id"] for card in waiting["required_finesse_cards"]]
+    play = next(row for row in waiting["actions"] if row["action_id"] == 7)
+    assert play["rules"]["finesse_response"]["follows"] is False
+    assert play["violations"] is True
 
     # Alice and Bob repeat the safe One clue. Cathy now reaches another turn
     # with both focus readings and their original prerequisite still pending.
@@ -293,6 +302,43 @@ def test_seed_fourteen_white_clue_retains_the_receiver_owned_prerequisite():
     assert focused["ready"]["play"] == []
     _assert_shared_white_prefix(runtime.state, focus, prerequisite, blind)
 
+    # Cathy sees Alice's original connection even while her own W1 must wait.
+    # The same canonical record supplies its existing label and compact note.
+    alice = after["hands"][0]["cards"][3]
+    assert alice["observed_finesse"] == ["W2"]
+    assert alice["note_identities"] == ["W2"]
+    assert alice["ready"]["finesse"] == []
+    assert format_card_note(alice) == "[f][p2]"
+    assert any(note["label"] == "Finesse" and note.get("observation")
+               for note in card_notes(alice))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("response", (6, 14), ids=("play-white-one", "postpone-white-one"))
+def test_seed_fourteen_donald_keeps_the_visible_white_finesse(response):
+    """Keep Alice's W2 note after either genuine response from Cathy.
+
+    Args:
+        response: Cathy plays her W1 or clues Emily's Yellow card instead.
+    """
+    # Both public histories retain Alice's original card; neither identifies
+    # Donald's hidden newest card as W2 just because it could fill that window.
+    runtime = _seed_fourteen_boundary()
+    advance_following(runtime, (11, response))
+    snapshot = runtime.snapshot()
+    assert snapshot["boundary"] == 8
+    assert snapshot["observer_seat"] == 3
+    alice = snapshot["hands"][0]["cards"][3]
+    assert alice["observed_finesse"] == ["W2"]
+    assert alice["note_identities"] == ["W2"]
+    assert format_card_note(alice) == "[f][p2]"
+    cathy = snapshot["hands"][2]["cards"][1]
+    assert cathy["meanings"]["play"] == ["W2", "W3"]
+    assert cathy["note_identities"] == ["W2", "W3"]
+    for card in snapshot["hands"][3]["cards"]:
+        assert not card.get("observed_finesse")
+        assert card["note_identities"] != ["W2"]
+
 
 @pytest.mark.jax
 def test_seed_fourteen_postponed_white_one_activates_the_original_finesse():
@@ -315,6 +361,11 @@ def test_seed_fourteen_postponed_white_one_activates_the_original_finesse():
     alice = responding["hands"][0]["cards"][3]
     assert alice["card_id"] == blind
     assert alice["ready"]["finesse"] == ["W2"]
+    assert alice["note_identities"] == ["W2"]
+    assert format_card_note(alice) == "[f][p2]"
+    play = next(row for row in responding["actions"] if row["action_id"] == 7)
+    assert play["rules"]["finesse_response"]["follows"] is True
+    assert play["follows"] is True
     assert blind in [card["card_id"] for card in responding["required_finesse_cards"]]
     advance_following(runtime, (7,))
 

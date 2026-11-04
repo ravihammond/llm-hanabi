@@ -1172,24 +1172,25 @@ def _source_projections(
     return workers.map_jobs(project, *queued).reshape(prefix + (hand,))
 
 
-def observed_self(context, bank):
+def observed_self(context, bank, *, diagnostics=False):
     """Read original SELF observations without importing them into owner scopes.
 
     Args:
         context: Already prepared original observer contexts.
         bank: Immutable retained original clue groups.
+        diagnostics: Static inspection request for visible waiting annotations.
 
     Returns:
-        Separate observed-Finesse certificates [B, O, C] and their provenance.
+        SELF Finesse words [B, O, C]; the default includes source provenance.
     """
-    # Display records what this observer can see. Cross-owner inference applies
-    # its stricter physical-reader barrier only after this original result.
+    # Knowledge preparation keeps strict proofs by default. Inspection opts into
+    # visible annotations through the same SELF scope and recovery barrier.
     index, _ = scope_indices(context.observer_ids, context.support.shape[2])
     own = select_inputs(context.inputs, index)
     games, _ = jnp.indices(context.observer_ids.shape)
     observers = context.observer_ids
     sources = map_scopes(
-        observed_sources.collect,
+        functools.partial(observed_sources.collect, diagnostics=diagnostics),
         context.support[index],
         context.dependencies[index],
         own,
