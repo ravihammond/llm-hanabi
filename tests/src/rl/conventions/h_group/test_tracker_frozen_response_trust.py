@@ -10,7 +10,7 @@ import pytest
 from rl.conventions.h_group import clue_rules, hsm_types, records, semantic_model
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import (
-    assertion_support, deferred_blue_test_support, retained_clue_test_support,
+    assertion_support, retained_blue_test_support, retained_clue_test_support,
     scenario_support,
 )
 
@@ -93,9 +93,9 @@ def test_original_response_requires_both_frozen_trust_and_a_supplier_certificate
     Args:
         mode: Independent original trust, calculation-status and supplier controls.
     """
-    # The positive public history is shared. Donald15 is the uncertified case's
-    # genuine competing B3; no candidate or note is removed to force certainty.
-    game = deferred_blue_test_support.before_blue_two_response(
+    # The retained relationship is an explicit consumer premise. Donald15 is
+    # the uncertified case's real rival; no resulting note or duty is supplied.
+    game = retained_blue_test_support.before_blue_two_response(
         competing_supplier=mode == "uncertified")
     group = int(game.state.clues.count[0]) - 1
     assert assertion_support.card_location(game.state, 4) == (1, 0)

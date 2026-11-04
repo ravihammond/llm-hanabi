@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import authority, card_rules, hsm_types, literal, provenance, workers
+from . import authority, card_rules, hsm_types, literal, provenance, record_geometry, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -81,10 +81,10 @@ def _response_lookup(state, before, actors):
         jnp.tile(jnp.arange(hand, dtype=jnp.int8), players), mode="drop")
 
     # Each observer keeps their own readiness judgement about every owner.
-    ready = state.ready.ready_masks[..., 2] != 0
-    priority = jnp.max(jnp.where(ready, jnp.arange(hand), -1), axis=-1)
+    ready = state.ready.ready_masks[..., 2]
+    priority = jnp.max(jnp.where(ready != 0, jnp.arange(hand), -1), axis=-1)
     priority = priority[jnp.arange(batch)[:, None], jnp.arange(players), actors[:, None]]
-    stored = jnp.zeros((batch, players, hsm_types.MAX_CARDS), jnp.bool_)
+    stored = jnp.zeros((batch, players, hsm_types.MAX_CARDS), jnp.uint32)
     stored = stored.at[games[:, :, None], jnp.arange(players)[None, :, None],
                         indices[:, None, :]].set(ready.reshape((batch, players, -1)), mode="drop")
 
@@ -148,17 +148,54 @@ def _missed_finesse(routes, first, current, lookup, event):
     Returns:
         Boolean refutation flags per original stage.
     """
-    # A known obligation survives refusal. A newer required Finesse can also
-    # explain why its owner passed this earlier possible card.
+    # Tentative meanings learn only from an otherwise permitted pass. A newer
+    # required Finesse can explain why its owner passed this earlier card.
     tentative = (routes.stage_roles == 3) & ~routes.conditional & current
     playable = (routes.stage_identity_masks & ~lookup.playable) == 0
     owns = (first.owner == event.actor) & (first.card != event.card_id)
     deferred = lookup.priority > first.slot
 
-    return tentative & playable & owns & ~first.ready & ~deferred
+    return tentative & playable & owns & (first.ready == 0) & ~deferred
 
 
-def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
+def _missed_delayed_finesse(routes, focus, first, current, lookup, event):
+    """Withdraw a required delayed interpretation after its real opportunity.
+
+    Args:
+        routes: Original response stages and their recorded completion.
+        focus: Original focus IDs for these groups.
+        first: First surviving original candidate in every stage.
+        current: Pending stage selected before this event changes completion.
+        lookup: Frozen original membership, readiness and public playability.
+        event: Actual public event whose original verdict remains unchanged.
+
+    Returns:
+        Per-stage refusal flags, before actual-event and evidence gates.
+    """
+    # Every earlier prerequisite must have received its own recorded ordinary
+    # answer. Public retirement or another copy cannot manufacture that history.
+    ordinary = (routes.stage_roles == 1) & ~routes.conditional
+    ordinary &= record_geometry.answered(routes)
+    blocked = (routes.stage_roles != 0) & ~ordinary
+    completed = jnp.cumsum(ordinary, axis=-1) - ordinary
+    earlier_blocked = jnp.cumsum(blocked, axis=-1) - blocked
+    delayed = (completed > 0) & (earlier_blocked == 0)
+
+    # The lower focus's conditional fallback is still an ordinary alternative.
+    # Only a genuine higher interpretation loses its prerequisite response.
+    required = routes.stage_identity_masks
+    delayed &= (required & routes.identity_masks[..., None]) == 0
+    ready = (required != 0) & ((required & ~first.ready) == 0)
+    ready &= (required & ~lookup.playable) == 0
+    present = (focus >= 0) & (lookup.owners[jnp.maximum(focus, 0)] >= 0)
+    owns = (first.owner == event.actor) & (first.card != focus[:, None, None])
+    owns &= first.card != event.card_id
+    deferred = lookup.priority > first.slot
+    return (delayed & current & (routes.stage_roles == 3) & ready & owns
+            & present[:, None, None] & ~deferred)
+
+
+def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refusal):
     """Advance all independent original lanes from the same frozen response.
 
     Args:
@@ -167,6 +204,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
         lookup: Original stable-card and permission facts.
         event: Public response, with no identity for a prospective clue pass.
         allow_nonresponse: Trusted actual action or assumed prospective clue.
+        allow_refusal: Resolved actual-event permission per accepted group.
 
     Returns:
         Changed compatibility and stage progress, retaining original geometry.
@@ -186,6 +224,14 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
     matches = active & event.successful & ((routes.stage_identity_masks & identity) != 0)
 
+    # An actual missed required reply withdraws only its delayed interpretation.
+    # Successful public completion wins, and the original violation stays frozen.
+    refused = _missed_delayed_finesse(routes, focus, first, current, lookup, event)
+    refused &= allow_refusal[:, None, None] & routes.evidence_allowed[..., None]
+    refused &= active & ~matches
+    missed |= refused
+    active &= ~refused
+
     # A matching public copy fulfills a stage even outside its original window.
     # The answering ID later distinguishes discharge from identity-only evidence.
     selected = active & ~matches & event.is_play & (first.card == event.card_id)
@@ -194,7 +240,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     prefix = prompt & event.successful & (first.count > 1)
     passing = active & response_allowed & ~matches & ~prompt & ~finesse
     passing &= routes.conditional & current
-    passing &= (first.card != focus[:, None, None]) & (first.owner == event.actor) & ~first.ready
+    passing &= (first.card != focus[:, None, None]) & (first.owner == event.actor) & (first.ready == 0)
     cursor = jnp.where(prefix | passing, first.position + 1, routes.cursor).astype(jnp.uint8)
     length = jnp.max(jnp.where(routes.candidate_ids >= 0, jnp.arange(5) + 1, 0), axis=-1)
     refuted = missed | (prompt & ~prefix) | finesse | (passing & (cursor == length))
@@ -586,7 +632,8 @@ def _establish_deferred(state, before, game, observer, routes, lookup,
 # Actual responses and prospective clue passes use the same original bank.
 # A shared trace keeps those callers from rebuilding identical observer loops.
 @jax.jit
-def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False):
+def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False,
+                       actual_complete=False):
     """Run independent observer response jobs in bounded worker tiles.
 
     Args:
@@ -595,6 +642,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         event: Batched actual or prospective responses.
         trusted_follow: Frozen actual actor Follow flags, false for clue passes.
         hypothetical: Assume a candidate clue follows while preparing its context.
+        actual_complete: Frozen resolved verdict flags, false for prospective passes.
 
     Returns:
         State with changed original response progress and unchanged cached facts.
@@ -605,6 +653,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     dead = card_rules.dead_mask(before)
     batch, players = state.hand_card_ids.shape[:2]
     games, observers = jnp.indices((batch, players))
+    actual_complete = jnp.broadcast_to(actual_complete, (batch,))
 
     def advance(game, observer):
         """Advance one observer with their original readiness and public event.
@@ -634,10 +683,11 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         routes = _establish_deferred(state, before, game, observer, routes, facts,
                                       selected, trusted)
 
-        # Only semantic nonresponse uses this gate. Public matching responses
-        # and original-card departures still advance their recorded progress.
+        # A refused delayed duty may end without trusting the replacement action.
+        # Positive learning and ordinary tentative passes keep their old gates.
+        refusal = actual_complete[game] & usable & state.clues.accepted[game, observer]
         progress = _advance_routes(routes, state.clues.focus_card_ids[game, observer],
-                                    facts, selected, (trusted_follow[game] | hypothetical) & usable)
+            facts, selected, (trusted_follow[game] | hypothetical) & usable, refusal)
         return progress, saves.alive
 
     result, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
@@ -696,7 +746,7 @@ def _retire_focus_roles(routes, departed, identity, dead):
 
 
 def advance_public_duties(state, before, after, action_ids, legal, topology,
-                           *, trusted_follow):
+                           *, trusted_follow, response_complete):
     """Retire public duties and condition a departed focus on its real reveal.
 
     Args:
@@ -707,6 +757,7 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         legal: Original authority legality [B].
         topology: Static standard player and hand geometry.
         trusted_follow: Original actor Follow verdict, frozen before learning.
+        response_complete: Whether the frozen actual verdict is operationally resolved.
 
     Returns:
         State with public role retirement retained separately from original
@@ -720,7 +771,8 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
     is_play = event.active & (action_ids >= topology.hand_size)
     response = ResponseEvent(event.actor, event.card_id, event.identity,
                               event.successful, is_play, actual)
-    state = _advance_responses(state, before, response, trusted_follow)
+    state = _advance_responses(state, before, response, trusted_follow,
+                               actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes
     departed = event.active[:, None, None] & (bank.focus_card_ids
                                               == event.card_id[:, None, None])

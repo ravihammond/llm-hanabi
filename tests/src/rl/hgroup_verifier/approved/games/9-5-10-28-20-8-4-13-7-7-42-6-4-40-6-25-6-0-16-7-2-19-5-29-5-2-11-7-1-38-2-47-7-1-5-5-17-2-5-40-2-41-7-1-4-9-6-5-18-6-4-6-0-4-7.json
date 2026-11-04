@@ -32807,7 +32807,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -32818,7 +32818,6 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "Y3",
               "G3"
             ]
           }
@@ -59592,12 +59591,12 @@
         {
           "action_id": 20,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -59644,23 +59643,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "G5"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 21,
@@ -61034,12 +61027,12 @@
         {
           "action_id": 42,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -61088,20 +61081,15 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 43,

@@ -94,6 +94,14 @@ beliefs as ordinary identity sets. A shared decision accessor supplies perceived
 Good Touch, protection and readiness to action rules and canonical inspection.
 It never supplies matching restrictions, supplier certificates or copy guarantees.
 
+For a surviving replacement focus, that accessor selects the receiver's current
+Five, Two and Critical Save roles instead of combining them with earlier factual
+Save roles. Use the final filtered focus domain, so a withdrawn interpretation
+falls back to the original factual Saves. Keep any Play/Save overlap supplied by
+the replacement itself. Independent Play, Prompt and Finesse duties retain their
+existing merge and readiness rules; original records and supplier evidence are
+unchanged. The selection uses the existing card arrays without another pass.
+
 Named focus positivity follows the current original routes rather than an
 unconditional touch-history union. Corrections release unanimous perceived
 reservations without erasing side history. One public singleton-count reduction
@@ -350,6 +358,75 @@ These limits count new obligations, not earlier earned duties: an independently
 established pending Finesse may be reused as a Play while a later clue adds one
 new Finesse.
 
+For a proposed Finesse, certify the supplier windows already selected by the
+ordinary stage traversal. Every selected original must already be protected and
+have permission from its original knowledge, qualified Good Touch at that
+same-colour stage, or established prior Play, Prompt or Finesse permissions.
+Require a matching original identity witness and preserve every matching
+original's condition; one independent copy cannot release another selected
+conditional copy. Existing shared-copy independence remains available unchanged.
+A missing supplier, unmarked deduction or newly required Prompt cannot supply
+this certificate. Reuse candidate membership; do not select suppliers again,
+drop candidates or reorder their windows. Certificates are temporary and can
+adjust prerequisite roles only in the new Finesse and its matching lower reading.
+Ordinary Direct/Prompt classification, Prompt reuse and Save refinement remain
+as in revision `82cd7e0ebb262834c53a2fcae5074fc92da6f691`.
+
+The existing stage traversal keeps one temporary established-prefix flag,
+separate from Save refinement. Only an independently established prefix can
+advance the certificate's same-colour playable frontier. Calculate the current
+certificate before updating that flag; a missing or newly prompted stage closes
+the prefix permanently. Later knowledge and Good Touch then use the actual
+public stacks, while complete earlier Play/Prompt/Finesse permissions remain
+available. Thus a new blind One cannot upgrade a later Two Prompt into a Play
+to admit its own Three connection. The existing whole-chain admission gate
+counts these independently justified stages, without another supplier selection
+or inference pass.
+
+Keep the original selected supplier while a blind replacement depends on new
+certificates. When the proposal is unavailable or fails stage safety, restore
+that supplier before the existing prefix safety traversal. A failed prefix also
+restores the original geometry without declaring it safe; only surviving
+proposals commit prerequisite role changes. Reuse the stored selection and
+complete stack condition, with no second supplier selection or prefix pass.
+
+An immediately playable blind card keeps the giver anchor. A delayed blind card
+uses every recorded owner of the preceding same-colour rank: reduce their
+receiver distances to one cutoff and require the blind player to act before the
+receiver after every anchor. A receiver-owned prerequisite allows a full rotation.
+Order the common window clockwise toward the receiver, preserving candidate
+exclusions, Prompt/Save precedence and the one-new-Finesse limit.
+
+The strict window is the sole timing rule, including when the receiver already
+knows the focused rank or colour. For N players, the positive receiver distance
+is `(receiver - owner - 1) % N + 1`. Reduce every recorded prerequisite owner to
+the minimum distance and require a strictly smaller distance for the blind
+player. Equality excludes playing a prerequisite and its blind successor on the
+same turn. Thus Bob's established B2 cannot justify Bob's blind B3 after Emily
+has already had her next turn, even when she knows her focus is B4. Cathy's W1
+can justify Alice's blind W2 before Cathy's next turn with a focused W3.
+
+Pack one candidate window in cyclic seat order. No focus-knowledge argument,
+expanded-window backup or later ordinary-reading veto is needed. Ordinary
+supplier safety restoration remains separate and unchanged. The cutoff reuses
+existing candidate membership and needs no owner-by-candidate search, new
+inference pass, matching job, capacity or retained field.
+
+Keep immediate fallback behavior; if the observer knows the focus equals the
+proposed delayed blind identity,
+reject the higher interpretation, including its structurally possible reading.
+
+Match lower/higher prefixes before prerequisite-role normalization, requiring
+the same identities, roles, conditional flags, assumptions, independence and
+ordered original candidates. The lower reading passes existing safety and
+qualification with its original geometry. Only a matching higher Finesse that
+survives those checks can attach the delayed conditional window; preserve the
+lower reading's qualification flags. Both readings then retain their shared
+prefix: W1 before conditional W2, or W1 before finesse W2 for W3. Existing
+completion, readiness and nonresponse rules preserve that wait when W1 is
+postponed. This adds no retained field, reporting path, inference pass, matching
+job or capacity, and leaves earlier clue records and ambiguous responses intact.
+
 A compatible original Play or Finesse alternative remains available in the
 receiver's or observer's hidden hand before considering a new hidden Prompt.
 Another supported Save identity does not erase that partial named meaning.
@@ -466,6 +543,10 @@ explaining original group and another surviving supported local meaning.
 Ordinary or untrusted copies cannot erase learned identity; concrete visible-focus
 reads keep their stricter original guard. This is event-local attribution, not
 reconstruction of combinations across clues.
+Establishing a deferred supplier narrows enabled original membership without
+changing that window's conditional provenance. The supplier certificate alone
+cannot select between competing clue groups or enable concrete visible-focus
+filtering. Delayed forward response windows retain this same distinction.
 
 Failure to prove an ordinary play in a foreign scope does not establish that
 the actor needed a Prompt or Finesse. For an independently positive card, the
@@ -480,7 +561,23 @@ Semantic nonresponse requires eligible connecting evidence and the frozen
 trusted-action verdict for both
 tentative Finesse elimination and conditional cursor advancement. Prospective
 clue contexts assume a compliant pass; an actual violation cannot refute an
-unseen explanation by presumed compliance. Public matching responses, wrong
+unseen explanation by presumed compliance.
+
+A required delayed Finesse has one separate refusal rule. Its higher focus
+interpretation may be withdrawn when the original responder misses its available
+turn after every recorded ordinary prerequisite was answered by an enabled
+original candidate. Use the frozen current stage and exact ready identity;
+the prerequisite's own play cannot also count as refusing its successor.
+A higher-priority Finesse defers this opportunity, and a successful matching
+public play completes the stage instead. Apply withdrawal only to an accepted,
+qualified interpretation in usable scopes, with its original focus still held
+and the actual verdict operationally resolved. Preserve independent clues and
+the ordinary lower focus's conditional fallback. The actual action retains its
+frozen violation, with no new learning based on presumed compliance. Immediate
+established Finesses keep their existing refusal behavior. When the last focus
+interpretation ends, reuse the ordinary literal-information fallback.
+
+Public matching responses, wrong
 original reveals, focus conditioning and departures still update independently
 of trust. A successful external copy may retire a held focus's useful duty
 without disproving that card's learned identity. Public response completion

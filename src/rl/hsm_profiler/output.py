@@ -99,7 +99,39 @@ def read_capture_config(path: Path, base: ProfilerConfig) -> ProfilerConfig:
         turn=len(actions),
         json_output=None,
         capture_all=False,
+        regenerate=False,
     )
+
+
+def resolve_regeneration_path(config: ProfilerConfig) -> Path:
+    """Find the unique approved game matching the requested seed and topology.
+
+    Args:
+        config: Requested seed, game index, and player count.
+
+    Returns:
+        The matching game's existing path, independent of its filename.
+
+    Raises:
+        ValueError: No unique match exists or a saved game's inputs are invalid.
+        OSError: A saved document cannot be read.
+    """
+    # Stored seeds already include the game index; filenames are not metadata.
+    seed = config.seed + config.game_index
+    matches = []
+    for path in approved_game_paths():
+        saved = read_capture_config(path, config)
+        if (saved.seed, saved.num_players) == (seed, config.num_players):
+            matches.append(path)
+    identity = f"seed {seed} and {config.num_players} players"
+    if not matches:
+        raise ValueError(f"No approved game matches {identity}")
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous approved games matching {identity}: "
+            + ", ".join(str(path) for path in matches)
+        )
+    return matches[0]
 
 
 def resolve_capture_target(config: ProfilerConfig) -> CaptureTarget:

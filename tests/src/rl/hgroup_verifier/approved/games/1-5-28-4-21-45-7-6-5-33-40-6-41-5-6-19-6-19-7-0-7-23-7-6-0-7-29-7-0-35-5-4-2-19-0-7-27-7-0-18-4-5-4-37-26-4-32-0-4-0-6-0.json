@@ -43181,12 +43181,12 @@
         {
           "action_id": 40,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -43235,21 +43235,15 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "R3",
-              "G3"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 41,
@@ -43851,9 +43845,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2",
-                  "G3"
+                  "G1"
                 ]
               },
               "ready": {
@@ -43929,9 +43921,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2",
-                  "G3"
+                  "G1"
                 ]
               },
               "ready": {
@@ -44007,9 +43997,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2",
-                  "G3"
+                  "G1"
                 ]
               },
               "ready": {
@@ -44089,8 +44077,6 @@
                 "duplicated": [
                   "Y1",
                   "G1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -44344,11 +44330,13 @@
               "meanings": {
                 "good_touch": [
                   "R3",
-                  "G3"
+                  "Y3",
+                  "B3"
                 ],
                 "play": [
                   "R3",
-                  "G3"
+                  "Y3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -44369,7 +44357,8 @@
               "known_trash": false,
               "note_identities": [
                 "R3",
-                "G3"
+                "Y3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -44429,8 +44418,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2"
+                  "G1"
                 ]
               },
               "ready": {
@@ -44507,8 +44495,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2"
+                  "G1"
                 ]
               },
               "ready": {
@@ -44571,9 +44558,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [
@@ -44640,8 +44625,7 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G1",
-                  "G2"
+                  "G1"
                 ]
               },
               "ready": {
@@ -44728,8 +44712,6 @@
                 "duplicated": [
                   "Y1",
                   "G1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -44817,8 +44799,6 @@
                 "duplicated": [
                   "Y1",
                   "G1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -44906,8 +44886,6 @@
                 "duplicated": [
                   "Y1",
                   "G1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -44995,8 +44973,6 @@
                 "duplicated": [
                   "Y1",
                   "G1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -45077,8 +45053,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -45149,8 +45123,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -45272,15 +45244,12 @@
                 "good_touch": [],
                 "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G3",
                   "W3"
                 ]
               },
@@ -45291,9 +45260,7 @@
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -46284,12 +46251,12 @@
         {
           "action_id": 15,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -46336,22 +46303,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 16,
@@ -47302,7 +47264,8 @@
               "B2"
             ],
             "delayed_play": [
-              "Y2"
+              "Y2",
+              "G2"
             ]
           }
         },
@@ -47632,12 +47595,12 @@
         {
           "action_id": 35,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -47684,33 +47647,27 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "R3",
-              "G3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 36,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -47757,23 +47714,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 37,
@@ -48374,12 +48325,12 @@
         {
           "action_id": 46,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -48426,23 +48377,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 47,
@@ -48644,9 +48589,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -48720,9 +48663,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -48796,9 +48737,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -48876,8 +48815,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49001,9 +48938,7 @@
                 "good_touch": [
                   "Y1"
                 ],
-                "play": [
-                  "Y1"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
@@ -49018,9 +48953,7 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "Y1"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
@@ -49221,8 +49154,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -49299,8 +49231,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -49362,9 +49293,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [
@@ -49431,8 +49360,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -49518,8 +49446,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49606,8 +49532,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49694,8 +49618,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49782,8 +49704,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49865,8 +49785,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -49938,8 +49856,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -50005,30 +49921,23 @@
                 "good_touch": [],
                 "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G3",
                   "W3"
                 ]
               },
               "ready": {
                 "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ]
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -50055,9 +49964,6 @@
                 "colors": [],
                 "ranks": []
               },
-              "observed_finesse": [
-                "G2"
-              ],
               "literal_clued": false
             },
             {
@@ -50101,8 +50007,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -50775,12 +50679,12 @@
         {
           "action_id": 10,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -50827,22 +50731,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 11,
@@ -51829,7 +51728,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
               "G2"
@@ -52113,12 +52012,12 @@
         {
           "action_id": 30,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -52165,32 +52064,27 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 31,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -52237,23 +52131,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 32,
@@ -52854,12 +52742,12 @@
         {
           "action_id": 41,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -52906,23 +52794,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 42,
@@ -53125,10 +53007,15 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "G2"
+              "R2",
+              "G2",
+              "B2"
+            ],
+            "delayed_play": [
+              "Y2"
             ]
           }
         },
@@ -53464,10 +53351,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -53542,10 +53426,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -53620,10 +53501,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G3",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -53704,9 +53582,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
@@ -53781,10 +53656,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G2",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -53907,9 +53779,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -53960,10 +53830,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -53983,7 +53853,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -54043,9 +53913,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -54122,9 +53990,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -54186,9 +54052,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [
@@ -54255,9 +54119,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y1",
-                  "G2",
-                  "G4"
+                  "Y1"
                 ]
               },
               "ready": {
@@ -54339,8 +54201,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -54393,11 +54253,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -54416,7 +54274,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -54472,8 +54329,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -54551,8 +54406,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -54629,9 +54482,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
@@ -54703,9 +54553,6 @@
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G2",
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
@@ -54769,37 +54616,25 @@
               ],
               "meanings": {
                 "good_touch": [],
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
                 "duplicated": [
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
               "ready": {
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ]
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -54871,9 +54706,6 @@
                 ],
                 "duplicated": [
                   "Y1",
-                  "G2",
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
@@ -55829,8 +55661,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -55852,11 +55684,17 @@
               "hand_slot": 3
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 15,
+              "seat": 3,
+              "hand_slot": 3
+            }
+          ],
           "side_bad_touch_cards": [],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -55864,24 +55702,24 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 15,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -55928,22 +55766,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 16,
@@ -56266,7 +56099,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
               "G2"
@@ -57238,8 +57071,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -57261,11 +57094,17 @@
               "hand_slot": 3
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 15,
+              "seat": 3,
+              "hand_slot": 3
+            }
+          ],
           "side_bad_touch_cards": [],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -57273,24 +57112,24 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 36,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -57337,23 +57176,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 37,
@@ -57410,22 +57243,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5",
-              "W5"
-            ],
             "five_save": [
               "R5",
               "G5",
@@ -57560,10 +57389,14 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "G2"
+              "G2",
+              "B2"
+            ],
+            "delayed_play": [
+              "Y2"
             ]
           }
         },
@@ -57928,6 +57761,7 @@
           "meaning_identities": {
             "immediate_play": [
               "R2",
+              "G2",
               "B2"
             ],
             "delayed_play": [
@@ -58248,10 +58082,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58324,10 +58155,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58400,10 +58228,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58484,8 +58309,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -58563,10 +58386,7 @@
                 "trash": [
                   "W2"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58637,10 +58457,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58690,10 +58507,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3",
+                  "Y3"
                 ],
                 "play": [
-                  "G3"
+                  "R3",
+                  "Y3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -58713,7 +58532,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3",
+                "Y3"
               ],
               "literal_candidates": [
                 "R3",
@@ -58773,9 +58593,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
-                  "G4",
                   "W3"
                 ]
               },
@@ -58862,9 +58679,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -58939,9 +58754,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -59002,9 +58815,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [
@@ -59070,9 +58881,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -59155,8 +58964,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -59209,11 +59016,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -59232,7 +59037,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -59290,8 +59094,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -59371,8 +59173,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -59451,8 +59251,6 @@
                   "W2"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -59526,8 +59324,6 @@
                   "W2"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -59591,13 +59387,9 @@
               ],
               "meanings": {
                 "good_touch": [],
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
@@ -59605,24 +59397,17 @@
                   "W2"
                 ],
                 "duplicated": [
-                  "G3",
                   "W3"
                 ]
               },
               "ready": {
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ]
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -59695,8 +59480,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G2",
-                  "G3",
                   "W3"
                 ]
               },
@@ -60364,12 +60147,12 @@
         {
           "action_id": 10,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -60416,22 +60199,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 11,
@@ -60754,7 +60532,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
               "G2"
@@ -61767,12 +61545,12 @@
         {
           "action_id": 31,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -61819,23 +61597,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4",
-              "W4"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 32,
@@ -61892,22 +61664,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5",
-              "W5"
-            ],
             "five_save": [
               "R5",
               "G5",
@@ -62042,10 +61810,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "G2"
+              "Y2",
+              "G2",
+              "B2"
             ]
           }
         },
@@ -62411,6 +62181,7 @@
             "immediate_play": [
               "R2",
               "Y2",
+              "G2",
               "B2"
             ]
           }
@@ -62746,6 +62517,7 @@
           "meaning_identities": {
             "immediate_play": [
               "Y2",
+              "G2",
               "B2"
             ]
           }
@@ -62753,12 +62525,12 @@
         {
           "action_id": 45,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -62805,22 +62577,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 46,
@@ -63083,10 +62850,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63162,10 +62926,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63241,10 +63002,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63324,10 +63082,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63402,9 +63157,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63473,9 +63226,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63525,10 +63276,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -63548,7 +63299,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -63606,10 +63357,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63697,9 +63445,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63777,9 +63523,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63857,9 +63601,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -63942,10 +63684,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64027,10 +63766,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64081,11 +63817,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -64106,7 +63840,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -64158,10 +63891,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64233,10 +63963,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64314,10 +64041,7 @@
                 "trash": [
                   "W3"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64390,10 +64114,7 @@
                 "trash": [
                   "W3"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64457,37 +64178,25 @@
               ],
               "meanings": {
                 "good_touch": [],
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": [
                   "W3"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ]
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -64557,10 +64266,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -64915,16 +64621,16 @@
         {
           "action_id": 5,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "prompt_response": {
               "follows": false,
@@ -64954,7 +64660,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": false,
+          "known_playable": true,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -64965,7 +64671,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": false,
+          "good_touch_playable": true,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -65288,7 +64994,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
               "G2"
@@ -65481,7 +65187,13 @@
               "hand_slot": 0
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 0,
+              "seat": 0,
+              "hand_slot": 0
+            }
+          ],
           "side_bad_touch_cards": [
             {
               "card_id": 3,
@@ -65495,8 +65207,8 @@
             }
           ],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -65511,7 +65223,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 14,
@@ -65909,8 +65621,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -65963,22 +65675,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G4"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 21,
@@ -66587,10 +66294,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
+          "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "G2"
+              "Y2",
+              "G2",
+              "B2"
             ]
           }
         },
@@ -66956,6 +66665,7 @@
             "immediate_play": [
               "R2",
               "Y2",
+              "G2",
               "B2"
             ]
           }
@@ -67044,8 +66754,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -67067,11 +66777,17 @@
               "hand_slot": 0
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 0,
+              "seat": 0,
+              "hand_slot": 0
+            }
+          ],
           "side_bad_touch_cards": [],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -67079,14 +66795,14 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 37,
@@ -67291,6 +67007,7 @@
           "meaning_identities": {
             "immediate_play": [
               "Y2",
+              "G2",
               "B2"
             ]
           }
@@ -67298,12 +67015,12 @@
         {
           "action_id": 40,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -67350,22 +67067,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 41,
@@ -67374,8 +67086,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -67428,25 +67140,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "W4"
-            ],
-            "delayed_play": [
-              "G4"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 42,
@@ -67976,9 +67680,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68055,9 +67757,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68134,9 +67834,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68217,9 +67915,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68291,10 +67987,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G2",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -68354,10 +68047,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G2",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -68403,10 +68093,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3",
+                  "B3"
                 ],
                 "play": [
-                  "G3"
+                  "R3",
+                  "B3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -68426,7 +68118,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3",
+                "B3"
               ],
               "literal_candidates": [
                 "R3",
@@ -68455,10 +68148,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y2"
+                  "Y2",
+                  "Y3"
                 ],
                 "play": [
-                  "Y2"
+                  "Y2",
+                  "Y3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -68471,16 +68166,15 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "Y2"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y2"
+                "Y2",
+                "Y3"
               ],
               "literal_candidates": [
                 "Y1",
@@ -68541,8 +68235,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68620,8 +68313,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68699,8 +68391,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68784,9 +68475,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68872,9 +68561,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -68926,11 +68613,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -68951,7 +68636,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -69006,9 +68690,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -69084,9 +68766,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -69163,9 +68843,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -69237,9 +68915,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -69301,13 +68977,9 @@
               ],
               "meanings": {
                 "good_touch": [],
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
@@ -69315,24 +68987,17 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
-                "play": [
-                  "G2"
-                ],
+                "play": [],
                 "prompt": [],
-                "finesse": [
-                  "G2"
-                ]
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G2"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "R2",
                 "R3",
@@ -69400,9 +69065,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -69470,7 +69133,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69531,7 +69194,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69592,7 +69255,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69653,7 +69316,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69714,7 +69377,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69775,7 +69438,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69819,23 +69482,23 @@
         {
           "action_id": 6,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "prompt_response": {
               "follows": false,
               "violations": false
             },
             "finesse_response": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "good_touch": {
@@ -69858,7 +69521,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": true,
+          "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -69897,7 +69560,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -69958,7 +69621,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70097,7 +69760,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70336,8 +69999,8 @@
         {
           "action_id": 14,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -70353,7 +70016,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -70425,7 +70088,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70498,7 +70161,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70632,7 +70295,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70766,7 +70429,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -70839,7 +70502,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -71023,8 +70686,8 @@
         {
           "action_id": 24,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -71040,7 +70703,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71099,8 +70762,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -71112,7 +70775,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71147,22 +70810,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 26,
@@ -71245,7 +70903,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71312,7 +70970,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -71385,7 +71043,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -71446,6 +71104,7 @@
           "meaning_identities": {
             "immediate_play": [
               "R2",
+              "G2",
               "B2"
             ]
           }
@@ -71531,7 +71190,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71659,7 +71318,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -71715,8 +71374,8 @@
         {
           "action_id": 34,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -71732,7 +71391,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71791,8 +71450,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -71804,7 +71463,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -71839,22 +71498,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "delayed_play": [
-              "G3"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 36,
@@ -71876,7 +71530,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -72010,7 +71664,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -72094,7 +71748,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -72455,8 +72109,8 @@
         {
           "action_id": 45,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -72472,7 +72126,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -72532,8 +72186,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -72545,7 +72199,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -72580,31 +72234,23 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false,
-          "meaning_identities": {
-            "immediate_play": [
-              "W4"
-            ],
-            "delayed_play": [
-              "G4"
-            ]
-          }
+          "minimum_value": false
         },
         {
           "action_id": 47,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -72620,7 +72266,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -72655,22 +72301,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5",
-              "W5"
-            ],
             "five_save": [
               "R5",
               "Y5",
@@ -72744,14 +72386,8 @@
       ],
       "early_game_active": true,
       "actions_available": true,
-      "required_finesse_cards": [
-        {
-          "card_id": 21,
-          "seat": 4,
-          "hand_slot": 2
-        }
-      ],
-      "prioritized_finesse_card_id": 21
+      "required_finesse_cards": [],
+      "prioritized_finesse_card_id": null
     },
     {
       "boundary": 15,
@@ -72812,8 +72448,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -72889,8 +72524,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -72966,8 +72600,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -73047,8 +72680,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -73123,9 +72755,7 @@
                 "trash": [
                   "G2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -73189,9 +72819,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -73236,9 +72864,11 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "R3",
                   "G3"
                 ],
                 "play": [
+                  "R3",
                   "G3"
                 ],
                 "prompt": [],
@@ -73252,15 +72882,14 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "R3",
                 "G3"
               ],
               "literal_candidates": [
@@ -73619,8 +73248,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -73708,8 +73336,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -73761,11 +73388,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -73786,7 +73411,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -73843,8 +73467,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -73922,8 +73545,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -74002,8 +73624,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -74077,8 +73698,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -74160,8 +73780,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -74248,8 +73867,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G3"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -75660,8 +75278,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
-          "prompt_route": false,
+          "direct_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -77075,7 +76693,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -77149,22 +76767,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5",
-              "W5"
-            ],
             "five_save": [
               "R5",
               "G5",
@@ -77642,9 +77256,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -77722,9 +77334,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -77802,9 +77412,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -77888,9 +77496,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -77964,9 +77570,7 @@
                 "trash": [
                   "G2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -78027,9 +77631,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -78074,10 +77676,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -78090,16 +77692,14 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -78216,8 +77816,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G4"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -78296,8 +77895,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G4"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -78376,8 +77974,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
-                  "G4"
+                  "Y2"
                 ]
               },
               "ready": {
@@ -78462,9 +78059,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -78546,9 +78141,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -78594,10 +78187,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -78608,14 +78201,16 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "W4"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "R4",
@@ -78664,9 +78259,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -78793,9 +78386,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -78870,9 +78461,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -78955,9 +78544,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -79045,9 +78632,7 @@
                 ],
                 "duplicated": [
                   "Y2",
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -79464,16 +79049,16 @@
         {
           "action_id": 6,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "prompt_response": {
               "follows": false,
@@ -79503,7 +79088,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": true,
+          "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -79514,7 +79099,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": true,
+          "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -82150,8 +81735,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -82228,8 +81812,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -82306,8 +81889,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -82392,8 +81974,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -82469,9 +82050,7 @@
                   "G2",
                   "W2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -82536,9 +82115,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -82583,10 +82160,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -82599,16 +82176,14 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -82670,9 +82245,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3",
-                  "G4"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -82997,8 +82570,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -83084,9 +82656,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -83132,10 +82702,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -83146,14 +82716,16 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "W4"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "R4",
@@ -83206,9 +82778,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -83337,8 +82907,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -83414,8 +82983,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -83501,8 +83069,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -83593,8 +83160,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -86700,8 +86266,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -86779,8 +86344,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -86858,8 +86422,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -86941,8 +86504,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -87121,10 +86683,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -87137,16 +86699,14 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -87204,8 +86764,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -87456,8 +87015,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -87547,8 +87105,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -87626,9 +87183,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -87674,11 +87229,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -87699,7 +87252,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -87745,9 +87297,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -87875,8 +87425,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -87951,8 +87500,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -88033,8 +87581,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -88120,8 +87667,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y3",
-                  "G3"
+                  "Y3"
                 ]
               },
               "ready": {
@@ -88477,16 +88023,16 @@
         {
           "action_id": 5,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "prompt_response": {
               "follows": false,
@@ -88516,7 +88062,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": false,
+          "known_playable": true,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -88527,7 +88073,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": false,
+          "good_touch_playable": true,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -89032,7 +88578,13 @@
               "hand_slot": 0
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 0,
+              "seat": 0,
+              "hand_slot": 0
+            }
+          ],
           "side_bad_touch_cards": [
             {
               "card_id": 3,
@@ -89046,8 +88598,8 @@
             }
           ],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -89062,7 +88614,7 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 14,
@@ -89503,8 +89055,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
-          "prompt_route": false,
+          "direct_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
@@ -90594,8 +90146,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -90617,11 +90169,17 @@
               "hand_slot": 0
             }
           ],
-          "focus_bad_touch_cards": [],
+          "focus_bad_touch_cards": [
+            {
+              "card_id": 0,
+              "seat": 0,
+              "hand_slot": 0
+            }
+          ],
           "side_bad_touch_cards": [],
           "known_playable": false,
-          "focus_good_touch": true,
-          "focus_bad_touch": false,
+          "focus_good_touch": false,
+          "focus_bad_touch": true,
           "necessary_save_exception": false,
           "known_trash": false,
           "chop": false,
@@ -90629,14 +90187,14 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": false
         },
         {
           "action_id": 37,
@@ -90890,7 +90448,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": false,
+          "finesse_route": true,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -90902,6 +90460,9 @@
           "meaning_identities": {
             "immediate_play": [
               "G3"
+            ],
+            "delayed_play": [
+              "R3"
             ]
           }
         },
@@ -90973,7 +90534,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
@@ -91523,9 +91084,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91601,9 +91160,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91679,9 +91236,7 @@
                   "G1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91761,9 +91316,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91833,9 +91386,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91894,9 +91445,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -91942,10 +91491,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G3"
+                  "R3"
                 ],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -91958,16 +91507,14 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -92025,10 +91572,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3",
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92273,9 +91817,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92363,9 +91905,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92443,9 +91983,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92491,10 +92029,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -92505,14 +92043,16 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "W4"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "R4",
@@ -92558,9 +92098,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92636,9 +92174,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92719,9 +92255,7 @@
                   "Y3",
                   "W3"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92792,9 +92326,7 @@
                   "Y3",
                   "W3"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92871,9 +92403,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -92955,9 +92485,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -94695,8 +94223,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
-          "prompt_route": false,
+          "direct_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -95378,7 +94906,7 @@
           "trash_before_chop": false,
           "direct_route": true,
           "prompt_route": false,
-          "finesse_route": false,
+          "finesse_route": true,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -95390,6 +94918,9 @@
           "meaning_identities": {
             "immediate_play": [
               "G3"
+            ],
+            "delayed_play": [
+              "R3"
             ]
           }
         },
@@ -96118,7 +95649,7 @@
           "chop": false,
           "trash_before_chop": false,
           "direct_route": true,
-          "prompt_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -96129,6 +95660,9 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
+            "immediate_play": [
+              "W4"
+            ],
             "delayed_play": [
               "G4"
             ]
@@ -96189,21 +95723,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ],
             "five_save": [
               "R5",
               "G5",
@@ -96341,8 +95872,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -96419,8 +95949,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -96497,8 +96026,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -96580,8 +96108,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -96657,9 +96184,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -96721,9 +96246,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -96767,11 +96290,9 @@
                 "W3"
               ],
               "meanings": {
-                "good_touch": [
-                  "G3"
-                ],
+                "good_touch": [],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -96786,16 +96307,14 @@
                 ]
               },
               "ready": {
-                "play": [
-                  "G3"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
-              "known_trash": false,
+              "known_trash": true,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -96855,9 +96374,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97116,8 +96633,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97206,8 +96722,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97296,9 +96811,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -97339,11 +96852,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4",
                   "W4"
                 ],
                 "play": [
-                  "G4",
                   "W4"
                 ],
                 "prompt": [],
@@ -97364,7 +96875,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4",
                 "W4"
               ],
               "literal_candidates": [
@@ -97407,9 +96917,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -97536,8 +97044,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97612,8 +97119,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97696,8 +97202,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -97785,8 +97290,7 @@
                 ],
                 "duplicated": [
                   "R2",
-                  "R3",
-                  "G3"
+                  "R3"
                 ]
               },
               "ready": {
@@ -100898,9 +100402,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -100978,9 +100480,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101058,9 +100558,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101144,9 +100642,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101216,9 +100712,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -101276,9 +100770,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -101322,11 +100814,9 @@
                 "W3"
               ],
               "meanings": {
-                "good_touch": [
-                  "G3"
-                ],
+                "good_touch": [],
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -101342,15 +100832,15 @@
               },
               "ready": {
                 "play": [
-                  "G3"
+                  "R3"
                 ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
-              "known_trash": false,
+              "known_trash": true,
               "note_identities": [
-                "G3"
+                "R3"
               ],
               "literal_candidates": [
                 "R3",
@@ -101406,9 +100896,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101496,9 +100984,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -101575,9 +101061,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -101661,9 +101145,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101753,9 +101235,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -101830,9 +101310,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -101873,10 +101351,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -101887,14 +101365,16 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "W4"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "G4",
@@ -101935,9 +101415,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -102061,9 +101539,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -102137,9 +101613,7 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -102221,9 +101695,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -102310,9 +101782,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -102485,8 +101955,8 @@
         {
           "action_id": 2,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": false,
@@ -102517,8 +101987,8 @@
               "violations": false
             },
             "discard": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             }
           },
           "focus": [],
@@ -102528,9 +101998,9 @@
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
-          "known_trash": false,
+          "known_trash": true,
           "chop": false,
-          "trash_before_chop": false,
+          "trash_before_chop": true,
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
@@ -102779,7 +102249,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": true,
+          "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -105741,9 +105211,7 @@
                   "G2",
                   "W2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -105807,9 +105275,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -105890,8 +105356,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -105982,8 +105447,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -106433,10 +105897,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -106448,7 +105912,7 @@
               },
               "ready": {
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": []
@@ -106456,7 +105920,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "G4",
@@ -110313,9 +109777,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -110375,9 +109837,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -110454,8 +109914,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -110542,8 +110001,7 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R3",
-                  "G4"
+                  "R3"
                 ]
               },
               "ready": {
@@ -111011,12 +110469,8 @@
                 "B4"
               ],
               "meanings": {
-                "good_touch": [
-                  "G4"
-                ],
-                "play": [
-                  "G4"
-                ],
+                "good_touch": [],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
@@ -111026,17 +110480,13 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G4"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G4"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "G4",
                 "W4",
@@ -111802,16 +111252,16 @@
         {
           "action_id": 5,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "prompt_response": {
               "follows": false,
@@ -111841,7 +111291,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": true,
+          "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -111852,7 +111302,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": true,
+          "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -112796,8 +112246,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -112850,17 +112300,22 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "G4"
+            ]
+          }
         },
         {
           "action_id": 21,
@@ -113938,7 +113393,8 @@
           "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "Y4"
+              "Y4",
+              "G4"
             ],
             "delayed_play": [
               "R4"
@@ -114208,8 +113664,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -114262,17 +113718,26 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "G4",
+              "W4"
+            ],
+            "delayed_play": [
+              "R4"
+            ]
+          }
         },
         {
           "action_id": 42,
@@ -114617,6 +114082,7 @@
           "meaning_identities": {
             "immediate_play": [
               "Y4",
+              "G4",
               "W4"
             ],
             "delayed_play": [
@@ -115128,9 +114594,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -115189,9 +114653,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -115269,9 +114731,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -115358,9 +114818,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -115825,12 +115283,8 @@
                 "B4"
               ],
               "meanings": {
-                "good_touch": [
-                  "G4"
-                ],
-                "play": [
-                  "G4"
-                ],
+                "good_touch": [],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
@@ -115840,17 +115294,13 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G4"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G4"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "G4",
                 "W4",
@@ -118016,8 +117466,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
-          "prompt_route": false,
+          "direct_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -119506,21 +118956,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ],
             "five_save": [
               "G5",
               "W5",
@@ -119888,9 +119335,7 @@
                 "trash": [
                   "R2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -119953,9 +119398,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -120035,9 +119478,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -120126,9 +119567,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -120595,12 +120034,8 @@
                 "B4"
               ],
               "meanings": {
-                "good_touch": [
-                  "G4"
-                ],
-                "play": [
-                  "G4"
-                ],
+                "good_touch": [],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
@@ -120610,17 +120045,13 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G4"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G4"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "G4",
                 "W4",
@@ -124174,9 +123605,7 @@
                   "G3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124245,9 +123674,7 @@
                   "G3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124373,9 +123800,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124443,9 +123868,7 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124502,9 +123925,7 @@
                   "W1",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124578,9 +123999,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124663,9 +124082,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124751,9 +124168,7 @@
                   "W2",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124837,9 +124252,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -124928,9 +124341,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125019,9 +124430,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125136,10 +124545,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -125151,7 +124560,7 @@
               },
               "ready": {
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": []
@@ -125159,7 +124568,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "G4",
@@ -125272,9 +124681,7 @@
                   "W3",
                   "B1"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125358,9 +124765,7 @@
                   "W3",
                   "B2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125434,9 +124839,7 @@
                   "W3",
                   "B2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125518,9 +124921,7 @@
                   "B1",
                   "B2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -125607,9 +125008,7 @@
                   "B1",
                   "B2"
                 ],
-                "duplicated": [
-                  "G4"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -129685,10 +129084,10 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G4"
+                  "W4"
                 ],
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -129700,7 +129099,7 @@
               },
               "ready": {
                 "play": [
-                  "G4"
+                  "W4"
                 ],
                 "prompt": [],
                 "finesse": []
@@ -129708,7 +129107,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G4"
+                "W4"
               ],
               "literal_candidates": [
                 "G4",
@@ -130876,8 +130275,8 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
-          "prompt_route": false,
+          "direct_route": false,
+          "prompt_route": true,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
@@ -132303,7 +131702,8 @@
           "minimum_value": false,
           "meaning_identities": {
             "immediate_play": [
-              "G4"
+              "G4",
+              "W4"
             ]
           }
         },
@@ -132362,21 +131762,18 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "G5"
-            ],
             "five_save": [
               "G5",
               "B5"
@@ -134502,12 +133899,8 @@
                 "B4"
               ],
               "meanings": {
-                "good_touch": [
-                  "G4"
-                ],
-                "play": [
-                  "G4"
-                ],
+                "good_touch": [],
+                "play": [],
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
@@ -134517,17 +133910,13 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [
-                  "G4"
-                ],
+                "play": [],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
-              "note_identities": [
-                "G4"
-              ],
+              "note_identities": [],
               "literal_candidates": [
                 "G4",
                 "W4",
@@ -135254,16 +134643,16 @@
         {
           "action_id": 5,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
               "follows": false,
               "violations": false
             },
             "play_response": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "prompt_response": {
               "follows": false,
@@ -135293,7 +134682,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": true,
+          "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -135304,7 +134693,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": true,
+          "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -137937,7 +137326,7 @@
         }
       ],
       "early_game_active": false,
-      "actions_available": true,
+      "actions_available": false,
       "required_finesse_cards": [],
       "prioritized_finesse_card_id": null
     },

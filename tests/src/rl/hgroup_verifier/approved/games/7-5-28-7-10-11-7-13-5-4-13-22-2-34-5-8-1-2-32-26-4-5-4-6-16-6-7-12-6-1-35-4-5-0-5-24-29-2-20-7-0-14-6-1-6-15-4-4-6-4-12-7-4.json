@@ -163570,12 +163570,12 @@
         {
           "action_id": 42,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -163624,15 +163624,20 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": false,
+          "finesse_route": true,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": true,
+          "meaning_identities": {
+            "delayed_play": [
+              "Y5"
+            ]
+          }
         },
         {
           "action_id": 43,

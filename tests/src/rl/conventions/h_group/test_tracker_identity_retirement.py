@@ -7,7 +7,7 @@ import pytest
 from rl.conventions.h_group import authority, lifecycle
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import (
-    assertion_support, deferred_blue_test_support, scenario_support,
+    assertion_support, retained_blue_test_support, scenario_support,
 )
 
 
@@ -144,11 +144,10 @@ def _cathys_original_blue_three_after_trusted_prerequisite():
     Returns:
         Actual Cathy boundary preserving the original conditional stage payload.
     """
-    # Before Bob answers, Cathy legitimately retains her own hidden original11
-    # beside Bob21. His real B2 response certifies Bob21, without revealing hers.
-    game = deferred_blue_test_support.before_blue_two_response(
-        cathy_identity=22, focus_action=46, emily_replacement=2,
-        expected_minimum_value=False)
+    # The declared legacy record retains Cathy's hidden original11 beside Bob21.
+    # Its consumer must attribute the actual B2 response without revealing hers.
+    game = retained_blue_test_support.before_blue_two_response(
+        cathy_identity=22, focus_action=46, emily_replacement=2)
     group = int(game.state.clues.count[0]) - 1
     assert bool(game.state.clues.accepted[0, 2, group])
     stored, possible = _cathys_original_blue_three_window(game, group)
@@ -160,7 +159,7 @@ def _cathys_original_blue_three_after_trusted_prerequisite():
     original = game.state.clues.play_routes.candidate_ids[0, 2, group].tolist()
     assert int(game.state.literal_masks[0, 11]) == (1 << 25) - 1
     assert not bool(game.state.literal_positive[0, 11])
-    deferred_blue_test_support._play_known_original(game, 4, 4, 21)
+    retained_blue_test_support._play_known_original(game, 4, 4, 21)
     assert _cathys_original_blue_three_window(game, group) == ({21}, {21})
     assert game.state.clues.play_routes.candidate_ids[0, 2, group].tolist() == original
     assert int(game.state.literal_masks[0, 11]) == (1 << 25) - 1
@@ -171,8 +170,8 @@ def _cathys_original_blue_three_after_trusted_prerequisite():
 @pytest.mark.jax
 def test_established_deferred_identity_survives_another_original_blue_three_play():
     """Keep Bob's learned original B3 after Cathy's other physical B3 plays."""
-    # The hidden-copy control already has a genuine shared producer.
-    # Its real B1, Rank4 and original B2 response establish Bob21 in Cathy's view.
+    # The original relationship is supplied explicitly. Its real B2 response
+    # teaches Bob21 in Cathy's view before her independent physical B3 departs.
     game = _cathys_original_blue_three_after_trusted_prerequisite()
     assert int(game.authority.cur_player_idx[0].argmax()) == 2
     assert assertion_support.card_location(game.state, 21) == (1, 2)

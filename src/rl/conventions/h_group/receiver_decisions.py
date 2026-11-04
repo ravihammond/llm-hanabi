@@ -185,7 +185,7 @@ def _known_trash(support, dead, duplicated, accounted, clued):
 
 
 def _roles(facts, overlay, domain, named, playable):
-    """Add only surviving receiver focus roles and unanimous immediate plays.
+    """Apply current receiver Saves while retaining independent response duties.
 
     Args:
         facts: Independently prepared factual role and readiness words.
@@ -201,7 +201,10 @@ def _roles(facts, overlay, domain, named, playable):
     # uncertainty stays in the complete domain instead of becoming a failure.
     roles = facts.role_masks.at[..., 0].set(
         facts.role_masks[..., 0] | overlay.focus_roles[..., 0])
-    roles = roles.at[..., 3:6].set(roles[..., 3:6] | overlay.focus_roles[..., 1:4])
+    # A surviving replacement supplies the focus's current Save meanings. If
+    # it was withdrawn, the original factual Saves remain available instead.
+    roles = roles.at[..., 3:6].set(jnp.where(
+        (domain != 0)[..., None], overlay.focus_roles[..., 1:4], roles[..., 3:6]))
     immediate = (domain != 0) & ((domain & ~playable) == 0)
     immediate &= provenance.union(overlay.focus_roles[..., 1:4], -1) == 0
     ready = facts.ready_masks.at[..., 0].set(

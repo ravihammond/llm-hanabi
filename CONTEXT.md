@@ -18,6 +18,13 @@ An identity in the modeled owner's supported receiver beliefs or factual positiv
 **Receiver touch belief**:
 The modeled recipient's interpretation of a positive clue, retained separately from factual acceptance, physical restrictions and useful-copy guarantees. A game-legal convention violation can leave a mistaken interpretation. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Independent side beliefs survive a focus correction; named focus beliefs depend on the surviving original meaning. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
 
+A surviving replacement focus interpretation supplies its current Five, Two and
+Critical Save meanings in the shared decision view. Earlier factual Save evidence
+remains recorded, but does not add superseded Save roles to that interpretation.
+If the replacement is absent or withdrawn, the factual Save roles remain
+available. Genuine Play/Save ambiguity in the replacement and independent
+connecting duties retain their own meanings.
+
 **Perceived reservation**:
 A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Contradictory promises withdraw their dependent reservations; unsupported connections create no speculative duty. Ordinary identity uncertainty remains an identity set rather than an incomplete calculation.
 
@@ -97,6 +104,38 @@ This uses the existing four prerequisite stages and conditioned knowledge, with
 no additional solver, matching job or history traversal. Resolved meanings feed
 the unchanged canonical snapshot path.
 
+**Finesse prerequisite**:
+An already selected, protected supplier window whose original knowledge,
+qualified Good Touch or prior permissions establish every candidate's permission
+at the required same-colour stage, with matching original identity evidence
+and no selected matching original conditional on another meaning. Existing
+shared-copy independence remains unchanged. This certificate supports only a new
+Finesse and its matching lower reading; ordinary meanings keep their existing
+classification.
+Advance the certificate's same-colour frontier only through independently
+established preceding stages. A missing supplier or new Prompt stops that
+advancement for the rest of the connection: a proposed new Finesse cannot make
+a later Prompt count as an established Play. Complete earlier named permissions
+remain available while waiting. Apply the one-new-Finesse and no-mixed-Prompt
+limits to the whole connection using these independent classifications.
+
+**Forward Finesse timing**:
+The response window after every recorded owner of the immediately preceding
+same-colour prerequisite, or after the giver when the blind card is already
+playable. The blind player must act strictly before the receiver's next turn
+after every anchor. A receiver-owned prerequisite allows a full rotation; a
+blind player cannot use the turn spent playing their own prerequisite.
+Reduce the recorded owners to the shortest positive distance to the receiver,
+then retain only candidates with a smaller distance. Focus knowledge and actual
+clue literals never enlarge this window. Unsupported proposals restore ordinary
+supplier geometry and cannot attach lower response windows.
+
+**Delayed lower reading**:
+A lower focus interpretation sharing an admitted higher Finesse's original
+prerequisite identities, candidates and evidence, followed by its conditional
+response window. The shared prefix preserves the prerequisite wait without
+granting the lower reading stronger connecting evidence.
+
 **Established connecting evidence**:
 Permission for an original Play interpretation to establish its connecting
 assumptions. Admission qualifies this separately from receiver compatibility.
@@ -162,6 +201,15 @@ The existing preference for known Trash before Chop, including the existing orde
 
 **Required finesse**:
 A convention obligation to play a finesse card that takes priority over other otherwise permitted actions. A duplicated card being expendable does not release this obligation.
+
+For a delayed Finesse, a missed available response can withdraw its supporting
+higher interpretation after its recorded ordinary prerequisites were answered
+by their original candidates. This uses the readiness and response opportunity
+before the action: playing a prerequisite does not also decline the next rank.
+Higher-priority responses still defer the opportunity. The missed action keeps
+its original violation verdict, and independent clues and ordinary lower
+readings survive. This withdrawal does not apply to an immediate established
+Finesse; when no interpretation remains, ordinary rejected-clue fallback applies.
 
 **Save Principle exception**:
 Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. Raw Good Touch violation evidence can coexist with a final Follow verdict; the exception does not excuse a bad focus, an unsafe connection or a missed required Finesse. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception. [ADR 0032](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules) states the current rule and supersedes the conflicting introduction in the Save Principle reference.
