@@ -114,7 +114,7 @@ def play(facts, classification, hand_size):
     """
     # Response reasons remain visible when another original duty vetoes a play.
     shape = facts.active.shape
-    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary,
+    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary | facts.prompt_alternative,
               RuleKind.PROMPT_RESPONSE: facts.prompt & ~facts.required,
               RuleKind.FINESSE_RESPONSE: facts.answers}
     violation = {RuleKind.PLAY_RESPONSE: ~facts.permission,

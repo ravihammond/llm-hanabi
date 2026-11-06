@@ -19,7 +19,7 @@ def empty(shape):
     words = jnp.zeros(shape, jnp.uint32)
     return hsm_types.ReceiverOverlay(
         words, jnp.zeros(shape + (4,), jnp.uint32), words,
-        jnp.zeros(shape, jnp.bool_))
+        jnp.zeros(shape, jnp.bool_), hsm_types.PromptPlayFacts(words, words, words))
 
 
 def condition(receiver, grounded):
@@ -38,6 +38,7 @@ def condition(receiver, grounded):
     return receiver.replace(
         focus_domains=domains,
         focus_roles=receiver.focus_roles & grounded[..., None],
+        prompt_plays=receiver.prompt_plays.restrict(grounded),
         side_beliefs=receiver.side_beliefs & grounded)
 
 
@@ -92,7 +93,8 @@ def _side_words(current, bank, index, scope, targets, admitted):
     return current.side_beliefs | (words & scope.ground[targets])
 
 
-def add_group(current, bank, game, observer, group, scope, targets, possible):
+def add_group(current, bank, game, observer, group, scope, targets, possible,
+              prompt_plays):
     """Add one rejected clue's unary receiver interpretation to owner output.
 
     Args:
@@ -104,6 +106,7 @@ def add_group(current, bank, game, observer, group, scope, targets, possible):
         scope: Already-masked Grounded and public premises for this owner.
         targets: Current positions of the owner cards requested by the caller.
         possible: Current compatibility from the existing Play-then-Save lanes.
+        prompt_plays: Focus readiness and blockers from the same local lane rows.
 
     Returns:
         Updated overlay without changing factual domains or supplier evidence.
@@ -128,4 +131,8 @@ def add_group(current, bank, game, observer, group, scope, targets, possible):
     focus_roles = current.focus_roles | jnp.where(here[:, None], roles[None], 0)
     focus_roles &= domains[:, None]
     sides = _side_words(current, bank, index, scope, targets, admitted)
-    return hsm_types.ReceiverOverlay(domains, focus_roles, sides, withdrawn)
+    # A current receiver meaning keeps its own readiness and counterexamples.
+    selected = jax.tree.map(lambda previous, added: jnp.where(here, added, previous),
+                            current.prompt_plays, prompt_plays)
+    return hsm_types.ReceiverOverlay(
+        domains, focus_roles, sides, withdrawn, selected.restrict(domains))

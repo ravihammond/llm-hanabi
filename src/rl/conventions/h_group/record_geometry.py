@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance, record_program, workers
+from . import prompt_waits, provenance, record_program, workers
 
 
 class RouteGeometry(NamedTuple):
@@ -15,10 +15,14 @@ class RouteGeometry(NamedTuple):
         positions: Int8 current positions for each original execution candidate.
         flags: Uint8 membership in bits 0 through 4, original-answer bit 5,
             and combined discharge bit 6 for each original stage.
+        wait_masks: Optional original outside predecessors per Prompt attempt.
+        wait_sources: Current eligible outside identity words per lane.
     """
 
     positions: jax.Array
     flags: jax.Array
+    wait_masks: jax.Array | None = None
+    wait_sources: jax.Array | None = None
 
 
 class GroupGeometry(NamedTuple):
@@ -31,6 +35,7 @@ class GroupGeometry(NamedTuple):
         reader_bits: Two uint32 words naming all enabled originals and the focus.
         supplier_bits: Two uint32 words naming enabled stage suppliers and focus.
         program: Optional read-only packed operands from the same original route.
+        waits: Shared original outside suppliers at their current positions.
     """
 
     routes: RouteGeometry
@@ -39,6 +44,7 @@ class GroupGeometry(NamedTuple):
     reader_bits: jax.Array
     supplier_bits: jax.Array
     program: record_program.PlayProgram | None = None
+    waits: object | None = None
 
 
 def current_positions(cards):
@@ -110,7 +116,28 @@ def discharged(routes, revealed):
     )
 
 
-def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
+def _original_readers(routes):
+    """Keep complete original reader sets beside compact execution positions.
+
+    Args:
+        routes: Original route membership and named response stages.
+
+    Returns:
+        Two-word sets of all original readers and named supplier readers.
+    """
+    # A reduced execution width never drops the full original provenance.
+    order = jnp.arange(routes.candidate_ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
+    members = provenance.card_bits(routes.candidate_ids)
+    readers = provenance.union(jnp.where(enabled[..., None], members, 0), (0, 1, 2))
+    suppliers = enabled & (routes.stage_roles[..., None] != 0)
+    suppliers = provenance.union(
+        jnp.where(suppliers[..., None], members, 0), (0, 1, 2))
+    return readers, suppliers
+
+
+def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
+                  waits=None):
     """Compile original membership and public facts without consulting domains.
 
     Args:
@@ -124,6 +151,7 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
             absent.
         candidate_limit: Static execution width; generic callers retain all
             five originals.
+        waits: Original outside supplier ledger, or no outside waits.
 
     Returns:
         Compact positions, separate completion flags and full original reader
@@ -157,32 +185,46 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
     )
     # Reader provenance still names the full immutable original bank. Its fifth
     # slot is padding in standard five-player histories, never a new supplier.
-    original_order = jnp.arange(routes.candidate_ids.shape[-1])
-    original_enabled = (
-        (routes.candidate_enabled[..., None] >> original_order) & 1
-    ) != 0
-    members = provenance.card_bits(routes.candidate_ids)
-    readers = provenance.union(
-        jnp.where(original_enabled[..., None], members, 0), (0, 1, 2)
-    )
-    suppliers = provenance.union(
-        jnp.where(
-            (original_enabled & (routes.stage_roles[..., None] != 0))[
-                ..., None
-            ],
-            members,
-            0,
-        ),
-        (0, 1, 2),
-    )
+    readers, suppliers = _original_readers(routes)
     focus_bits = provenance.card_bits(focus)
+    prepared_waits = None
+    wait_masks = None
+    if waits is not None:
+        prepared_waits = prompt_waits.prepare(waits, cards, lookup)
+        wait_masks = waits.required_masks[..., :candidate_limit]
+        readers |= provenance.union(waits.source_proof, axis=0)
     return GroupGeometry(
-        RouteGeometry(positions, flags),
+        RouteGeometry(positions, flags, wait_masks,
+                      None if waits is None else jnp.zeros(routes.alive.shape, jnp.uint32)),
         focus_position,
         public_word,
         readers | focus_bits,
         suppliers | focus_bits,
+        waits=prepared_waits,
     )
+
+
+def with_wait_sources(geometry, support, proof, focus, playable):
+    """Validate a shared wait ledger once before its existing lane traversal.
+
+    Args:
+        geometry: Prepared original group, or None for a direct component call.
+        support: Current original-card possibilities in this reader scope.
+        proof: Current identity provenance for those same cards.
+        focus: Original stable ID of the clue focus.
+        playable: Actual public playable ranks before hypothetical responses.
+
+    Returns:
+        The same group with its current outside supplier word shared by lanes.
+    """
+    # The ledger is shared across alternatives. Validate it before mapping
+    # lanes so no Prompt attempt repeats the original-card certificate read.
+    if geometry is None or geometry.waits is None:
+        return geometry
+    sources = prompt_waits.allowed(
+        geometry.waits, support, proof, focus, playable)
+    sources = jnp.broadcast_to(sources, geometry.routes.flags.shape[:-1])
+    return geometry._replace(routes=geometry.routes._replace(wait_sources=sources))
 
 
 def candidates(route, stage, consumed):
@@ -310,6 +352,8 @@ def prepare(state, observer_ids):
                 lambda value: value[game, seat, index], state.clues.play_routes
             )
             focus = state.clues.focus_card_ids[game, seat, index]
+            waits = (None if state.clues.prompt_waits is None else jax.tree.map(
+                lambda value: value[game, seat, index], state.clues.prompt_waits))
             geometry = prepare_group(
                 routes,
                 focus,
@@ -317,6 +361,7 @@ def prepare(state, observer_ids):
                 state.revealed_identities[game],
                 lookup,
                 candidate_limit,
+                waits,
             )
             return geometry._replace(program=record_program.prepare(routes))
 

@@ -11,6 +11,8 @@ import statistics
 import time
 import uuid
 
+from . import TERMINAL_EXTENSIONS
+
 
 TURN_KEYS = ("seed", "turn", "action", "protected", "follows", "violations",
              "unresolved", "capacity_overflow")
@@ -120,7 +122,7 @@ def _complete_report(executable, compilation, backend, histories):
         executable: Compiled public operations and their source directory.
         compilation: Separate compiler, execution-buffer and retained-array evidence.
         backend: Separate backend initialization timing and memory evidence.
-        histories: Public selected actions for the fixed 154-turn workload.
+        histories: Complete public selected actions shared by warmup and measurement.
 
     Returns:
         An explicitly incomplete report identifying this fresh process.
@@ -129,16 +131,17 @@ def _complete_report(executable, compilation, backend, histories):
     from . import metrics
 
     # PID plus process creation time distinguishes independently started processes.
+    turns = sum(len(history["actions"]) for history in histories)
     return dict(mode="complete", implementation="h_group", completed_phase="prepared",
         run_id=str(uuid.uuid4()), process_created_at=psutil.Process().create_time(),
         machine=dict(host=platform.node(), **metrics.machine_description()),
         backend_initialization=backend, preparation=compilation, summary={},
         source_fingerprints=metrics.source_fingerprints(executable.directory),
         benchmark_source_fingerprints=metrics.source_fingerprints(Path(__file__).parent),
-        histories=histories, settings=dict(num_players=5, complete_turns=154, warmup_turns=154,
+        histories=histories, settings=dict(num_players=5, complete_turns=turns, warmup_turns=turns,
             timing_scope="ready_boundary_to_ready_boundary",
             compiler_options=compilation["compiler_options"]),
-        notes=["All 154 actions are public inputs; no recorded semantic answers enter the tracker.",
+        notes=[f"All {turns} actions are public inputs; no recorded semantic answers enter the tracker.",
             "One fresh process warms all three complete games, then measures them once.",
             "Each turn includes the verdict, all observers, authority advancement and next facts.",
             "Initialization, inspection, reporting and memory traversal are outside turn timing.",
@@ -146,7 +149,7 @@ def _complete_report(executable, compilation, backend, histories):
 
 
 def run_complete(destination):
-    """Warm all 154 turns, then measure one canonical complete-game run.
+    """Warm every declared turn, then measure one canonical complete-game run.
 
     Args:
         destination: Incrementally written JSON evidence artifact.
@@ -159,9 +162,9 @@ def run_complete(destination):
     from .runtime import JaxRuntime, public_histories
 
     # The command starts a fresh process and disables persistent caching first.
+    histories = public_histories()
     _, backend = metrics.measure(jax.devices)
     executable, compilation = compile_operations()
-    histories = public_histories()
     runtime = JaxRuntime(executable)
     report = _complete_report(executable, compilation, backend, histories)
     metrics.write_report(destination, report)
@@ -287,7 +290,7 @@ def _check_compiler_options(report):
 
 
 def _check_workload(report):
-    """Require the complete fixed workload and its original timing scope.
+    """Require complete declared public histories and the original timing scope.
 
     Args:
         report: Completed canonical report with public history and settings.
@@ -298,24 +301,26 @@ def _check_workload(report):
     Raises:
         ValueError: Settings or histories do not describe the required workload.
     """
-    # Keep the complete workload fixed while allowing the compiler's two modes.
+    # The saved histories own the count. Both phases must include every move,
+    # and comparison separately requires identical histories between revisions.
     settings = report["settings"]
-    required = dict(num_players=5, complete_turns=154, warmup_turns=154,
+    histories = report["histories"]
+    turns = sum(len(history["actions"]) for history in histories)
+    required = dict(num_players=5, complete_turns=turns, warmup_turns=turns,
                     timing_scope="ready_boundary_to_ready_boundary")
     if any(settings[name] != value for name, value in required.items()):
-        raise ValueError("Reports require five players and all 154 warmed complete turns")
+        raise ValueError("Reports require five players and every declared warmed complete turn")
     _check_compiler_options(report)
-    histories = report["histories"]
     if len(histories) != 3 or [row["seed"] for row in histories] != [0, 1, 2]:
         raise ValueError("Reports require complete public histories for seeds 0, 1 and 2")
-    for history, extension in zip(histories, (4, 4, 0), strict=True):
+    for history, extension in zip(histories, TERMINAL_EXTENSIONS, strict=True):
         actions = history["actions"]
-        if not actions or history["protected"] != len(actions) - 1 or actions[-1] != extension:
+        protected = len(actions) - len(extension)
+        if (protected < 1 or history["protected"] != protected
+                or tuple(actions[protected:]) != extension):
             raise ValueError("Public histories must include their fixed terminal extensions")
         if any(type(action) is not int or action < 0 for action in actions):
             raise ValueError("Public histories require nonnegative integer action IDs")
-    if sum(len(history["actions"]) for history in histories) != 154:
-        raise ValueError("Public histories must contain all 154 complete turns")
 
 
 def _check_rows(rows, history):
@@ -346,9 +351,11 @@ def _check_result(result, histories):
         result: Full warmup or measured run result.
         histories: The three public workloads declared by the report.
     """
+    # Every declared action needs a raw sample, and every game must really end.
     rows, games = result["rows"], result["games"]
-    if len(rows) != 154 or len(games) != 3:
-        raise ValueError("Every warmup and measured run must complete three games and 154 turns")
+    turns = sum(len(history["actions"]) for history in histories)
+    if len(rows) != turns or len(games) != 3:
+        raise ValueError("Every warmup and measured run must complete all three declared games")
     offset = 0
     for game, history in zip(games, histories, strict=True):
         turns = len(history["actions"])
@@ -476,9 +483,11 @@ def pair_summary(pairs):
     Returns:
         Median paired ratios, raw maxima and explicit acceptance status.
     """
+    # Pairwise ratios reduce run-order noise while retaining every raw outlier.
     mean_ratio = statistics.median(pair["ratios"]["mean_ratio"] for pair in pairs)
     max_ratio = statistics.median(pair["ratios"]["maximum_ratio"] for pair in pairs)
-    return dict(pairs=len(pairs), turns_per_run=154, median_paired_mean_ratio=mean_ratio,
+    turns = len(pairs[0]["before"]["report"]["measured"]["rows"])
+    return dict(pairs=len(pairs), turns_per_run=turns, median_paired_mean_ratio=mean_ratio,
         median_paired_maximum_ratio=max_ratio,
         before_raw_observed_maximum_seconds=max(
             row["seconds"] for pair in pairs for row in pair["before"]["report"]["measured"]["rows"]),

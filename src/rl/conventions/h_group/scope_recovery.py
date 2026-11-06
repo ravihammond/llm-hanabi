@@ -130,6 +130,7 @@ def ready(facts, simplified):
         duplicated_masks=clear(facts.duplicated_masks, simplified),
         role_masks=clear(facts.role_masks, simplified),
         ready_masks=clear(facts.ready_masks, simplified),
+        prompt_plays=jax.tree.map(lambda masks: clear(masks, simplified), facts.prompt_plays),
         condition_flags=clear(facts.condition_flags, simplified),
         useful_copy_guaranteed=clear(facts.useful_copy_guaranteed, simplified),
         required_masks=clear(facts.required_masks, simplified),

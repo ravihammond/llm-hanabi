@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import connection_qualification, connection_timing, identity_witness, provenance, records, workers
+from . import connection_qualification, connection_timing, hsm_types, identity_witness, prompt_waits, provenance, records, workers
 
 
 class Inputs(NamedTuple):
@@ -42,6 +42,8 @@ class Inputs(NamedTuple):
     dead: jax.Array
     heights: jax.Array
     counts: jax.Array
+    wait_sources: jax.Array | None = None
+    wait_proof: jax.Array | None = None
 
 
 class Supplier(NamedTuple):
@@ -98,6 +100,7 @@ class Lane(NamedTuple):
     ordinary_supplier: Supplier | None = None
     ordinary_valid: jax.Array | bool = False
     ordinary_possible: jax.Array | bool = False
+    wait_masks: jax.Array | None = None
 
 
 class Result(NamedTuple):
@@ -110,6 +113,7 @@ class Result(NamedTuple):
     completed_masks: jax.Array
     unresolved_masks: jax.Array | None = None
     established_masks: jax.Array | None = None
+    prompt_waits: hsm_types.PromptWaits | None = None
 
 
 def _contained(domain, allowed):
@@ -187,6 +191,25 @@ def _stage_frontier(facts, identity):
     return (facts.playable & ~color) | (jnp.uint32(1) << identity.astype(jnp.uint32))
 
 
+def ordinary_masks(domain, good, ready, playable, dead):
+    """Read ordinary permission from complete original card knowledge.
+
+    Args:
+        domain: Complete supported identities of each card.
+        good: Applicable Good Touch identities.
+        ready: Existing ready Play response identity words.
+        playable: Publicly playable identities at the requested frontier.
+        dead: Actual public Trash identities.
+
+    Returns:
+        Supported words for cards with ordinary play permission.
+    """
+    # An identity example cannot replace the owner's complete applicable set.
+    ordinary = _contained(domain, playable) | _contained(good & domain, playable)
+    ordinary |= (ready != 0) & _contained(domain & ~dead, playable)
+    return jnp.where(ordinary, domain, jnp.uint32(0))
+
+
 def _ordinary_permission(facts, domain, playable):
     """Read ordinary permission from a complete owner domain at one rank.
 
@@ -200,9 +223,7 @@ def _ordinary_permission(facts, domain, playable):
     """
     # Reuse the same ordinary rule for old knowledge and the existing Save
     # refinement, without turning a hypothetical connector into new knowledge.
-    ordinary = _contained(domain, playable) | _contained(facts.good & domain, playable)
-    ordinary |= (facts.ready[:, 0] != 0) & _contained(domain & ~facts.dead, playable)
-    return jnp.where(ordinary, domain, jnp.uint32(0))
+    return ordinary_masks(domain, facts.good, facts.ready[:, 0], playable, facts.dead)
 
 
 def _established(facts):
@@ -773,7 +794,8 @@ def _attach_delayed_fallback(lanes, matching):
             candidates=jnp.where(copy[:, None], lanes.candidates[source], lane.candidates),
             conditional=jnp.where(copy, lanes.conditional[source], lane.conditional),
             assumed=jnp.where(copy, lanes.assumed[source], lane.assumed),
-            independent=jnp.where(copy, lanes.independent[source], lane.independent))
+            independent=jnp.where(copy, lanes.independent[source], lane.independent),
+            wait_masks=jnp.where(copy[:, None], lanes.wait_masks[source], lane.wait_masks))
 
     return jax.vmap(attach)(lanes, matching)
 
@@ -865,7 +887,7 @@ def _next_playable(unavailable):
     return live & (~(live << 1) | first_ranks)
 
 
-def _prompt_prefix(facts, candidates, required, consumed, unavailable):
+def _prompt_prefix(facts, candidates, required, consumed, unavailable, outside):
     """Check every original Prompt attempt before the first matching supplier.
 
     Args:
@@ -874,9 +896,10 @@ def _prompt_prefix(facts, candidates, required, consumed, unavailable):
         required: Current prerequisite identity word.
         consumed: Original cards used by earlier stages.
         unavailable: Public Trash and the completed prefix.
+        outside: Shared word of independently established outside source ranks.
 
     Returns:
-        Consumed originals, completed prefix ranks and original-attempt safety.
+        Consumed originals, completed ranks, safety and outside wait words.
     """
     # A later correct connector cannot excuse an earlier foreseeable misplay.
     def attempt(carry, card):
@@ -886,30 +909,34 @@ def _prompt_prefix(facts, candidates, required, consumed, unavailable):
         index = jnp.argmax(here)
         active = (card >= 0) & jnp.any(here) & ~used[index] & ~matched
         actual = facts.conditioned_sources[index]
+        permitted, _, waiting = prompt_waits.admit(
+            actual, required, _next_playable(completed), outside)
         correct = (actual & required) != 0
-        harmless = (actual & _next_playable(completed) & ~required) != 0
+        harmless = (permitted & ~required) != 0
         safe &= ~active | correct | harmless
         used |= here & active
         # A certainly safe earlier play advances its colour for later attempts
         # and stages. An ambiguous identity does not invent completed ranks.
         advances = active & ~correct & harmless & _singleton(actual)
-        completed |= jnp.where(advances, actual, jnp.uint32(0))
-        return (used, matched | (active & correct), completed, safe), None
+        future = actual | prompt_waits.completed_prefix(waiting)
+        completed |= jnp.where(advances, future, jnp.uint32(0))
+        return (used, matched | (active & correct), completed, safe), jnp.where(active, waiting, 0)
 
     initial = consumed, jnp.bool_(False), unavailable, jnp.bool_(True)
-    (consumed, matched, completed, safe), _ = jax.lax.scan(attempt, initial, candidates)
-    return consumed, completed, matched & safe
+    (consumed, matched, completed, safe), waiting = jax.lax.scan(attempt, initial, candidates)
+    return consumed, completed, matched & safe, waiting
 
 
-def _prefix_safe(facts, lane):
+def _prefix_safe(facts, lane, outside):
     """Preserve ordered attempts while consuming each original supplier once.
 
     Args:
         facts: Original giver and conditioned recipient scopes.
         lane: Complete candidate route with at most four rank stages.
+        outside: Shared word of independently established outside source ranks.
 
     Returns:
-        Route safety and per-stage flags for new hidden useful-copy promises.
+        Route safety, new useful-copy flags and original outside wait words.
     """
     # The giver keeps original self-knowledge while the recipient reads the clue.
     restored = jnp.where(facts.owners == facts.giver, facts.support,
@@ -931,8 +958,8 @@ def _prefix_safe(facts, lane):
         # an available candidate that is safe in its own response order.
         consumed, unavailable, safe = carry
         required, role, candidates, assumed = values
-        prompt_used, prompt_ranks, prompt_safe = _prompt_prefix(
-            facts, candidates, required, consumed, unavailable)
+        prompt_used, prompt_ranks, prompt_safe, waiting = _prompt_prefix(
+            facts, candidates, required, consumed, unavailable, outside)
         # Reusing an already useful original may infer its identity and Prompt
         # role without promising another useful copy. Earlier stages have spent
         # their originals; every newly attempted card needs its own guarantee.
@@ -950,7 +977,8 @@ def _prefix_safe(facts, lane):
         unavailable = jnp.where(is_prompt, prompt_ranks, unavailable)
         stage_safe = jnp.where(is_prompt, prompt_safe, (role != 1) | found)
         safe &= (role == 0) | stage_safe
-        return (consumed, unavailable | required, safe), assumed & ~already_promised
+        return (consumed, unavailable | required, safe), (
+            assumed & ~already_promised, jnp.where(is_prompt, waiting, 0))
 
     initial = jnp.zeros(facts.cards.shape, jnp.bool_), facts.dead, jnp.bool_(True)
     assumed = jnp.broadcast_to(lane.assumed, lane.roles.shape)
@@ -959,8 +987,8 @@ def _prefix_safe(facts, lane):
     certified = (lane.proposal_stage >= 0) & lane.finesse_prerequisites
     roles = jnp.where(certified, jnp.uint8(1), lane.roles)
     values = (lane.masks, roles, lane.candidates, assumed)
-    (_, _, safe), assumed = jax.lax.scan(stage, initial, values)
-    return safe, assumed
+    (_, _, safe), (assumed, waiting) = jax.lax.scan(stage, initial, values)
+    return safe, assumed, waiting
 
 
 def _admit_safe_routes(facts, lanes, bits):
@@ -982,7 +1010,9 @@ def _admit_safe_routes(facts, lanes, bits):
     rejected = (lanes.proposal_stage >= 0) & (~stage_safe | ~lanes.valid)
     lanes = _restore_finesse_proposal(lanes, rejected)
     stage_safe |= rejected
-    prefix_safe, assumed = jax.vmap(_prefix_safe, in_axes=(None, 0))(facts, lanes)
+    outside = provenance.union(facts.wait_sources, 0)
+    prefix_safe, assumed, waiting = jax.vmap(_prefix_safe, in_axes=(None, 0, None))(
+        facts, lanes, outside)
 
     # Certified Direct stages consume a subset of the original Prompt attempts;
     # the replacement blind card consumes no clued original. A failed proposed
@@ -991,7 +1021,7 @@ def _admit_safe_routes(facts, lanes, bits):
     safe = stage_safe & prefix_safe
     unsafe = provenance.union(jnp.where(lanes.valid & ~safe, bits, 0), 0)
     completed = _completed(lanes, condition)
-    lanes = lanes._replace(valid=lanes.valid & safe, assumed=assumed)
+    lanes = lanes._replace(valid=lanes.valid & safe, assumed=assumed, wait_masks=waiting)
     lanes = _normalize_finesse_prerequisites(lanes)
     # Admission has finished with these certificates and the original backup.
     # Keep them out of subsequent qualification branches and worker outputs.
@@ -1086,6 +1116,12 @@ def build(inputs, saved_masks=None):
     """
     # Tile observers as homogeneous jobs; different games never share a frame.
     shape = inputs.domain.shape
+    # Native callers without outside evidence keep the original strict prefix.
+    inputs = inputs._replace(
+        wait_sources=(jnp.zeros_like(inputs.cards, jnp.uint32)
+                      if inputs.wait_sources is None else inputs.wait_sources),
+        wait_proof=(jnp.zeros(inputs.cards.shape + (2,), jnp.uint32)
+                    if inputs.wait_proof is None else inputs.wait_proof))
     if saved_masks is None:
         saved_masks = jnp.zeros(shape, jnp.uint32)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in inputs]
@@ -1099,7 +1135,30 @@ def build(inputs, saved_masks=None):
     lanes, recognized, unsafe, completed, unresolved, established = jax.tree.map(restore, result)
     routes = records.make_play_routes(lanes.identity, lanes.valid, lanes.masks,
         lanes.roles, lanes.candidates, lanes.conditional,
-        evidence_allowed=lanes.evidence_allowed)
+        evidence_allowed=lanes.evidence_allowed, wait_masks=lanes.wait_masks)
     masks = provenance.union(jnp.where(lanes.valid,
                                       jnp.uint32(1) << lanes.identity.astype(jnp.uint32), 0), -1)
-    return Result(routes, masks, recognized, unsafe, completed, unresolved, established)
+    waiting = _retained_waits(inputs, lanes)
+    return Result(routes, masks, recognized, unsafe, completed, unresolved, established, waiting)
+
+
+def _retained_waits(inputs, lanes):
+    """Keep only outside originals used by surviving Prompt interpretations.
+
+    Args:
+        inputs: Original eligible supplier identities and evidence.
+        lanes: Admitted original routes with per-attempt wait words.
+
+    Returns:
+        One shared source ledger and the original attempts that require it.
+    """
+    # Irrelevant cards carry no promise, while every relevant original copy
+    # remains available without choosing among alternative suppliers.
+    required = jnp.where(lanes.valid[..., None, None], lanes.wait_masks, 0)
+    used = provenance.union(required, (-3, -2, -1))
+    relevant = (inputs.wait_sources & prompt_waits.completed_prefix(used)[..., None]) != 0
+    return hsm_types.PromptWaits(
+        jnp.where(relevant, inputs.cards, -1).astype(jnp.int8),
+        jnp.where(relevant, inputs.wait_sources, 0),
+        jnp.where(relevant[..., None], inputs.wait_proof, 0),
+        required)

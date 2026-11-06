@@ -156875,7 +156875,8 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "Y3"
+              "Y3",
+              "G3"
             ]
           }
         },
@@ -157889,10 +157890,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -157910,7 +157913,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -162181,10 +162185,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -162202,7 +162208,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -162305,6 +162312,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "Y3",
                   "G3",
                   "B3"
                 ],
@@ -162325,6 +162333,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "Y3",
                 "G3",
                 "B3"
               ],
@@ -162549,9 +162558,7 @@
                 "play": [
                   "G2"
                 ],
-                "prompt": [
-                  "Y2"
-                ],
+                "prompt": [],
                 "finesse": [],
                 "five_save": [],
                 "two_save": [
@@ -162605,9 +162612,7 @@
                   "B2"
                 ],
                 "play": [],
-                "prompt": [
-                  "Y2"
-                ],
+                "prompt": [],
                 "finesse": [],
                 "five_save": [],
                 "two_save": [],
@@ -162837,7 +162842,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -162906,7 +162910,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -162978,7 +162981,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -163057,7 +163059,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -166506,10 +166507,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -166527,7 +166530,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -170703,7 +170707,8 @@
           "minimum_value": false,
           "meaning_identities": {
             "delayed_play": [
-              "Y3"
+              "Y3",
+              "G3"
             ]
           }
         },
@@ -175665,10 +175670,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -175681,14 +175688,17 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "G3"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -175738,9 +175748,7 @@
                   "W2",
                   "W3"
                 ],
-                "duplicated": [
-                  "Y3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -179263,6 +179271,9 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
+            "immediate_play": [
+              "G3"
+            ],
             "delayed_play": [
               "Y3"
             ]

@@ -89,6 +89,9 @@ def _supported_prefixes(lanes, sources):
     same &= lanes.roles[:, None, :] == lanes.roles[None, :, :]
     same &= lanes.conditional[:, None, :] == lanes.conditional[None, :, :]
     same &= jnp.all(lanes.candidates[:, None] == lanes.candidates[None, :], axis=-1)
+    if lanes.wait_masks is not None:
+        # A shared response order also needs the same outside justification.
+        same &= jnp.all(lanes.wait_masks[:, None] == lanes.wait_masks[None, :], -1)
     prefixes = jnp.cumsum(~same, axis=-1) == 0
     supported = jnp.all(~sources[None, :, None] | prefixes, axis=1)
     assumed = jnp.broadcast_to(lanes.assumed, lanes.roles.shape)

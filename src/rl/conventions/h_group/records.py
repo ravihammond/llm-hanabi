@@ -6,11 +6,11 @@
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types
+from . import hsm_types, prompt_waits
 from .game_topology import Topology
 
 
-def _original_record_ids(alive, masks, roles, candidates, conditional):
+def _original_record_ids(alive, masks, roles, candidates, conditional, waits=None):
     """Label equal original supplier geometry without including focus identity.
 
     Args:
@@ -19,6 +19,7 @@ def _original_record_ids(alive, masks, roles, candidates, conditional):
         roles: Original named response kinds [..., L, S].
         candidates: Original ordered candidate IDs [..., L, S, C].
         conditional: Original response-window flags [..., L, S].
+        waits: Optional outside predecessor words [..., L, S, C].
 
     Returns:
         Uint8 first-equivalent-route labels [..., L], or 255 for unused lanes.
@@ -30,6 +31,9 @@ def _original_record_ids(alive, masks, roles, candidates, conditional):
     same &= jnp.all(conditional[..., :, None, :] == conditional[..., None, :, :], -1)
     same &= jnp.all(candidates[..., :, None, :, :] == candidates[..., None, :, :, :],
                     axis=(-1, -2))
+    if waits is not None:
+        same &= jnp.all(waits[..., :, None, :, :] == waits[..., None, :, :, :],
+                        axis=(-1, -2))
     same &= alive[..., :, None] & alive[..., None, :]
     labels = jnp.arange(hsm_types.MAX_PLAY_ROUTES, dtype=jnp.uint8)
 
@@ -37,7 +41,8 @@ def _original_record_ids(alive, masks, roles, candidates, conditional):
 
 
 def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
-                     candidate_ids, conditional, *, evidence_allowed=None):
+                     candidate_ids, conditional, *, evidence_allowed=None,
+                     wait_masks=None):
     """Freeze original supplier geometry and initialize its event progress.
 
     Args:
@@ -49,6 +54,7 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
         conditional: Original response-window flags [..., 5, 4].
         evidence_allowed: Connector evidence permissions [..., 5], or None to
             permit every admitted route's original evidence.
+        wait_masks: Optional outside predecessors used by original attempts.
 
     Returns:
         Declared PlayRoutes with immutable originals and separate progress flags.
@@ -74,7 +80,8 @@ def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
         identities=identities.astype(jnp.int8), alive=valid,
         evidence_allowed=evidence.astype(jnp.bool_),
         retired=jnp.zeros(valid.shape, jnp.bool_),
-        record_ids=_original_record_ids(valid, masks, roles, candidates, windows),
+        record_ids=_original_record_ids(valid, masks, roles, candidates, windows,
+                                        wait_masks),
         stage_identity_masks=masks, stage_roles=roles, candidate_ids=candidates,
         candidate_enabled=enabled, cursor=jnp.zeros(masks.shape, jnp.uint8),
         done=jnp.zeros(masks.shape, jnp.bool_), conditional=windows,
@@ -176,6 +183,8 @@ def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
         touch_dependencies=jnp.zeros(touches + (2,), jnp.uint32),
         side_reserved_masks=jnp.zeros(touches, jnp.uint32),
         side_reserved_dependencies=jnp.zeros(touches + (2,), jnp.uint32),
+        prompt_waits=prompt_waits.empty(
+            observers, topology.num_players * topology.hand_size),
     )
 
 
@@ -253,10 +262,34 @@ def insert(state, plan, actual_clue):
     updates["save_routes"] = jax.tree.map(
         lambda old, new: _write_group(old, new, index, apply, 2),
         old_saves, plan.save_routes)
+    updates["prompt_waits"] = _write_waits(bank, plan, index, apply)
     updates["count"] = bank.count + actual_clue.astype(jnp.int32)
 
     return state.replace(clues=bank.replace(**updates),
                          capacity_overflow=state.capacity_overflow | overflow)
+
+
+def _write_waits(bank, plan, index, apply):
+    """Keep each clue's outside suppliers beside its original response windows.
+
+    Args:
+        bank: Existing original clue bank.
+        plan: Incoming selected clue and its frozen wait evidence.
+        index: Original clue position per game.
+        apply: Games admitting this real clue.
+
+    Returns:
+        Updated shared wait records, with legacy empty plans remaining empty.
+    """
+    # Native component premises can omit waits. They receive the same empty
+    # packet as a clue with no independently established outside supplier.
+    incoming = plan.prompt_waits
+    if incoming is None:
+        incoming = prompt_waits.empty(
+            plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
+    return jax.tree.map(
+        lambda old, new: _write_group(old, new, index, apply, 2),
+        bank.prompt_waits, incoming)
 
 
 def reset(bank, reset_mask, topology):

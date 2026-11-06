@@ -1244,10 +1244,11 @@ def _role_jobs(
             packet.
 
         owner_only: Whether the numerical output needs only each owner hand.
-        include_receivers: Append the cheap rejected-clue owner projection.
+        include_receivers: Append accepted alternative permissions and receiver beliefs.
 
     Returns:
-        Three role fields, or five fields for semantic supplier preparation.
+        Three role fields, optional supplier fields, and optional alternative
+        permissions followed by the separate receiver overlay.
     """
     # Original records are shared across all modeled owners of one observer.
     projected = observer_scopes.project(
@@ -1301,7 +1302,7 @@ def project_ready(context, bank, topology):
     context = scope_recovery.repair(context, ~cohorts.feasible)
     cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
-    roles, ready, conditions, reserved_mask, reserved_dependencies, receiver = _role_jobs(
+    roles, ready, conditions, reserved_mask, reserved_dependencies, prompt_plays, receiver = _role_jobs(
         context, bank, include_guarantees=True, owner_only=True, include_receivers=True)
     duplicate = _source_projections(context, cohorts, sources,
                                     reserved_mask, reserved_dependencies)
@@ -1337,7 +1338,7 @@ def project_ready(context, bank, topology):
     required = jnp.where(permitted, required, 0)
     facts = hsm_types.ReadyFacts(context.physical.grounded_masks, *selected[:3],
                                 role_words, ready_words, selected[3], guaranteed, required,
-                                context.simplified, receiver=receiver)
+                                context.simplified, prompt_plays, receiver=receiver)
     failed = jnp.any(~context.physical.feasible, -1)
     return KnowledgeResult(facts, failed)
 

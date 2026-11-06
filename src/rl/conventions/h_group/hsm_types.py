@@ -255,6 +255,27 @@ class SaveRoutes:
 
 
 @struct.dataclass
+class PromptWaits:
+    """Retain independent outside plays used by original Prompt attempts.
+
+    The supplier ledger is shared by every interpretation of one clue. Only
+    required_masks has lane, stage and candidate axes; earlier delayed chains
+    remain in their original records rather than being copied here.
+
+    Attributes:
+        card_ids: Original supplier IDs [..., C], with minus one for padding.
+        source_masks: Independently guaranteed identity words [..., C].
+        source_proof: Original identity and independence footprints [..., C, 2].
+        required_masks: Outside predecessors per original attempt [..., L, S, K].
+    """
+
+    card_ids: jax.Array
+    source_masks: jax.Array
+    source_proof: jax.Array
+    required_masks: jax.Array
+
+
+@struct.dataclass
 class ClueRecords:
     """Retain original clue geometry, receiver meanings, and trusted evidence.
 
@@ -278,6 +299,7 @@ class ClueRecords:
         touch_dependencies: Original source cards in two uint32 words per touch.
         side_reserved_masks: Original completed-stack reservations [B, O, 64, H].
         side_reserved_dependencies: Original reservation sources [..., H, 2].
+        prompt_waits: Original outside-play evidence shared within each clue.
     """
 
     count: jax.Array
@@ -299,6 +321,7 @@ class ClueRecords:
     touch_dependencies: jax.Array
     side_reserved_masks: jax.Array
     side_reserved_dependencies: jax.Array
+    prompt_waits: PromptWaits | None = None
 
     @property
     def play_masks(self):
@@ -342,6 +365,34 @@ class ClueRecords:
 
 
 @struct.dataclass
+class PromptPlayFacts:
+    """Retain one focus meaning's readiness without choosing its identity.
+
+    Attributes:
+        ready_masks: Focus identities permitted by their original ready readings.
+        blocked_masks: Counterexamples from other waiting readings or Saves.
+        waiting_prompt_masks: Identities whose readings await an original Prompt.
+    """
+
+    ready_masks: jax.Array
+    blocked_masks: jax.Array
+    waiting_prompt_masks: jax.Array
+
+    def restrict(self, identities):
+        """Remove excluded identities from every part of the same meaning.
+
+        Args:
+            identities: Surviving identity words, broadcast to the card axes.
+
+        Returns:
+            The same packet restricted to the surviving possibilities.
+        """
+        # Keep blockers beside ready readings, so a later literal correction
+        # can remove one without rebuilding any of the original inference.
+        return jax.tree.map(lambda masks: masks & identities, self)
+
+
+@struct.dataclass
 class ReceiverOverlay:
     """Keep bounded receiver meanings separate from factual calculation inputs.
 
@@ -350,12 +401,14 @@ class ReceiverOverlay:
         focus_roles: Play, Five, Two, and Critical Save words [B, O, P, H, 4].
         side_beliefs: Independently retained side positivity [B, O, P, H].
         withdrawn: Contradictory focus assumptions withdrawn locally [B, O, P, H].
+        prompt_plays: Ready, blocking, and waiting-Prompt receiver interpretations.
     """
 
     focus_domains: jax.Array
     focus_roles: jax.Array
     side_beliefs: jax.Array
     withdrawn: jax.Array
+    prompt_plays: PromptPlayFacts
 
 
 @struct.dataclass
@@ -374,6 +427,7 @@ class ReadyFacts:
         useful_copy_guaranteed: Independent useful-copy promises [B, O, P, H].
         required_masks: Owner's guaranteed useful cohort identities [B, O, P].
         simplified: Scopes using physical knowledge at this boundary [B, O, P].
+        prompt_plays: Accepted focus interpretation words [B, O, P, H].
         receiver: Shared receiver overlay, or None for native component inputs.
     """
 
@@ -387,6 +441,7 @@ class ReadyFacts:
     useful_copy_guaranteed: jax.Array
     required_masks: jax.Array
     simplified: jax.Array
+    prompt_plays: PromptPlayFacts
     receiver: ReceiverOverlay | None = None
 
 
@@ -423,7 +478,7 @@ class HSMClassification:
     """Return exactly the requested action verdicts to a caller.
 
     Attributes:
-        follows: Boolean convention permission for each requested action.
+        follows: Trusted convention-following permission for each requested action.
         violations: Boolean established convention violation.
         capacity_overflow: Boolean failure to retain required records.
         unresolved: Boolean operational inability to establish a verdict.
@@ -460,6 +515,7 @@ class CluePlan:
         interpreted: Receiver admission [B, O], or None to inherit accepted.
         unresolved_focus_masks: Unrepresented receiver identities [B, O], or
             None when native inputs declare no unresolved reading.
+        prompt_waits: Original outside-play evidence for this selected clue.
     """
 
     giver: jax.Array
@@ -481,6 +537,7 @@ class CluePlan:
     trusted_touch: jax.Array
     interpreted: jax.Array | None = None
     unresolved_focus_masks: jax.Array | None = None
+    prompt_waits: PromptWaits | None = None
 
     @property
     def play_masks(self):
@@ -519,7 +576,7 @@ class HSMUpdate:
 
     Attributes:
         next_state: Immutable knowledge after the real public transition.
-        follows: Boolean [B] original action permission.
+        follows: Boolean [B] original trusted convention-following permission.
         violations: Boolean [B] original established violation.
         capacity_overflow: Boolean [B] failure to retain required records.
         unresolved: Boolean [B] operational inability to establish a verdict.

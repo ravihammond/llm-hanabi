@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from . import (
     clue_sources,
     duplicates,
+    hsm_types,
     lane_closure,
     provenance,
     receiver_projection,
@@ -136,6 +137,8 @@ def views(
     """
 
     # No consumer selects a convenient interpretation from another consumer.
+    geometry = record_geometry.with_wait_sources(
+        geometry, support, proof, focus, scope.playable)
     return support_lanes.group_views(
         routes,
         saves,
@@ -280,6 +283,8 @@ def join_clues(support, proof, bank, game, observer, scope,
         dependency = _reader_dependencies(
             routes, focus, evidence, scope, group_geometry)
         if compact:
+            group_geometry = record_geometry.with_wait_sources(
+                group_geometry, words, evidence, focus, scope.playable)
             local = lane_compact.views(
                 routes, saves, focus, scope.cards, scope.revealed, words,
                 scope.playable, lookup, group_geometry, stages,
@@ -584,11 +589,11 @@ def _project_group(
             metadata.
         closure_geometry: Optional shared capacities and fixed visible donors
             for this scope.
-        include_receivers: Append the cheap rejected-clue owner projection.
+        include_receivers: Append alternative permissions and receiver beliefs.
 
     Returns:
         Accumulated laws and, when requested, separate group and side supplier
-        packets.
+        packets, accepted alternative permissions, and receiver beliefs.
     """
 
     # Current compatibility and original stage lookup are shared by every law.
@@ -610,7 +615,7 @@ def _project_group(
             possible, local.certified, windows, scope.playable)
     else:
         rows = role_projection._group_rows(
-            routes, saves, focus, scope.cards, local.domains, possible,
+            routes, saves, focus, scope.cards, local.domains, local.possible,
             windows, scope.playable, target_indices, group_geometry)
         extra_roles, extra_ready = role_projection._laws_from_rows(
             rows[:2], scope.cards[targets] == focus, support[targets],
@@ -629,10 +634,39 @@ def _project_group(
                                 scope.cards[targets] == focus)
     result = result + certificates if include_guarantees else result
     if include_receivers:
-        result += (receiver_projection.add_group(
-            current[-1], bank, game, observer, index, scope, targets,
-            local.possible),)
+        prompt_plays = role_projection.prompt_play_facts(
+            routes, saves, rows[1], scope.cards[targets] == focus,
+            local.domains[:, targets], local.possible, scope.playable)
+        result += _receiver_permissions(current, prompt_plays, local.possible,
+            bank, (game, observer, index), scope, targets, accepted)
     return result
+
+
+def _receiver_permissions(current, prompt_plays, possible, bank, index, scope,
+                          targets, accepted):
+    """Keep each focus group's play facts beside its own evidence source.
+
+    Args:
+        current: Existing projection carry ending in permission and receiver facts.
+        prompt_plays: Focus facts from the shared original interpretation rows.
+        possible: Existing compatibility for this group's original meanings.
+        bank: Original observer clue records.
+        index: Game, observer and chronological group coordinates.
+        scope: Existing masked premises and public playable identities.
+        targets: Current owner-card positions requested by this projection.
+        accepted: Whether this observer accepted the original clue as evidence.
+
+    Returns:
+        Accepted focus facts and the separately filtered receiver overlay.
+    """
+    # Source retirement leaves one current group per focus in each channel.
+    # Keep the channels separate so a replacement cannot borrow an old reason.
+    factual = jax.tree.map(
+        lambda previous, added: previous | jnp.where(accepted, added, 0),
+        current[-2], prompt_plays)
+    receiver = receiver_projection.add_group(
+        current[-1], bank, *index, scope, targets, possible, prompt_plays)
+    return factual, receiver
 
 
 def project_clues(support, proof, sources, bank, game, observer, scope, *,
@@ -661,11 +695,12 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
             slots.
         geometry: Optional immutable group geometry and complete original-reader
             metadata.
-        include_receivers: Append rejected-clue beliefs without another visit.
+        include_receivers: Append alternative permissions and rejected beliefs
+            without another visit.
 
     Returns:
-        Roles, responses and conditions, plus the combined private guarantee
-        packet when requested.
+        Roles, responses and conditions, the optional private guarantee packet,
+        and optional accepted alternative permissions followed by receiver beliefs.
     """
 
     # Role-only and display callers retain three outputs. Only final knowledge
@@ -688,7 +723,9 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
         # Their final merge below retains the original global SIDE-first order.
         initial += empty_packet + empty_packet
     if include_receivers:
-        initial += (receiver_projection.empty(output_shape),)
+        empty_words = jnp.zeros(output_shape, jnp.uint32)
+        initial += (hsm_types.PromptPlayFacts(empty_words, empty_words, empty_words),
+                    receiver_projection.empty(output_shape))
     original = window_readers(support, sources, scope)
     lookup = (support_lanes.current_positions(scope.cards)
               if geometry is None else None)
@@ -721,4 +758,4 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
     # Finish every SIDE proof before merging GROUP proofs, so chronological
     # interleaving cannot displace an equally short SIDE reader set.
     reserved = role_projection._merge_group_guarantee(result[5:7], *result[3:5])
-    return result[:3] + reserved + (result[-1:] if include_receivers else ())
+    return result[:3] + reserved + (result[-2:] if include_receivers else ())

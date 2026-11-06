@@ -28,9 +28,15 @@ uv run python -m tests.support.hgroup_benchmark complete \
 ```
 
 Only public seeds 0, 1 and 2 and their selected action histories enter the
-tracker, followed by fixed terminal extensions 4, 4 and 0. The environment
-creates the physical deals. The command warms all 154 moves, then measures all
-154 moves through actual terminal boundaries. Each timed turn includes its
+tracker, followed by fixed terminal extensions `(4,)`, `(4, 4, 4)` and `(0,)`.
+These sequences finish the current prefixes for seeds 0, 1 and 2 respectively.
+The environment
+creates the physical deals. The command warms every supplied move, then measures
+the same histories through actual terminal boundaries. Counts come from the
+complete histories: the current prefixes and extensions contain 155 moves.
+Comparisons require identical histories and every warmup and measured row;
+changing a prefix length cannot excuse a missing move or an unfinished game.
+Each timed turn includes its
 selected verdict, every observer update, actual JAXMARL advancement and
 preparation of the next boundary. Reset/initialization, inspection, reporting,
 comparisons and memory traversal stay outside those intervals. The report
@@ -132,8 +138,9 @@ Every timed turn includes environment advancement and the complete selected
 update. All update leaves matched ordinary execution; environment and source
 hash checks passed. The two profiles use the explicit flags listed below.
 
-Each complete-game run uses a fresh process, warms all three public games,
-then measures all 154 turns. Every raw maximum is retained:
+These recorded complete-game runs used a fresh process, warmed all three public
+games, then measured all 154 turns in that historical workload. Every raw maximum
+is retained:
 
 | Complete run | Turns | Mean (ms) | Raw max (ms) | Maximum at seed / turn |
 | --- | ---: | ---: | ---: | --- |

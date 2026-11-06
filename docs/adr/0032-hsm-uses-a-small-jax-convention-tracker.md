@@ -150,6 +150,38 @@ while a compatible Save leaves that supplier waiting. Independently established
 playability remains a separate permission. Identity-conditioned inspection
 readiness is diagnostic and cannot become unconditional action evidence.
 
+Action classification permits a Prompt ambiguity exception for the receiver's
+held clue focus. Identify supported waiting Prompt readings from the existing
+roles and unfinished stages, then set those readings aside only for this
+permission check. Every remaining Play reading must pass the existing readiness
+checks, including its prerequisites and conditional response windows. At least
+one must remain, and every surviving Save blocks the exception. Judge the action
+from the acting player's information, including before the prompted player's
+turn. Required Finesse priority and the optional nature of Prompts are unchanged.
+
+Reuse the existing per-interpretation rows in the final projection to retain
+three small identity masks: ready readings, blocking readings, and waiting Prompt
+readings. Keeping blockers lets later information remove them without another
+inference pass. Keep accepted masks with factual prepared knowledge and rejected
+masks with receiver beliefs. Apply existing receiver precedence, correction,
+retirement, withdrawal, and reset rules without combining unrelated clue groups.
+Ordinary known-playability, supplier certificates, and universal readiness keep
+their existing meanings.
+
+A qualifying play has `violations=False` and `follows=True`. Its frozen Follow
+verdict participates in normal trusted learning and Early Game alternative
+checks, so it can make an Early Game discard violate. Permission itself neither
+identifies the focus nor removes its Prompt interpretation. Public reveals and
+departures continue to update normally. Shared play facts explain the same
+following reason in diagnostics, and the existing canonical snapshot records it
+without a new reporting schema or JSON round-trip.
+
+Later independent clues can still resolve the receiver's ambiguity. In seed 3,
+the later Yellow clue establishes Alice's Y3, so her original boundary-40 play
+still violates while Y2 waits. Replacing that clue with Donald's discard keeps
+Y3/G3; with G2 actually played, the existing exception permits the play with
+`follows=True`, `violations=False` without identifying the card as G3.
+
 Contradictory convention assumptions trigger temporary scope simplification.
 Reject an optional restriction atomically with its useful promise and dependent
 evidence. If occupied-card consistency, semantic matching or final useful-copy
@@ -451,6 +483,31 @@ stage: Blue2 before Red2 can enable Blue3 before Red3, while a crossed Green3
 cannot borrow that advance. Admission, scope support and independent supplier
 readers share these safe advances, so an incidental Blue2 cannot manufacture a
 later Red3 singleton.
+
+An incidental Prompt attempt may also wait for an independently established
+ordinary Play in another colour. Require current ordinary permission, or a
+complete supported identity set covered by previously established ordinary Play
+meanings, plus an independent matching identity guarantee. The incoming clue
+and its proposed focus cannot establish their own outside supplier.
+
+Attach compact wait words to the affected original attempts and share supplier
+identities and provenance within their clue. Apply the same evidence during
+admission and both existing prefix filters. Use a conservative packed-rank
+heuristic: retain independently qualified originals for the wait and its lower
+ranks; require every lower rank to remain covered or publicly played. Reject
+harder delayed explanations without those individual certificates. Do not
+reconstruct earlier chains or collect another set of ordinary permissions.
+Keep the four stages and candidate limits, with no recursive traversal, search,
+matching job or inference pass.
+
+A hypothetical successful Y2 accounts for lower Yellow ranks when checking
+future safety; it does not advance public stacks or permit a premature response.
+Corrections, withdrawal and departures must remove stale wait evidence with its
+dependent reading, without turning an ambiguous incidental card into a certain
+connector. Successful completion of the actual matching Green prerequisite
+ends that stage's incidental Yellow wait. Independent ordinary plays remain
+available. These internal records leave the canonical snapshot schema and its
+single reporting path unchanged.
 
 The existing ordered prefix scan also identifies new useful-copy assumptions.
 A safe matching Prompt prefix creates no new promise when every original newly

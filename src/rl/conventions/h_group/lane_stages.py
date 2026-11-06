@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates
+from . import duplicates, prompt_waits
 
 FIVES = sum(1 << (5 * color + 4) for color in range(5))
 
@@ -69,7 +69,8 @@ def _read(words, positions, support, geometry):
 
 
 def _prompt(
-    words, positions, valid, mask, playable, enabled, support, geometry
+    words, positions, valid, mask, playable, enabled, support, geometry,
+    wait_masks=None, wait_sources=0,
 ):
     """Retain original attempts while publishing only concealed changes.
 
@@ -86,6 +87,8 @@ def _prompt(
         support: Current shared identity words [C] before this local deduction.
         geometry: Shared inverse current-position map for the concealed
             workspace.
+        wait_masks: Outside predecessors permitted for these original attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Restricted hidden words, advanced playable identities and prefix
@@ -115,14 +118,16 @@ def _prompt(
         # next attempt.
         candidates, pending, available, possible = current
         attempt = enabled & pending & valid[index]
-        safe = candidates[index] & (available | mask)
+        wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
+        safe, future, wait_valid = prompt_waits.attempt(
+            candidates[index], mask, available, wait, wait_sources)
         candidates = jnp.where(
             attempt & (positions == positions[index]), safe, candidates
         )
-        possible &= ~attempt | (safe != 0)
+        possible &= ~attempt | ((safe != 0) & wait_valid)
         found = (safe & mask) != 0
         remaining = jnp.where(
-            duplicates.singleton(safe), available & ~safe, available
+            duplicates.singleton(safe), future & ~safe, future
         )
         advanced = remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
         later = jnp.any(supplier & (jnp.arange(positions.shape[0]) > index))
@@ -224,17 +229,16 @@ def _stage(
     from . import support_lanes
 
     words, possible, certified, consumed, playable = current
-    mask, active = (
-        route.stage_identity_masks[stage],
-        route.stage_roles[stage] != 0,
-    )
+    mask = route.stage_identity_masks[stage]
+    active = route.stage_roles[stage] != 0
     positions, valid = support_lanes.candidate_positions(
         route, stage, cards, consumed, lookup, candidate_geometry
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
     words, playable, prefix_possible = _prompt(
-        words, positions, valid, mask, playable, prompt, support, geometry
+        words, positions, valid, mask, playable, prompt, support, geometry,
+        *prompt_waits.stage(candidate_geometry, stage),
     )
     valid &= (_read(words, positions, support, geometry) & mask) != 0
     discharged = (

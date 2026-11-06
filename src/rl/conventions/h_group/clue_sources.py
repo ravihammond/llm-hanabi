@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, record_geometry, support_lanes, support_rules
+from . import duplicates, prompt_waits, provenance, record_geometry, support_lanes, support_rules
 
 
 class SourceProofs(NamedTuple):
@@ -266,6 +266,8 @@ def _sparse_prompt_attempt(
     visible,
     bits,
     compatible,
+    wait_masks=None,
+    wait_sources=0,
 ):
     """Carry only one optional certificate through the ordered attempt prefix.
 
@@ -284,6 +286,8 @@ def _sparse_prompt_attempt(
         bits: Two-word stable-card membership for each current position [C, 2].
         compatible: Eligible original candidates whose reader words fit the
             stage.
+        wait_masks: Original outside predecessors for these Prompt attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Updated optional packet and ordered prefix state for the next attempt.
@@ -293,7 +297,10 @@ def _sparse_prompt_attempt(
     card = positions[position]
     trying = prompt & pending & valid[position]
     readers |= jnp.where(trying & visible[card], bits[card], 0)
-    safe = original[card] & (available | mask)
+    wait = jnp.uint32(0) if wait_masks is None else wait_masks[position]
+    safe, future, wait_valid = prompt_waits.attempt(
+        original[card], mask, available, wait, wait_sources)
+    safe = jnp.where(wait_valid, safe, jnp.uint32(0))
     proof = evidence | original_proof[card] | bits[card]
     found = (safe & mask) != 0
     certain = trying & found & duplicates.singleton(safe) & (safe == mask)
@@ -306,7 +313,7 @@ def _sparse_prompt_attempt(
     )
     evidence = jnp.where(trying & (safe != 0) & ~found, proof, evidence)
     later = jnp.any(compatible & (jnp.arange(compatible.shape[0]) > position))
-    advanced = support_lanes.advance_prefix_ranks(available, safe)
+    advanced = support_lanes.advance_prefix_ranks(future, safe)
     available = jnp.where(trying & (~found | later), advanced, available)
     pending &= ~(trying & ((safe == 0) | found))
     return selected, sources, evidence, readers, pending, available
@@ -376,6 +383,7 @@ def _sparse_prompt_stage(
         return _sparse_prompt_attempt(
             position, progress, positions, valid, mask, prompt, original,
             original_proof, visible, bits, compatible,
+            *prompt_waits.stage(geometry, index),
         )
 
     selected, sources, dependency, _, _, playable = jax.lax.fori_loop(
@@ -542,6 +550,8 @@ def group_proofs(
     compatible = routes.alive & ((routes.identity_masks & focus_domain) != 0)
     if lookup is None and geometry is None:
         lookup = support_lanes.current_positions(cards)
+    geometry = record_geometry.with_wait_sources(
+        geometry, support, proof, focus, playable)
     route_geometry = None if geometry is None else geometry.routes
     lane = partial(_lane, active_only=active_only)
     results = jax.vmap(lane, in_axes=(0,) + (None,) * 7 + (0,))(

@@ -28,6 +28,7 @@ class PlayFacts(NamedTuple):
     prompt: jax.Array
     good_playable: jax.Array
     active: jax.Array
+    prompt_alternative: jax.Array
     incomplete: jax.Array | bool = False
 
 
@@ -133,13 +134,18 @@ def _play_permissions(state, authority, games, actors, slots, active):
     required = priority[:, None] >= 0
     answers = required & (slots == priority[:, None])
     permission = ordinary | (ready[..., 1] != 0) | (ready[..., 2] != 0)
+    # A qualified alternative follows the clue without choosing its identity.
+    prompt_alternative = decisions.prompt_play_permission[games, slots]
+    permission |= prompt_alternative
     violation = ~permission | (required & ~answers)
-    follows = ~violation & (ordinary | answers | (~required & (ready[..., 1] != 0)))
+    follows = ~violation & (ordinary | prompt_alternative | answers
+                            | (~required & (ready[..., 1] != 0)))
 
     good_playable = (good != 0) & ((good & ~playable) == 0)
     uncertain |= decisions.priority_incomplete[:, None]
     return PlayFacts(follows, violation, support, known, ordinary, permission,
-                     answers, required, ready[..., 1] != 0, good_playable, active, uncertain)
+                     answers, required, ready[..., 1] != 0, good_playable, active,
+                     prompt_alternative, uncertain)
 
 
 def prepare_plays(state, authority, action_ids, legal_mask, topology):

@@ -20,6 +20,7 @@ class DecisionFacts(NamedTuple):
     incomplete: jax.Array
     priority_incomplete: jax.Array
     known_trash: jax.Array
+    prompt_play_permission: jax.Array
 
 
 def possible_priority(facts):
@@ -98,9 +99,11 @@ def _withdraw(overlay, withdrawn):
     # The original records remain available at the next boundary. Only these
     # current focus assertions disappear; unrelated factual duties stay intact.
     withdrawn |= overlay.withdrawn
+    domain = jnp.where(withdrawn, 0, overlay.focus_domains)
     return overlay.replace(
-        focus_domains=jnp.where(withdrawn, 0, overlay.focus_domains),
+        focus_domains=domain,
         focus_roles=jnp.where(withdrawn[..., None], 0, overlay.focus_roles),
+        prompt_plays=overlay.prompt_plays.restrict(domain),
         withdrawn=withdrawn)
 
 
@@ -119,7 +122,8 @@ def _filter_accounted_focus(overlay, accounted):
     domain = overlay.focus_domains & ~accounted
     exhausted = (overlay.focus_domains != 0) & (domain == 0)
     filtered = overlay.replace(
-        focus_domains=domain, focus_roles=overlay.focus_roles & domain[..., None])
+        focus_domains=domain, focus_roles=overlay.focus_roles & domain[..., None],
+        prompt_plays=overlay.prompt_plays.restrict(domain))
     return _withdraw(filtered, exhausted)
 
 
@@ -212,6 +216,34 @@ def _roles(facts, overlay, domain, named, playable):
     return roles, ready
 
 
+def _prompt_play_permission(factual, receiver, support, playable):
+    """Apply the all-remaining-ready test to one coherent current meaning.
+
+    Args:
+        factual: Separately retained accepted focus facts.
+        receiver: Filtered receiver overlay, or None without receiver beliefs.
+        support: Current supported owner-card identities.
+        playable: Publicly playable identity words on the same axes.
+
+    Returns:
+        Per-card permission to play despite an optional Prompt interpretation.
+    """
+    # A surviving receiver focus supplies its whole meaning. Mixing an older
+    # ready reading with a newer Prompt would invent a clue nobody received.
+    selected = factual
+    if receiver is not None:
+        selected = jax.tree.map(
+            lambda accepted, rejected: jnp.where(
+                receiver.focus_domains != 0, rejected, accepted),
+            factual, receiver.prompt_plays)
+    selected = selected.restrict(support)
+
+    # At least one ordinary reading must be ready, and every other ordinary
+    # reading or Save must agree. Prompt-only uncertainty supplies no response.
+    return ((selected.ready_masks & playable) != 0) & (
+        selected.waiting_prompt_masks != 0) & (selected.blocked_masks == 0)
+
+
 def current(facts, dead, playable, remaining=None, *, clued=False):
     """Combine current receiver interpretations with independently prepared facts.
 
@@ -239,7 +271,8 @@ def current(facts, dead, playable, remaining=None, *, clued=False):
         facts.support_masks, facts.good_touch_masks, facts.duplicated_masks,
         facts.role_masks, facts.ready_masks, facts.condition_flags,
         empty, jnp.any(empty, axis=-1),
-        _known_trash(facts.support_masks, dead, facts.duplicated_masks, accounted, clued))
+        _known_trash(facts.support_masks, dead, facts.duplicated_masks, accounted, clued),
+        _prompt_play_permission(facts.prompt_plays, None, facts.support_masks, playable))
     if facts.receiver is None:
         return result
 
@@ -256,6 +289,8 @@ def current(facts, dead, playable, remaining=None, *, clued=False):
 
     roles, ready = _roles(facts, overlay, domain, named, playable)
     priority = possible_priority(facts)
+    # This permission leaves the retained identities and ordinary knowledge intact.
+    permission = _prompt_play_permission(facts.prompt_plays, overlay, support, playable)
     return DecisionFacts(support, good, duplicated, roles, ready,
                          facts.condition_flags, empty, priority,
-                         _known_trash(support, dead, duplicated, accounted, clued))
+                         _known_trash(support, dead, duplicated, accounted, clued), permission)

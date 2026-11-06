@@ -6,7 +6,7 @@
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, support_lanes
+from . import duplicates, hsm_types, provenance, support_lanes
 
 
 def _original_candidates(routes, card_ids, readers, geometry=None):
@@ -275,6 +275,40 @@ def _reduce_laws(row_roles, row_ready, focus, support, domains, possible):
     roles = jnp.where(focus[:, None], focus_roles, roles)
     any_lane = jnp.any(possible)
     return jnp.where(any_lane, roles, 0), jnp.where(any_lane, ready, 0)
+
+
+def prompt_play_facts(routes, saves, row_ready, focus, domains, possible, playable):
+    """Separate optional Prompt waits from the existing focus readiness test.
+
+    Args:
+        routes: Original Play interpretations and their response progress.
+        saves: Original Save interpretations and their role retirement.
+        row_ready: Already-computed readiness for each original interpretation.
+        focus: Current cards belonging to the original held focus.
+        domains: Supported identity words in each local interpretation.
+        possible: Surviving original interpretation flags.
+        playable: Currently playable public identity word.
+
+    Returns:
+        Ready, blocking, and waiting-Prompt words for this original focus group.
+    """
+    # Original rows still decide readiness, including conditional windows.
+    # Only an unfinished original Prompt interpretation stops vetoing its peers.
+    no_save = jnp.zeros_like(saves.alive)
+    active_play = jnp.concatenate((~routes.retired, no_save))
+    pending = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
+    waiting = jnp.concatenate((jnp.any(pending, -1) & ~routes.retired, no_save))
+    ready = domains & jnp.where(active_play[:, None], row_ready[..., 0] & playable, 0)
+    prompted = jnp.where(waiting[:, None], domains & ~ready, 0)
+    blocked = domains & ~(ready | prompted)
+
+    # Retired readings still counter readiness inside the current group. An
+    # entirely superseded group contributes nothing to its replacement's facts.
+    current = jnp.any(routes.alive & ~routes.retired) | jnp.any(saves.alive & ~saves.retired)
+    included = possible[:, None] & focus[None] & current
+    words = (provenance.union(jnp.where(included, masks, 0), 0)
+             for masks in (ready, blocked, prompted))
+    return hsm_types.PromptPlayFacts(*words)
 
 
 def _laws_from_rows(rows, focus, support, domains, possible):

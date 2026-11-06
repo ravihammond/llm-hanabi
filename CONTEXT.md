@@ -31,6 +31,36 @@ A useful identity unanimously promised by a surviving receiver focus. It can mak
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.
 
+**Prompt ambiguity exception**:
+A receiver may set aside supported waiting Prompt interpretations when deciding
+whether to play the held clue focus. Using the acting player's information,
+every remaining Play interpretation must pass the existing readiness checks,
+including its prerequisites and response window. At least one must remain;
+any surviving Save blocks this exception. It applies before or after the prompted
+player's opportunity to respond and remains subject to required Finesse priority.
+A qualifying play has `violations=False` and `follows=True`, with normal trusted
+learning and Early Game alternative checks. Permission itself neither removes
+the Prompt interpretation nor identifies the card. The Prompt remains optional,
+and public reveals and original-card departures still update normally.
+Later independent evidence may still resolve that ambiguity and change permission.
+
+**Outside Prompt prerequisite**:
+An earlier card in an ordered Prompt may wait for an independently established
+ordinary Play in another colour. The helper must have ordinary permission now,
+or have its complete supported identity set covered by existing ordinary Play
+meanings, together with an independent guarantee of the matching identity.
+The incoming clue cannot supply its own justification. A delayed helper keeps
+its earlier prerequisites in its original record; borrowing it neither copies
+that chain nor makes its future plays actual public progress.
+Use a conservative rank-word check during existing inference: every lower rank
+must be publicly played or covered by another captured independent original.
+Do not reconstruct or re-evaluate the helper's old connection. A delayed chain
+without those individual certificates receives no outside-wait permission.
+Losing a necessary certificate withdraws the dependent reading without identifying
+another card by elimination. Once the actual matching Prompt prerequisite
+plays, its incidental outside wait no longer blocks that reading. Independent
+ordinary plays remain available throughout.
+
 **Rejected clue fallback**:
 A game-legal convention violation always supplies its positive and negative
 literal information. Coherent receiver interpretations survive. When no meaning

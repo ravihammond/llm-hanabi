@@ -9,6 +9,7 @@ from . import (
     duplicates,
     lane_closure,
     lane_stages,
+    prompt_waits,
     provenance,
     record_geometry,
     support_rules,
@@ -124,7 +125,8 @@ def advance_prefix_ranks(playable, safe):
     return remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
 
 
-def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
+def _prompt_prefix(domains, positions, valid, mask, playable, enabled,
+                   wait_masks=None, wait_sources=0):
     """Constrain each certainly attempted original Prompt to a safe response.
 
     Args:
@@ -137,6 +139,8 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
         playable: Packed identities currently available for a safe response.
         enabled: Whether this stage currently requires the ordered Prompt
             attempt.
+        wait_masks: Outside predecessors permitted for these original attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Restricted card domains, advanced playable identities and prefix
@@ -165,13 +169,15 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
         # An earlier-stage supplier was removed from valid before this prefix.
         words, pending, available, possible = current
         attempt = enabled & pending & valid[index]
-        safe = words[index] & (available | mask)
+        wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
+        safe, future, wait_valid = prompt_waits.attempt(
+            words[index], mask, available, wait, wait_sources)
         words = jnp.where(
             attempt & (positions == positions[index]), safe, words
         )
-        possible &= ~attempt | (safe != 0)
+        possible &= ~attempt | ((safe != 0) & wait_valid)
         found = (safe & mask) != 0
-        advanced = advance_prefix_ranks(available, safe)
+        advanced = advance_prefix_ranks(future, safe)
         # An ambiguous first card may be a safe incidental play when a later
         # original can supply the required rank. Retain those possible advances
         # without choosing or multiplying complete interpretations.
@@ -231,7 +237,8 @@ def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
     domains, playable, prefix_possible = _prompt_prefix(
-        domains, positions, valid, mask, playable, prompt
+        domains, positions, valid, mask, playable, prompt,
+        *prompt_waits.stage(geometry, stage),
     )
     valid &= (domains[positions] & mask) != 0
     # Another copy can have completed the public rank first. Revealing the

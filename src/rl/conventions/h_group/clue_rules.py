@@ -24,6 +24,8 @@ from . import (
     scope_recovery,
     support_lanes,
     touch_retention,
+    wait_sources,
+    prompt_waits,
 )
 
 
@@ -592,7 +594,7 @@ def _card_words(values):
     return values.reshape(values.shape[:2] + (-1,) + values.shape[4:])
 
 
-def _connection_inputs(state, authority, context, domain, known_side):
+def _connection_inputs(state, authority, context, domain, known_side, original):
     """Pair original permissions with only the candidate's identity deductions.
 
     Args:
@@ -601,6 +603,7 @@ def _connection_inputs(state, authority, context, domain, known_side):
         context: Original and candidate reader frames.
         domain: Complete live focus possibilities before route interpretation.
         known_side: Original expendable or redundant side slots [B, O, H].
+        original: Prepared pre-clue scopes and their existing source evidence.
 
     Returns:
         Shared array inputs for one bounded job per game and observer.
@@ -627,6 +630,7 @@ def _connection_inputs(state, authority, context, domain, known_side):
     giver, target, kind, playable, dead = [jnp.broadcast_to(value[:, None], domain.shape) for value in scalar]
     heights = jnp.broadcast_to(authority.fireworks.sum(axis=-1)[:, None], domain.shape + (5,))
     focus = clue.target[:, None] * hand + jnp.maximum(context.focus_slots, 0)
+    waits = wait_sources.prepare(state, context, original, playable)
     return connection_rules.Inputs(
         _card_words(cards), _card_words(owners), observer, giver, target, kind, focus, domain,
         _card_words(state.ready.support_masks), _card_words(context.conditioned.support_masks),
@@ -637,7 +641,7 @@ def _connection_inputs(state, authority, context, domain, known_side):
         _card_words(jnp.broadcast_to(restriction, shape)),
         _card_words(jnp.broadcast_to(touched, shape)), _card_words(jnp.broadcast_to(is_target & known_side[:, :, None], shape)),
         _card_words(state.ready.duplicated_masks), context.conditioned.original_required_masks,
-        playable, dead, heights.astype(jnp.int32), _existing_counts(context))
+        playable, dead, heights.astype(jnp.int32), _existing_counts(context), *waits)
 
 
 def _complete_touch(context, connected, touch):
@@ -792,7 +796,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     touch_inputs = _prepare_touch_inputs(state, context)
     known_side, useful = _touch_sides(touch_inputs)
     immediate, future = _direct_masks(state, authority, context)
-    inputs = _connection_inputs(state, authority, context, immediate | future, known_side)
+    inputs = _connection_inputs(state, authority, context, immediate | future, known_side, prepared)
     candidates, remaining = _possible_save_masks(state, authority, context, future, useful)
     saved = save_rules.build(candidates, clue, inputs, original_ready,
                              _all_chop_slots(state), remaining,
@@ -859,7 +863,8 @@ def empty_plan(batch_size, topology):
         side_reserved_dependencies=jnp.zeros(touched + (2,), jnp.uint32),
         classification=classification, trusted_touch=inactive,
         interpreted=jnp.zeros(observed, jnp.bool_),
-        unresolved_focus_masks=jnp.zeros(observed, jnp.uint32))
+        unresolved_focus_masks=jnp.zeros(observed, jnp.uint32),
+        prompt_waits=prompt_waits.empty(observed, topology.num_players * topology.hand_size))
 
 
 def _retained_meanings(state, result):
@@ -929,10 +934,13 @@ def analyze(state, authority, action_ids, legal, topology):
     # Unknown connections retain their independent side history without gaining
     # a named role or a factual restriction on the focus.
     focus_masks = routes.masks | save_routes.masks | unresolved
-    masks, strength, dependencies, reserved, reserved_proof, beliefs = touch_retention.retain(
+    evidence = touch_retention.retain(
         context, touch, focus_masks, trusted, accepted, routes, save_routes,
         connected.completed_masks, _target(context.original_ready.duplicated_masks, clue),
         interpreted=interpreted)
+    evidence = wait_sources.attach_touch_proof(
+        evidence, connected.prompt_waits, routes, context.focus_slots)
+    masks, strength, dependencies, reserved, reserved_proof, beliefs = evidence
     focus = jnp.take_along_axis(clue.recipient_card_ids[:, None, :],
                                 jnp.maximum(context.focus_slots, 0)[..., None], axis=-1)[..., 0]
     focus = jnp.where(clue.active[:, None], focus, -1)
@@ -945,4 +953,5 @@ def analyze(state, authority, action_ids, legal, topology):
         touch_belief_masks=beliefs,
         side_reserved_masks=reserved, side_reserved_dependencies=reserved_proof,
         classification=classification, trusted_touch=trusted,
-        interpreted=interpreted, unresolved_focus_masks=unresolved)
+        interpreted=interpreted, unresolved_focus_masks=unresolved,
+        prompt_waits=connected.prompt_waits)
