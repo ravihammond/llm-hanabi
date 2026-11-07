@@ -29,7 +29,7 @@ connecting duties retain their own meanings.
 A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Contradictory promises withdraw their dependent reservations; unsupported connections create no speculative duty. Ordinary identity uncertainty remains an identity set rather than an incomplete calculation.
 
 **Good Touch play**:
-A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives do not veto this permission, which remains subject to established action priorities.
+A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives and another card's ready Finesse do not veto this permission.
 
 **Prompt ambiguity exception**:
 A receiver may set aside supported waiting Prompt interpretations when deciding
@@ -37,7 +37,7 @@ whether to play the held clue focus. Using the acting player's information,
 every remaining Play interpretation must pass the existing readiness checks,
 including its prerequisites and response window. At least one must remain;
 any surviving Save blocks this exception. It applies before or after the prompted
-player's opportunity to respond and remains subject to required Finesse priority.
+player's opportunity to respond, including while another card has a ready Finesse.
 A qualifying play has `violations=False` and `follows=True`, with normal trusted
 learning and Early Game alternative checks. Permission itself neither removes
 the Prompt interpretation nor identifies the card. The Prompt remains optional,
@@ -86,6 +86,8 @@ beliefs and earlier obligations. A replacement card cannot repair an old
 connection merely by having the required identity.
 
 **Save precedence**:
+Known Trash elsewhere in the recipient's hand does not exclude a named Save.
+Save eligibility uses literal Chop; Trash-before-Chop remains a discard priority.
 An eligible named Save excludes a new Prompt, Finesse or unresolved connecting
 demand for the same focus identity in the same information scope. Immediate
 Plays and chains using ordinary Play dependencies remain possible, including
@@ -229,20 +231,35 @@ A discard justified by established duplication, available independently of ordin
 **Ordinary discard priority**:
 The existing preference for known Trash before Chop, including the existing ordering among ordinary Trash cards. Duplicate discard options do not compete in this priority order.
 
-**Required finesse**:
-A convention obligation to play a finesse card that takes priority over other otherwise permitted actions. A duplicated card being expendable does not release this obligation.
+**Ready finesse**:
+An established permission to play an original Finesse card now. Every ready
+Finesse can Follow, including when several are ready. Other plays, clues and
+discards receive their ordinary convention verdicts; Early Game still considers
+the available Finesse play when judging a nonexpendable Chop discard. A card
+becoming expendable does not itself erase its Finesse meaning.
 
-For a delayed Finesse, a missed available response can withdraw its supporting
-higher interpretation after its recorded ordinary prerequisites were answered
-by their original candidates. This uses the readiness and response opportunity
-before the action: playing a prerequisite does not also decline the next rank.
-Higher-priority responses still defer the opportunity. The missed action keeps
-its original violation verdict, and independent clues and ordinary lower
-readings survive. This withdrawal does not apply to an immediate established
-Finesse; when no interpretation remains, ordinary rejected-clue fallback applies.
+Skipping the response preserves the owner's supported original interpretation,
+even if the chosen action violates another rule. Other observers keep their
+existing refusal reasoning. The owner's marker remains available on later turns
+while the original card and supporting connection remain valid; public reveals,
+departures, completed ranks and contradictory evidence still update normally.
+No replacement card inherits the original response.
+
+For a delayed Finesse, another observer may withdraw the higher interpretation
+after a missed available response once its recorded ordinary prerequisites were
+answered by their original candidates. This uses readiness before the action:
+playing a prerequisite does not also decline the next rank. Existing response
+ordering still defers that observer's refusal opportunity. The actual action
+keeps its frozen ordinary verdict, and independent clues and ordinary lower
+readings survive. When no interpretation remains in that observer's scope,
+ordinary rejected-clue fallback applies.
+
+The canonical snapshot retains the legacy fields `required_finesse_cards` and
+`prioritized_finesse_card_id`. They report ready responses and their existing
+response order; they do not impose an exclusive action choice.
 
 **Save Principle exception**:
-Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. Raw Good Touch violation evidence can coexist with a final Follow verdict; the exception does not excuse a bad focus, an unsafe connection or a missed required Finesse. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception. [ADR 0032](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules) states the current rule and supersedes the conflicting introduction in the Save Principle reference.
+Permission for an otherwise valid protective clue to touch Duplicated or Trash side cards. Raw Good Touch violation evidence can coexist with a final Follow verdict; the exception does not excuse a bad focus or an unsafe connection. A ready Finesse does not veto the protective clue. A foreseeable misplay from the receiver's Good Touch assumption does not by itself revoke this exception. [ADR 0032](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules) states the current rule and supersedes the conflicting introduction in the Save Principle reference.
 
 **Compact card note**:
 A concise description that prioritizes legitimate Good Touch identities, then

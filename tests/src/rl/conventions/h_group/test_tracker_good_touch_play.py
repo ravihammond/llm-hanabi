@@ -250,16 +250,13 @@ def test_good_touch_uses_the_current_firework_height(unknown_hand):
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize(
-    ("response", "other_allowed"), (("prompt", True), ("finesse", False)))
-def test_only_finesse_blocks_an_unrelated_good_touch_play(
-        unknown_hand, response, other_allowed):
-    """Keep optional Prompt and mandatory Finesse priorities distinct.
+@pytest.mark.parametrize("response", ("prompt", "finesse"))
+def test_ready_responses_allow_an_unrelated_good_touch_play(unknown_hand, response):
+    """Keep an independent useful play available beside either ready response.
 
     Args:
         unknown_hand: Shared declared broad facts and real physical authority.
         response: Original ready response supplied on the last occupied slot.
-        other_allowed: Reviewed permission for the unrelated useful red one.
     """
 
     # These component premises declare the original duty, not its clue producer.
@@ -272,14 +269,15 @@ def test_only_finesse_blocks_an_unrelated_good_touch_play(
         role_masks=state.ready.role_masks.at[0, 0, 0, 4, role].set(blue_one),
         ready_masks=state.ready.ready_masks.at[0, 0, 0, 4, role].set(blue_one)))
 
-    # Both cards are playable. Only the required response vetoes the other play.
+    # Each card has its own permission, so either can be played on this turn.
     verdict, diagnostic = _inspect_play(state, authority, actions=(5, 9))
     useful = action_diagnostics.ACTION_FACT_NAMES.index("good_touch_playable")
-    assert verdict.follows.tolist() == [[other_allowed, True]]
-    assert verdict.violations.tolist() == [[not other_allowed, False]]
+    assert verdict.follows.tolist() == [[True, True]]
+    assert verdict.violations.tolist() == [[False, False]]
     assert verdict.capacity_overflow.tolist() == [[False, False]]
     assert verdict.unresolved.tolist() == [[False, False]]
-    assert diagnostic.facts[..., useful].tolist() == [[other_allowed, False]]
+    assert diagnostic.facts[..., useful].tolist() == [[True, False]]
+    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, False]]
     assert int(state.ready.good_touch_masks[0, 0, 0, 0]) == 1
 
 

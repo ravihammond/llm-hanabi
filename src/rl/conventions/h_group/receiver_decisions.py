@@ -24,16 +24,16 @@ class DecisionFacts(NamedTuple):
 
 
 def possible_priority(facts):
-    """Keep unsupported receiver readings outside required response priority.
+    """Keep unsupported receiver readings outside response-order completeness.
 
     Args:
         facts: Original ReadyFacts with optional receiver interpretations.
 
     Returns:
-        Complete priority flags on the existing observer/owner axes.
+        False incompleteness flags on the existing observer/owner axes.
     """
-    # Only established response roles impose a duty. A rejected interpretation
-    # does not create a speculative obligation for an intervening player.
+    # Only established response roles enter the ready response order. Rejected
+    # interpretations do not make that order incomplete.
     return jnp.zeros(facts.support_masks.shape[:-1], jnp.bool_)
 
 

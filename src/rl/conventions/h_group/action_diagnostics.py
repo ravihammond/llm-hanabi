@@ -89,7 +89,8 @@ def _finish(diagnostics, classification, active, incomplete=False):
     complete = ~(classification.unresolved | classification.capacity_overflow)
     complete &= ~(active & incomplete)
     enabled = active & ~classification.capacity_overflow
-    enabled &= ~(classification.unresolved & ~incomplete)
+    # Logical negation preserves Boolean dtype for the plain False default too.
+    enabled &= ~(classification.unresolved & jnp.logical_not(incomplete))
     return ActionDiagnostics(
         diagnostics.rule_follows & enabled[..., None],
         diagnostics.rule_violations & enabled[..., None],
@@ -112,13 +113,12 @@ def play(facts, classification, hand_size):
     Returns:
         Canonical play diagnostics without reading card identities again.
     """
-    # Response reasons remain visible when another original duty vetoes a play.
+    # Each permitted response keeps its own reason alongside ordinary knowledge.
     shape = facts.active.shape
     follow = {RuleKind.PLAY_RESPONSE: facts.ordinary | facts.prompt_alternative,
-              RuleKind.PROMPT_RESPONSE: facts.prompt & ~facts.required,
-              RuleKind.FINESSE_RESPONSE: facts.answers}
-    violation = {RuleKind.PLAY_RESPONSE: ~facts.permission,
-                 RuleKind.FINESSE_RESPONSE: facts.required & ~facts.answers}
+              RuleKind.PROMPT_RESPONSE: facts.prompt,
+              RuleKind.FINESSE_RESPONSE: facts.finesse}
+    violation = {RuleKind.PLAY_RESPONSE: ~facts.permission}
     values = dict(known_playable=facts.known,
                   good_touch_playable=classification.follows & facts.good_playable)
     result = empty(shape, hand_size)._replace(
@@ -140,12 +140,11 @@ def discard(facts, classification, available, hand_size):
     Returns:
         Canonical discard diagnostics, including independent raw violations.
     """
-    # A positive discard reason does not erase an Early Game or Finesse veto.
+    # A positive discard reason does not erase an independent Early Game veto.
     shape = facts.active.shape
     follow = {RuleKind.DISCARD: facts.known | facts.chop}
     violation = {RuleKind.DISCARD: ~facts.priority,
-                 RuleKind.EARLY_GAME: facts.early & available[:, None],
-                 RuleKind.FINESSE_RESPONSE: facts.required}
+                 RuleKind.EARLY_GAME: facts.early & available[:, None]}
     values = dict(known_trash=facts.known, chop=facts.chop,
                   trash_before_chop=facts.priority)
     result = empty(shape, hand_size)._replace(
@@ -202,7 +201,7 @@ def _clue_meanings(result, columns):
     Returns:
         Five identity words and three connection-category flags per action.
     """
-    # Side Bad Touch or response priority can veto Follow while the clue still
+    # Side Bad Touch can veto Follow while the clue still
     # has recognized meanings. Giver recognition, not final Follow, gates them.
     games = jnp.arange(columns.shape[0])
     play = jax.tree.map(lambda value: value[games, columns], result.connected.routes)
@@ -244,7 +243,7 @@ def clue(result, hand_size):
     focus_bad = touch.focus_bad[games, columns]
     follow = {RuleKind.FOCUSED_CLUE: judge.focused_follow, RuleKind.GOOD_TOUCH: judge.good_touch,
               RuleKind.SAVE_PRINCIPLE: judge.protection}
-    violation = {RuleKind.FOCUSED_CLUE: judge.focused_violation, RuleKind.FINESSE_RESPONSE: judge.required,
+    violation = {RuleKind.FOCUSED_CLUE: judge.focused_violation,
                  RuleKind.GOOD_TOUCH: judge.bad_touch}
     meanings, (direct, prompt, finesse) = _clue_meanings(result, columns)
     values = dict(focus_good_touch=touch.valid[games, columns] & ~focus_bad,
@@ -260,7 +259,7 @@ def clue(result, hand_size):
         _columns(shape, RuleKind, violation), _columns(shape, ACTION_FACT_NAMES, values),
         meanings, focus, jnp.where(focus_bad[:, None], focus, -1), sides,
         jnp.ones(shape, jnp.bool_))
-    return _finish(diagnostic, result.classification, context.clue.active, judge.incomplete)
+    return _finish(diagnostic, result.classification, context.clue.active)
 
 
 def merge(left, right):

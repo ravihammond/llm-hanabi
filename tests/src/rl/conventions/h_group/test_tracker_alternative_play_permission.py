@@ -496,15 +496,15 @@ def independent_green_response(game, required):
 
 
 @pytest.mark.jax
-def test_required_finesse_still_precedes_the_prompt_ambiguity_exception():
-    """Require the independent Green response before the otherwise permitted focus."""
-    # The ready Yellow reading remains present, but the separate required
-    # Green response controls which card Alice may play on this turn.
+def test_ready_finesse_allows_the_prompt_ambiguity_exception():
+    """Allow the independent Green response and the otherwise permitted focus."""
+    # The ready Yellow reading and the separate Green response independently
+    # justify their plays. Neither permission cancels the other card's reason.
     game = lower_focus_boundary()
     independent_green_response(game, required=True)
     verdict = game.evaluate((6, 9))
-    assert verdict.follows.tolist() == [[True, False]]
-    assert verdict.violations.tolist() == [[False, True]]
+    assert verdict.follows.tolist() == [[True, True]]
+    assert verdict.violations.tolist() == [[False, False]]
     assert verdict.unresolved.tolist() == [[False, False]]
 
 

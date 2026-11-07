@@ -1,4 +1,4 @@
-"""Keep an original required response ahead of a complete legal catalogue."""
+"""Keep ready Finesse and independent permissions in the complete catalogue."""
 
 from collections import Counter
 from functools import partial
@@ -134,26 +134,31 @@ def _final_turn_response_boundary():
 
 @pytest.mark.jax
 @pytest.mark.parametrize("final_turn", (False, True), ids=("ordinary", "final-turn"))
-def test_required_finesse_precedes_every_legal_card_and_protective_clue(final_turn):
-    """Keep the B1 duty despite R1 Trash, an independent W1 and a Five Save.
+def test_ready_finesse_allows_independent_cards_and_protective_clues(final_turn):
+    """Permit B1 beside ordinary choices, including a final-turn Five Save.
 
     Args:
         final_turn: The ordinary or final exhausted-deck response control.
     """
-    # The complete original catalogue keeps the same priority on the last turn.
+    # Both controls keep ordinary cards; only the final board qualifies the Save.
     game = _final_turn_response_boundary() if final_turn else _complete_legal_response_boundary()
     _, _, legal = scenario_support._actor_inputs(game.authority, game.environment)
     expected_legal = [True] * 15 + [False, True, False, False, True, False]
     assert legal.tolist() == expected_legal
     assert game.authority.fireworks.sum(-1).tolist() == [[3 if final_turn else 1, 0, 0, 0, 0]]
     result = game.evaluate(tuple(range(21)))
-    assert result.follows.tolist() == [[False] * 9 + [True] + [False] * 11]
-    violations = [bool(allowed and index != 9) for index, allowed in enumerate(expected_legal)]
-    assert result.violations.tolist() == [violations]
+    _, diagnostic = clue_rule_test_support.inspect_clue(game, 19)
+    allowed = jnp.asarray([0, 8, 9])
+    assert result.follows[0, allowed].tolist() == [True] * 3
+    assert result.violations[0, allowed].tolist() == [False] * 3
+    assert bool(result.follows[0, 19]) is final_turn
+    assert bool(result.violations[0, 19]) is not final_turn
+    # An out-of-order discard and a played-out R1 still violate their own rules.
+    assert result.violations[0, jnp.asarray([1, 5])].tolist() == [True, True]
+    assert not bool((result.follows | result.violations)[0, ~legal.astype(jnp.bool_)].any())
     assert result.capacity_overflow.tolist() == result.unresolved.tolist() == [[False] * 21]
 
-    # All three attractive alternatives exist independently of the veto. The
-    # underlying Save principle remains visible even though the response wins.
+    # The same original facts explain each independent following action.
     actions = jnp.asarray([[0, 8]], jnp.int32)
     facts = card_rules.prepare_plays(game.state, game.authority, actions,
                                      jnp.ones((1, 2), jnp.bool_), Topology.standard(2))
@@ -162,11 +167,11 @@ def test_required_finesse_precedes_every_legal_card_and_protective_clue(final_tu
     discarded = discard_rules.prepare_discards(
         game.state, game.authority, actions, jnp.ones((1, 2), jnp.bool_), Topology.standard(2))
     assert discarded.known.tolist() == [[True, False]]
-    _, diagnostic = clue_rule_test_support.inspect_clue(game, 19)
     names = action_diagnostics.ACTION_FACT_NAMES
     for name in ("five_save_meaning", "save_principle"):
-        assert diagnostic.facts[..., names.index(name)].tolist() == [True], name
-    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [True]
+        assert diagnostic.facts[..., names.index(name)].tolist() == [final_turn], name
+    assert diagnostic.rule_violations[..., RuleKind.FOCUSED_CLUE].tolist() == [not final_turn]
+    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [False]
     selected = game.advance(9)
     assert selected.follows.tolist() == [True]
     assert selected.violations.tolist() == [False]

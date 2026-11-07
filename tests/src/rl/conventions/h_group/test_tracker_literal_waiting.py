@@ -326,7 +326,7 @@ def test_postponed_retained_green_one_keeps_the_original_delayed_response():
 
 @pytest.mark.jax
 def test_missed_retained_green_two_restores_literal_fallback_and_keeps_old_save():
-    """Withdraw Bob's last interpretation without excusing Emily's missed G2."""
+    """Keep Bob's refusal inference separate from Emily's ordinary clue verdict."""
     # Alice's independent Five Save declines R2 without adding another Green
     # connection. Bob therefore waits on only the original G1-to-G2 route.
     runtime = _seed_one_with_retained_three_relationship()
@@ -340,8 +340,8 @@ def test_missed_retained_green_two_restores_literal_fallback_and_keeps_old_save(
         runtime.advance(action)
         assert_runtime_complete(runtime)
 
-    # Emily has a real available G2 duty. Repeating the Five clue misses that
-    # response; its frozen violation cannot be repaired by retiring the route.
+    # Emily has a ready G2 response. Repeating Five still receives its ordinary
+    # clue verdict, while Bob can independently interpret the missed response.
     ready = runtime.snapshot()
     literals = int(runtime.state.literal_masks[0, 23])
     assert ready["observer_seat"] == 4
@@ -350,7 +350,7 @@ def test_missed_retained_green_two_restores_literal_fallback_and_keeps_old_save(
     assert missed["legal"] is True
     assert missed["follows"] is False
     assert missed["violations"] is True
-    assert missed["rules"]["finesse_response"]["violations"] is True
+    assert missed["rules"]["finesse_response"]["violations"] is False
     assert runtime.advance(47) == {"follows": False, "violations": True}
     assert_runtime_complete(runtime)
     assert int(runtime.state.literal_masks[0, 23]) == literals

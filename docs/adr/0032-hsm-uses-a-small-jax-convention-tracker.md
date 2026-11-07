@@ -1,6 +1,7 @@
 ---
 status: accepted
 amends:
+  - "0021"
   - "0025"
   - "0026"
   - "0027"
@@ -150,6 +151,30 @@ while a compatible Save leaves that supplier waiting. Independently established
 playability remains a separate permission. Identity-conditioned inspection
 readiness is diagnostic and cannot become unconditional action evidence.
 
+A ready Finesse grants permission to play that original card without excluding
+other actions. Each ready Finesse can Follow, including when several are ready;
+ordinary plays, Prompts and the Prompt ambiguity exception retain their own
+permissions. Clues and discards use their existing rules without a Finesse veto.
+Trash-before-Chop ordering, independent duplicate discards and Early Game
+alternative checks remain unchanged. An available Finesse play can therefore
+still make an Early Game nonexpendable Chop discard violate.
+
+Classification and diagnostics consume the same permission facts. Remove
+Finesse blocking reasons and completeness shortcuts that depended on a certain
+Finesse violation, while retaining positive Finesse response reasons and all
+other rule evidence. The canonical snapshot keeps `required_finesse_cards` and
+`prioritized_finesse_card_id` as legacy names for ready responses and existing
+response order. Presentation calls these responses Ready Finesse; the ordering
+metadata does not restrict action permission. Capture, full verification,
+profiler presentation and live notes and verdicts continue through this one
+snapshot, with numerical reasoning upstream and no JSON round-trip.
+
+These permission rules supersede the compulsory Finesse action priority in
+ADRs 0021, 0025, 0026, 0027 and 0029. They remove Boolean gates within existing
+calculations and add no search, matching jobs, inference passes, retained state
+or array dimensions. Keep the existing non-combinatorial work bounds and measure
+runtime, since newly following actions can enable existing trusted learning.
+
 Action classification permits a Prompt ambiguity exception for the receiver's
 held clue focus. Identify supported waiting Prompt readings from the existing
 roles and unfinished stages, then set those readings aside only for this
@@ -157,7 +182,8 @@ permission check. Every remaining Play reading must pass the existing readiness
 checks, including its prerequisites and conditional response windows. At least
 one must remain, and every surviving Save blocks the exception. Judge the action
 from the acting player's information, including before the prompted player's
-turn. Required Finesse priority and the optional nature of Prompts are unchanged.
+turn. A ready Finesse on another card does not veto this permission, and Prompts
+remain optional.
 
 Reuse the existing per-interpretation rows in the final projection to retain
 three small identity masks: ready readings, blocking readings, and waiting Prompt
@@ -620,19 +646,30 @@ tentative Finesse elimination and conditional cursor advancement. Prospective
 clue contexts assume a compliant pass; an actual violation cannot refute an
 unseen explanation by presumed compliance.
 
-A required delayed Finesse has one separate refusal rule. Its higher focus
-interpretation may be withdrawn when the original responder misses its available
-turn after every recorded ordinary prerequisite was answered by an enabled
-original candidate. Use the frozen current stage and exact ready identity;
-the prerequisite's own play cannot also count as refusing its successor.
-A higher-priority Finesse defers this opportunity, and a successful matching
-public play completes the stage instead. Apply withdrawal only to an accepted,
-qualified interpretation in usable scopes, with its original focus still held
-and the actual verdict operationally resolved. Preserve independent clues and
-the ordinary lower focus's conditional fallback. The actual action retains its
-frozen violation, with no new learning based on presumed compliance. Immediate
-established Finesses keep their existing refusal behavior. When the last focus
-interpretation ends, reuse the ordinary literal-information fallback.
+A ready delayed Finesse has one separate refusal rule for observers other than
+the acting player. Its higher focus interpretation may be withdrawn when the
+original responder misses its available turn after every recorded ordinary
+prerequisite was answered by an enabled original candidate. Use the frozen
+current stage and exact ready identity; the prerequisite's own play cannot also
+count as refusing its successor. Existing Finesse response ordering defers this
+opportunity, and a successful matching public play completes the stage instead.
+Apply withdrawal only to an accepted, qualified interpretation in usable scopes,
+with its original focus still held and the actual verdict operationally resolved.
+Preserve independent clues and the ordinary lower focus's conditional fallback.
+The actual action retains its frozen ordinary verdict; a violating action still
+supplies no new learning based on presumed compliance. When the last focus
+interpretation ends in an observer's scope, use the ordinary literal fallback.
+
+Skipping alone never withdraws the owner's supported established Finesse, even
+when the chosen alternative independently violates a rule. Exclude SELF from
+delayed-refusal withdrawal within the existing observer job. Other observers
+retain their refusal rules, while the original card can remain marked and ready
+when its owner's turn returns. Immediate established responses already survive
+their owner's nonresponse; tentative elimination and conditional cursor progress
+keep their existing readiness and trust guards. No new persistence mechanism or
+restoration pass is needed: each observer retains their own original records.
+This adds one observer comparison, without another job, record traversal or
+inference pass. Public evidence can still invalidate the retained connection.
 
 Public matching responses, wrong
 original reveals, focus conditioning and departures still update independently
@@ -642,6 +679,12 @@ remains recorded, dead roles retire through the shared lifecycle, and ordinary
 copy counts still reject physically impossible identities.
 
 ## Touch and Save rules
+
+Five, Two and Critical Saves share literal Chop eligibility. Unrelated known
+Trash does not exclude these Saves or change clue focus. Trash-before-Chop
+remains a discard priority; useful-focus, copy-count and class-specific Save
+requirements remain in force. This supersedes the Save Principle reference's
+introductory exclusion for an earlier known-Trash discard option.
 
 Ordinary physical-copy guards remain in force. A sole remaining identity cannot
 be classified as a duplicate of another card; independent evidence can exclude
@@ -653,8 +696,8 @@ presentation and live consumers retain the same canonical snapshot.
 Good Touch and Save Principle retain separate raw evidence. A necessary Save
 exception permits an otherwise valid protective clue despite side Bad Touch,
 so raw Good Touch violation evidence can coexist with a final Follow verdict.
-It does not excuse a bad focus, an unsafe connection or a missed required
-Finesse. The receiver keeps an accepted side interpretation without thereby
+It does not excuse a bad focus or an unsafe connection. A ready Finesse does not
+veto the protective clue. The receiver keeps an accepted side interpretation without thereby
 creating a physical restriction or useful-copy guarantee.
 
 This rule agrees with the [Save Principle examples](../h-group/save-principle.md#violating-good-touch-principle)

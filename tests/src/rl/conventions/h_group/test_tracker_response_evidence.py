@@ -214,8 +214,8 @@ def _conditional_red_with_independent_white():
     return _prepare_current_response_records(game, bank)
 
 
-def _finesse_priority_diagnostics(game, actions, verdict):
-    """Read the current priority reason beside an actual requested public verdict.
+def _response_diagnostics(game, actions, verdict):
+    """Read independent response reasons beside the requested public verdict.
 
     Args:
         game: Actual nonterminal scenario at the card-response opportunity.
@@ -226,7 +226,7 @@ def _finesse_priority_diagnostics(game, actions, verdict):
         The current local rule diagnostics for the same requested action slots.
     """
     # Real public classification establishes availability through a following
-    # requested play. Local producers expose the specific obligation veto.
+    # requested play. Local producers retain each independent response reason.
     ids = jnp.asarray([actions], jnp.int32)
     legal = jnp.ones_like(ids, dtype=jnp.bool_)
     topology = Topology.standard(5)
@@ -476,17 +476,20 @@ def test_answering_independent_white_finesse_passes_the_original_red_window():
     bob = game.evaluate((6, 7))
     assert bob.follows.tolist() == [[True, False]]
     assert bob.violations.tolist() == [[False, True]]
-    diagnostic = _finesse_priority_diagnostics(game, (6, 7), bob)
-    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, True]]
+    diagnostic = _response_diagnostics(game, (6, 7), bob)
+    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, False]]
     answered = game.advance(6)
     assert answered.follows.tolist() == [True]
     assert answered.capacity_overflow.tolist() == answered.unresolved.tolist() == [False]
     assert int(game.state.revealed_identities[0, 6]) == 15
     assert assertion_support.card_location(game.state, 7) == (1, 2)
-    waited = game.advance(19)
+    # Cathy answers the supplied White connection with her original W2. This
+    # permitted play supplies the trusted pass that advances the Red window.
+    waited = game.advance(6)
+    assert waited.follows.tolist() == [True]
     assert waited.capacity_overflow.tolist() == waited.unresolved.tolist() == [False]
 
-    # Cathy's actual clue passes the next Red opportunity. Donald's same
+    # Cathy's actual play passes the next Red opportunity. Donald's same
     # original15 is now the only following card action, never Bob's new draw20.
     assert int(game.authority.cur_player_idx[0].argmax()) == 3
     assert int(game.state.hand_card_ids[0, 1, 3]) == 20
@@ -496,6 +499,6 @@ def test_answering_independent_white_finesse_passes_the_original_red_window():
     assert donald.follows.tolist() == [[False] * 7 + [True]]
     assert donald.violations.tolist() == [[True] * 7 + [False]]
     assert donald.capacity_overflow.tolist() == donald.unresolved.tolist() == [[False] * 8]
-    diagnostic = _finesse_priority_diagnostics(game, actions, donald)
+    diagnostic = _response_diagnostics(game, actions, donald)
     assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [
-        [True] * 7 + [False]]
+        [False] * 8]

@@ -224,8 +224,8 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
     matches = active & event.successful & ((routes.stage_identity_masks & identity) != 0)
 
-    # An actual missed required reply withdraws only its delayed interpretation.
-    # Successful public completion wins, and the original violation stays frozen.
+    # A skipped reply can withdraw another observer's delayed interpretation.
+    # Successful public completion wins, and the original verdict stays frozen.
     refused = _missed_delayed_finesse(routes, focus, first, current, lookup, event)
     refused &= allow_refusal[:, None, None] & routes.evidence_allowed[..., None]
     refused &= active & ~matches
@@ -683,9 +683,10 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         routes = _establish_deferred(state, before, game, observer, routes, facts,
                                       selected, trusted)
 
-        # A refused delayed duty may end without trusting the replacement action.
-        # Positive learning and ordinary tentative passes keep their old gates.
+        # Other observers may read refusal even when the chosen action violates.
+        # The owner keeps their supported response until new evidence changes it.
         refusal = actual_complete[game] & usable & state.clues.accepted[game, observer]
+        refusal &= observer != selected.actor
         progress = _advance_routes(routes, state.clues.focus_card_ids[game, observer],
             facts, selected, (trusted_follow[game] | hypothetical) & usable, refusal)
         return progress, saves.alive

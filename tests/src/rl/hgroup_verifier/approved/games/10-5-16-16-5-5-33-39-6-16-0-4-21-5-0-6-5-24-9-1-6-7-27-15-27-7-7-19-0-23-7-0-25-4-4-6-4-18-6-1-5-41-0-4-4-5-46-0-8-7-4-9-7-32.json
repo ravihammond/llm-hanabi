@@ -228667,12 +228667,15 @@
           "good_touch_playable": false,
           "save_principle": true,
           "play_meaning": true,
-          "five_save_meaning": false,
+          "five_save_meaning": true,
           "two_save_meaning": false,
           "critical_save_meaning": false,
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
+              "B5"
+            ],
+            "five_save": [
               "B5"
             ]
           }

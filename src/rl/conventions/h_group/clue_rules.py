@@ -79,7 +79,6 @@ class ClueJudgement(NamedTuple):
     visible: jax.Array
     recognized: jax.Array
     raw_touch: jax.Array
-    required: jax.Array
     connection_bad: jax.Array
     protection: jax.Array
     exception: jax.Array
@@ -87,7 +86,6 @@ class ClueJudgement(NamedTuple):
     focused_violation: jax.Array
     good_touch: jax.Array
     bad_touch: jax.Array
-    incomplete: jax.Array | bool = False
 
 
 class Interpretation(NamedTuple):
@@ -560,10 +558,9 @@ def _possible_save_masks(state, authority, context, future_masks, useful):
         Possible Five, Two or Critical Save identity words [B, O]. These are
         remaining questions, not admitted Saves; later source tests may reject.
     """
-    # All named Saves require Chop and a recipient with no known expendable card.
+    # All named Saves protect Chop; unrelated Trash affects discard order only.
     clue = context.clue
     on_chop = context.focus_slots == _chop_slots(state, clue)[:, None]
-    available = ~jnp.any(_target(context.known_trash, clue), axis=-1)
     focus = jnp.maximum(context.focus_slots, 0)[..., None]
     useful_focus = jnp.take_along_axis(useful, focus, axis=-1)[..., 0]
 
@@ -578,7 +575,7 @@ def _possible_save_masks(state, authority, context, future_masks, useful):
     critical = (rank != 4) & (remaining == 1)
     candidates = public_authority.pack_identities(five | two | critical)
     save = future_masks & useful_focus & candidates[:, None]
-    return jnp.where(on_chop & available, save, 0), remaining
+    return jnp.where(on_chop, save, 0), remaining
 
 
 def _card_words(values):
@@ -679,8 +676,19 @@ def _actor_column(context):
     return jnp.argmax(context.observer_ids == context.clue.giver[:, None], axis=-1)
 
 
-def _classification(state, authority, context, connected, saved, touch, original_ready):
-    """Freeze actual giver rules using original priority and shared local facts."""
+def _classification(state, context, connected, saved, touch):
+    """Freeze the giver's verdict using the shared clue facts.
+
+    Args:
+        state: Original tracker with operational failure flags.
+        context: Prepared clue scopes and the actual giver.
+        connected: Existing connection meanings and safety evidence.
+        saved: Existing named Save meanings.
+        touch: Shared focus and side Good Touch evidence.
+
+    Returns:
+        The frozen verdict, clean-touch trust and independent rule reasons.
+    """
     # Only the actual actor can publish Follow and clean-touch trust.
     clue = context.clue
     games, columns = jnp.arange(clue.giver.shape[0]), _actor_column(context)
@@ -688,7 +696,6 @@ def _classification(state, authority, context, connected, saved, touch, original
     visible = _target(context.sources, clue)[games, columns, focus]
     recognized = (connected.recognized_masks | saved.masks)[games, columns]
     raw_touch = touch.clean[games, columns]
-    required = jnp.any(original_ready.ready_masks[games, columns, clue.giver, :, 2] != 0, -1)
     connection_bad = (visible & connected.unsafe_masks[games, columns] & ~recognized) != 0
     protection = (visible & _protective_masks(state, context, connected, saved)[games, columns]) != 0
     protection &= ~touch.focus_bad[games, columns]
@@ -700,22 +707,20 @@ def _classification(state, authority, context, connected, saved, touch, original
     focused_violation = (visible != 0) & ((visible & recognized) == 0)
     good_touch = raw_touch & ~connection_bad
     bad_touch = touch.focus_bad[games, columns] | touch.side_bad[games, columns] | connection_bad
-    violation = focused_violation | required | (bad_touch & ~exception)
+    violation = focused_violation | (bad_touch & ~exception)
     follow = focused_follow | good_touch | protection
-    unknown_priority = receiver_decisions.possible_priority(original_ready)[games, columns, clue.giver]
 
     # A failed numerical frame never publishes convention evidence.
     incomplete = jnp.any(saved.pending_masks != 0, axis=-1)
     feasible = jnp.all(context.conditioned.feasible, axis=(1, 2))
     overflow = clue.active & (state.capacity_overflow | (state.clues.count >= hsm_types.MAX_CLUES))
-    unresolved = clue.active & (state.unresolved | incomplete | ~feasible
-                                | (unknown_priority & ~violation))
+    unresolved = clue.active & (state.unresolved | incomplete | ~feasible)
     resolved = clue.active & ~overflow & ~unresolved
     classification = hsm_types.HSMClassification(resolved & follow & ~violation,
                                                  resolved & violation, overflow, unresolved)
-    judgement = ClueJudgement(visible, recognized, raw_touch, required,
+    judgement = ClueJudgement(visible, recognized, raw_touch,
         connection_bad, protection, exception, focused_follow, focused_violation,
-        good_touch, bad_touch, unknown_priority)
+        good_touch, bad_touch)
     return classification, resolved & raw_touch, judgement
 
 
@@ -806,8 +811,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
                           prepared=touch_inputs)
     touch = _complete_touch(context, connected, touch)
-    classification, trusted, judgement = _classification(state, authority, context, connected,
-                                                          saved, touch, original_ready)
+    classification, trusted, judgement = _classification(state, context, connected, saved, touch)
     saved = _prefer_ordinary_plays(saved, connected)
     return Interpretation(context, touch, connected, saved, classification, trusted,
                            _minimum_value(context, connected, touch), judgement)

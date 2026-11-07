@@ -172,14 +172,18 @@ def _known_trash_boundary():
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("case", ("two_color", "five_color", "off_chop", "known_trash"))
+@pytest.mark.parametrize(
+    ("case", "saved_two"),
+    (("two_color", 0), ("five_color", 0), ("off_chop", 0),
+     ("playable_focus", 1 << 21)))
 def test_recipient_alternatives_do_not_bypass_save_eligibility(
-        immediate_twos, case):
-    """Keep the original eligible Play while rejecting each ineligible Save.
+        immediate_twos, case, saved_two):
+    """Keep eligible Plays and Saves while rejecting ineligible Save identities.
 
     Args:
         immediate_twos: Proven ordinary Rank2 boundary reused by the color control.
-        case: Original color, focus-position or known-Trash exclusion.
+        case: Wrong clue color, off-Chop focus, or already playable focus.
+        saved_two: Expected future Two Save word, zero for rejected cases.
     """
     # The four controls have separately checked original geometry.
     # The Five-color sibling uses the confirmed independent Five producer.
@@ -189,16 +193,23 @@ def test_recipient_alternatives_do_not_bypass_save_eligibility(
     if case == "off_chop":
         scenario = _changed_two_boundary((4, 6, 9, 14, 19), (3, 7, 12, 17, 22))
         action = 21
-    if case == "known_trash":
+    if case == "playable_focus":
+        # Y2 is playable, but Bob can still consider future B2 beside known Trash.
         scenario, action = _known_trash_boundary(), 21
     verdict, diagnostic = clue_rule_test_support.inspect_clue(scenario, action)
     played = action_diagnostics.ACTION_FACT_NAMES.index("play_meaning")
     assert diagnostic.facts[..., played].tolist() == [True]
-    focus = {"two_color": 5, "five_color": 8, "off_chop": 6, "known_trash": 5}[case]
+    focus = {"two_color": 5, "five_color": 8, "off_chop": 6, "playable_focus": 5}[case]
     assert diagnostic.focus_card_ids.tolist() == [[focus]]
-    for name in ("two_save_meaning", "five_save_meaning", "critical_save_meaning"):
+    expected_saves = (0, saved_two, 0)
+    assert diagnostic.meaning_identities[0, 2:].tolist() == list(expected_saves)
+    if case == "playable_focus":
+        assert int(diagnostic.meaning_identities[0, 0]) == 1 << 6  # Y2 Play only.
+    for name, word in zip(
+            ("five_save_meaning", "two_save_meaning", "critical_save_meaning"),
+            expected_saves, strict=True):
         index = action_diagnostics.ACTION_FACT_NAMES.index(name)
-        assert diagnostic.facts[..., index].tolist() == [False]
+        assert diagnostic.facts[..., index].tolist() == [bool(word)]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]
     assert verdict.capacity_overflow.tolist() == [False]

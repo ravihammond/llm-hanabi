@@ -1,4 +1,4 @@
-"""Distinguish a possible named response from an original compulsory duty."""
+"""Distinguish possible Finesse meanings from ready independent responses."""
 
 import jax
 import jax.numpy as jnp
@@ -18,7 +18,7 @@ _evaluate = jax.jit(HSM(Topology.standard(2)).evaluate_actions)
 
 
 def _check_possible_reply(evidence):
-    """Verify the producer's compatible lane before testing compulsory duty.
+    """Verify the producer's compatible lane before testing response readiness.
 
     Args:
         evidence: Domains and response derived from the original local group.
@@ -31,14 +31,14 @@ def _check_possible_reply(evidence):
 
 
 def _check_public_response(state, required):
-    """Judge both safe identities using the group's derived compulsory duty.
+    """Allow both safe identities while identifying the ready Finesse reason.
 
     Args:
         state: Actual current records and projected local component facts.
-        required: Independently expected priority for the original R1 responder.
+        required: Whether the original R1 has established Finesse readiness.
     """
-    # Both physical identities are playable. Their difference comes solely
-    # from the original duty, not from reading either concealed physical card.
+    # Both cards are independently known playable. Only the original R1 can
+    # carry this group's Finesse reason; neither card blocks the other's play.
     scenario = scenario_support.Scenario(
         2, {0: (0, 5, 10, 15, 1), 1: (2, 6, 11, 16, 20)})
     assert int(state.ready.support_masks[0, 0, 0, 0]) == 1
@@ -50,19 +50,18 @@ def _check_public_response(state, required):
     facts = card_rules.prepare_plays(
         state, scenario.authority, actions, legal, Topology.standard(2))
     diagnostic = action_diagnostics.play(facts, verdict, 5)
-    assert verdict.follows.tolist() == [[True, not required]]
-    assert verdict.violations.tolist() == [[False, required]]
+    assert verdict.follows.tolist() == [[True, True]]
+    assert verdict.violations.tolist() == [[False, False]]
     assert verdict.capacity_overflow.tolist() == [[False, False]]
     assert verdict.unresolved.tolist() == [[False, False]]
     assert diagnostic.rule_follows[..., RuleKind.FINESSE_RESPONSE].tolist() == [[required, False]]
-    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, required]]
+    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, False]]
 
 
 @pytest.mark.jax
-def test_known_original_finesse_is_required_without_a_save_alternative():
-    """Require the original R1 response before an unrelated safe Y1 play."""
-    # [mandatory-finesse].
-    # No same-clue Save can avoid this declared original R1 prescription.
+def test_known_original_finesse_is_ready_without_a_save_alternative():
+    """Allow original R1 and the unrelated safe Y1 as independent plays."""
+    # No same-clue Save can withhold this declared original R1 response.
     state, evidence = record_support.response_group_state(
         keep_save=False, conditional=False)
     _check_possible_reply(evidence)
@@ -71,11 +70,11 @@ def test_known_original_finesse_is_required_without_a_save_alternative():
 
 
 @pytest.mark.jax
-def test_same_clue_save_keeps_the_known_finesse_optional():
-    """Display the possible R1 response without making it compulsory."""
+def test_same_clue_save_keeps_the_known_finesse_only_possible():
+    """Display a possible R1 response without granting Finesse readiness."""
     # [save-alternative].
     # The same focus can be saved instead, so the displayed local Finesse
-    # witness must not prevent playing an independently safe unrelated card.
+    # witness does not establish readiness. Independent safe plays still follow.
     state, evidence = record_support.response_group_state(
         keep_save=True, conditional=False)
     _check_possible_reply(evidence)
@@ -90,15 +89,15 @@ def test_same_clue_save_keeps_the_known_finesse_optional():
     ids=("sole-certain-deferred", "optional-deferred"))
 def test_sole_certain_deferred_response_requires_every_original_meaning(
         keep_save, required):
-    """Promote the sole known original candidate only when the group requires it.
+    """Ready the sole known original candidate when every meaning prescribes it.
 
     Args:
         keep_save: Original compatible Save that avoids the deferred response.
-        required: Independently expected compulsory duty in that control.
+        required: Independently expected Finesse readiness in that control.
     """
 
     # The original conditional response remains explicitly possible in both
-    # controls. A Save sibling is independently sufficient to remove its duty.
+    # controls. A Save sibling is independently sufficient to withhold readiness.
     state, evidence = record_support.response_group_state(
         keep_save=keep_save, conditional=True)
     _check_possible_reply(evidence)
@@ -137,15 +136,15 @@ def _profile_response_inputs(state, authority):
 
 
 @pytest.mark.jax
-def test_both_original_finesse_references_keep_current_slot_priority():
-    """Keep semantic27's two original duties after a coherent slot permutation."""
-    # B1 original4 and W1 original3 are independent declared duties. Moving B1
-    # to slot3 leaves W1 in slot4, which must win regardless of stable-ID order.
+def test_both_original_finesses_follow_while_references_keep_slot_order():
+    """Permit both ready responses after a coherent original-slot permutation."""
+    # B1 original4 and W1 original3 are independently ready. Moving B1 to slot3
+    # keeps W1 first in the existing ordering without vetoing either play.
     state, authority = record_support.required_response_boundary(white_kind=2)
     authority, state = reorder_boundary_cards(authority, state, 0, (0, 1, 2, 4, 3))
     profile, projected = _profile_response_inputs(state, authority)
-    assert profile.result.follows[0, 8:10].tolist() == [False, True]
-    assert profile.result.violations[0, 8:10].tolist() == [True, False]
+    assert profile.result.follows[0, 8:10].tolist() == [True, True]
+    assert profile.result.violations[0, 8:10].tolist() == [False, False]
     assert not bool(jnp.any(profile.result.unresolved))
     assert not bool(jnp.any(profile.result.capacity_overflow))
     assert profile.evidence.required_finesse_card_ids.tolist() == [[-1, -1, -1, 4, 3]]
@@ -158,8 +157,8 @@ def test_both_original_finesse_references_keep_current_slot_priority():
 
 
 @pytest.mark.jax
-def test_literal_red_one_reason_survives_the_original_blue_finesse_veto():
-    """Keep semantic64's literal R1 reason separate from Good Touch and priority."""
+def test_literal_red_one_follows_beside_the_original_blue_finesse():
+    """Keep the independent literal R1 permission separate from Good Touch."""
     # Literal certainty is this component's declared premise, matching the real
     # original R1 face. It is independent of the required B1 response at slot4.
     state, authority = record_support.required_response_boundary()
@@ -177,8 +176,8 @@ def test_literal_red_one_reason_survives_the_original_blue_finesse_veto():
             grounded_masks=state.ready.grounded_masks.at[0, 0, 0, 0].set(jnp.uint32(1))),
     )
     profile, projected = _profile_response_inputs(state, authority)
-    assert profile.result.follows[0, jnp.asarray((5, 9))].tolist() == [False, True]
-    assert profile.result.violations[0, jnp.asarray((5, 9))].tolist() == [True, False]
+    assert profile.result.follows[0, jnp.asarray((5, 9))].tolist() == [True, True]
+    assert profile.result.violations[0, jnp.asarray((5, 9))].tolist() == [False, False]
     assert bool(profile.evidence.known_playable[0, 5])
     assert not bool(profile.evidence.good_touch_playable[0, 5])
     assert projected["actions"][5]["known_playable"] is True
@@ -191,7 +190,7 @@ def test_literal_red_one_reason_survives_the_original_blue_finesse_veto():
 
 @pytest.mark.jax
 def test_same_clue_save_prevents_a_canonical_required_finesse_reference():
-    """Keep semantic89's optional original response out of compulsory priority."""
+    """Keep an optional original response out of legacy ready-reference fields."""
     # The native group reducer already proved the R1 response possible and the
     # same-focus R2 Save compatible. A displayed possibility is no global duty.
     state, evidence = record_support.response_group_state(

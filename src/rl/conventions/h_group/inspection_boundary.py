@@ -27,7 +27,7 @@ class BoundaryCompleteness(NamedTuple):
         conditions: Original paired-condition completion [B, P, H].
         observations: SELF observed-Finesse completion [B, P, H].
         note_identities: Compact-note completion [B, P, H].
-        responses: Semantic actor obligation and priority completion [B].
+        responses: Actor response readiness and existing order completion [B].
     """
 
     card_notes: jax.Array
@@ -49,8 +49,8 @@ class BoundaryDiagnostics(NamedTuple):
         conditional_finesses: Original target/blocker identity records.
         observed_finesse_masks: Original SELF observed identities [B, P, H].
         note_identities: Preferred compact-note identities [B, P, H].
-        required_finesse_card_ids: Semantic actor obligations [B, H], padded -1.
-        prioritized_finesse_card_id: Last required actor slot's stable ID [B].
+        required_finesse_card_ids: Ready actor Finesse responses [B, H], padded -1.
+        prioritized_finesse_card_id: Last ready actor slot's stable ID [B].
         early_game_active: Inspected observer's retained opening phase [B].
         complete: Completion for exactly the categories above.
     """
@@ -111,17 +111,17 @@ def _paired_conditions(words, cards):
 
 
 def _responses(state, actors):
-    """Read actual required responses from the original semantic cache.
+    """Read ready responses and their existing order from the semantic cache.
 
     Args:
         state: Unmodified current tracker state and prepared card facts.
         actors: Acting physical seats [B].
 
     Returns:
-        Required original IDs [B, H] and the prioritized original ID [B].
+        Ready original IDs [B, H] and the existing response-order ID [B].
     """
-    # Diagnostic witnesses can explain a possible Finesse without requiring
-    # it. Response priority therefore reads only original semantic readiness.
+    # Diagnostic witnesses can explain a possible Finesse without making it
+    # ready. Response metadata therefore reads only original semantic readiness.
     games = jnp.arange(actors.shape[0])
     cards = state.hand_card_ids[games, actors]
     ready = state.ready.ready_masks[games, actors, actors, :, 2]

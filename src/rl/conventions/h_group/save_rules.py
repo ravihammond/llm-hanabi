@@ -150,8 +150,8 @@ def build(candidate_masks, clue, facts, original_ready, chop_slots, remaining,
         heuristic questions. The shared connection builder retains existing Play
         dependencies while excluding new responses for these saved identities.
     """
-    # The common producer already required Chop, a useful future identity and
-    # no known recipient Trash. Distinguish public classes before source tests.
+    # The common producer already required Chop and a useful future identity.
+    # Distinguish public classes before checking their original source facts.
     identities = jnp.arange(hsm_types.NUM_IDENTITIES)
     bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
     rank = identities % 5

@@ -298,8 +298,8 @@ def test_false_focus_preserves_an_unrelated_finesse():
 
 
 @pytest.mark.jax
-def test_independent_mistaken_play_does_not_confirm_an_unrelated_prompt():
-    """Keep a Save alternative when a later clue independently explains a play."""
+def test_clue_beside_ready_finesse_keeps_existing_trusted_learning():
+    """Let a permitted retouch use the unchanged trusted response learning."""
     # Literal Twos protect Bob's R2 and Cathy's B2. Alice discards G3 and Bob
     # discards W3, making both possible Saves critical before Red One is played.
     game = scenario_support.Scenario(
@@ -316,25 +316,31 @@ def test_independent_mistaken_play_does_not_confirm_an_unrelated_prompt():
     # Blue clue establishes a separate Finesse on Alice's newest Blue One.
     selected = _advance(game, history, 30)
     assert selected.follows.tolist() == [True]
+    threes = int(game.state.clues.count[0]) - 1
     for action in (3, 3):
         _advance(game, history, action)
     selected = _advance(game, history, 22)
     assert selected.follows.tolist() == [True]
 
-    # Alice violates her Finesse priority by repeating Twos to Bob. Bob can
-    # nevertheless interpret R2 as an ordinary play, so his successful reply
-    # must not select the earlier R3 reading and erase Cathy's possible Save.
+    # Alice's repeated Twos now follows beside her ready Blue Finesse. The
+    # accepted clue no longer supplies the old rejected-clue belief exception.
     selected = _advance(game, history, 24)
-    assert selected.violations.tolist() == [True]
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == [False]
+    assert int(game.state.clues.save_routes.masks[0, 2, threes]) == (1 << 12) | (1 << 17)
+
+    # The Saves survive the clue itself. Bob's successful R2 then uses the
+    # existing trusted response learning and leaves Cathy's R3 interpretation.
     selected = _advance(game, history, 6)
     assert selected.follows.tolist() == [True]
     report = inspect_scenario_report(game, history, catalogue_for(4))
     cathy = next(hand for hand in report.snapshot["hands"] if hand["seat"] == 2)
     focus = cathy["cards"][0]
     assert focus["physical_identity"] == "G3"
-    assert focus["meanings"]["critical_save"] == ["G3", "W3"]
+    assert focus["meanings"]["critical_save"] == []
+    assert focus["meanings"]["play"] == focus["ready"]["play"] == ["R3"]
 
-    # R3 is ready conditional on identity, as the existing diagnostic promises.
-    # The competing Saves still prohibit an unconditional slot-zero play.
+    # The next verdict reads that same learned interpretation from the snapshot.
     play = next(row for row in report.snapshot["actions"] if row["action_id"] == 4)
-    assert not play["follows"]
+    assert play["follows"] is True
+    assert play["violations"] is False

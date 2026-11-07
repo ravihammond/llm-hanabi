@@ -365,9 +365,13 @@ def test_chop_play_protection_survives_known_trash_and_clean_alternative(action,
     scenario = _playable_chop_boundary()
     verdict, diagnostic = clue_rule_test_support.inspect_clue(scenario, action)
     for name, expected in (("direct_route", True), ("good_touch", clean),
-                           ("save_principle", True), ("two_save_meaning", False)):
+                           ("save_principle", True), ("two_save_meaning", action == 16)):
         index = action_diagnostics.ACTION_FACT_NAMES.index(name)
         assert diagnostic.facts[..., index].tolist() == [expected]
+
+    # R2 stays a Play. Rank Two also permits future W2/B2 Saves despite the Y1.
+    saves = (1 << 16) | (1 << 21) if action == 16 else 0
+    assert diagnostic.meaning_identities[0].tolist() == [1 << 1, 0, 0, saves, 0]
     assert diagnostic.focus_card_ids.tolist() == [[5]]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]

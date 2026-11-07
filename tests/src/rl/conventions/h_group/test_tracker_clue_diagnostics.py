@@ -101,7 +101,7 @@ def original_diagnostic_interpretation(mode, *, recognized=True, active=True,
         mode: Actor's declared alternative family.
         recognized: Completed actor recognition, independently supplied here.
         active: Actual public legal-clue flag for the declared context.
-        blocked: Independent Good Touch or Finesse response veto, if present.
+        blocked: Independent Good Touch veto, if present.
         poison_column: Foreign or inactive excluded observer-column position.
         poison_role: Named supplier kind offered only by that excluded column.
 
@@ -119,11 +119,10 @@ def original_diagnostic_interpretation(mode, *, recognized=True, active=True,
         hand_no, jnp.zeros((1, 3, 5), jnp.uint32), hand_no, hand_no,
         no, no, no, yes, hand_no)
     good_veto = jnp.asarray((blocked == RuleKind.GOOD_TOUCH,), jnp.bool_)
-    response_veto = jnp.asarray((blocked == RuleKind.FINESSE_RESPONSE,), jnp.bool_)
     recognition = jnp.asarray((int(recognized),), jnp.uint32)
     judgement = clue_rules.ClueJudgement(
         jnp.asarray((31,), jnp.uint32), recognition, jnp.ones((1,), jnp.bool_),
-        response_veto, jnp.zeros((1,), jnp.bool_), jnp.ones((1,), jnp.bool_),
+        jnp.zeros((1,), jnp.bool_), jnp.ones((1,), jnp.bool_),
         jnp.zeros((1,), jnp.bool_), jnp.asarray((recognized,), jnp.bool_),
         jnp.asarray((not recognized,), jnp.bool_), ~good_veto, good_veto)
     classification = hsm_types.HSMClassification(
@@ -163,21 +162,15 @@ def test_completed_actor_recognition_gates_every_projected_meaning(
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("blocking_rule", (RuleKind.GOOD_TOUCH, RuleKind.FINESSE_RESPONSE))
-def test_projected_play_and_save_survive_each_independent_frozen_veto(
-    blocking_rule: RuleKind,
-) -> None:
-    """Retain the exact meanings and raw reason under both known vetoes.
-
-    Args:
-        blocking_rule: Independent already-computed rule veto in the supplied result.
-    """
+def test_projected_play_and_save_survive_the_good_touch_veto() -> None:
+    """Retain exact meanings beside the independently supplied Good Touch veto."""
     # Numerical veto generation is covered by native rule histories. This slice
     # checks that its public consumer does not erase distinct recognized meanings.
-    result = original_diagnostic_interpretation("mixed", blocked=blocking_rule)
+    result = original_diagnostic_interpretation("mixed", blocked=RuleKind.GOOD_TOUCH)
     diagnostic = action_diagnostics.clue(result, 5)
     assert diagnostic.meaning_identities.tolist() == [[1, 0, 0, 2, 0]]
-    assert bool(diagnostic.rule_violations[0, int(blocking_rule)])
+    assert bool(diagnostic.rule_violations[0, int(RuleKind.GOOD_TOUCH)])
+    assert not bool(diagnostic.rule_violations[0, int(RuleKind.FINESSE_RESPONSE)])
     assert bool(diagnostic.rule_follows[0, int(RuleKind.FOCUSED_CLUE)])
     for name in ("play_meaning", "two_save_meaning", "direct_route"):
         assert diagnostic.facts[:, action_diagnostics.ACTION_FACT_NAMES.index(name)].tolist() == [True]

@@ -26,7 +26,6 @@ class DiscardActionFacts(NamedTuple):
     chop: jax.Array
     priority: jax.Array
     early: jax.Array
-    required: jax.Array
     active: jax.Array
     support: jax.Array
     incomplete: jax.Array | bool = False
@@ -82,7 +81,7 @@ def actor_facts(state, authority):
     first_trash = jnp.min(jnp.where(trash, slots, cards.shape[-1]), axis=-1)
     priority = (known & ~trash) | (trash & (slots == first_trash[..., None]))
     priority |= chop[:, None] & ~jnp.any(trash, axis=-1)[..., None]
-    uncertain = jnp.any(decisions.incomplete, -1) | decisions.priority_incomplete
+    uncertain = jnp.any(decisions.incomplete, -1)
     return DiscardFacts(support, known, chop, priority, occupied, uncertain)
 
 
@@ -141,7 +140,7 @@ def prepare_discards(state, authority, action_ids, legal, topology):
     Returns:
         Shared discard facts before applying alternative-action existence.
     """
-    # Original owner knowledge, literal Chop and response priority stay separate.
+    # Original owner knowledge and literal Chop supply ordinary discard reasons.
     facts = actor_facts(state, authority)
     games = jnp.arange(action_ids.shape[0])[:, None]
     actors = jnp.argmax(authority.cur_player_idx, axis=-1)[:, None]
@@ -150,10 +149,8 @@ def prepare_discards(state, authority, action_ids, legal, topology):
     chop = facts.chop[games, slots]
     early = state.early_game[games, actors] & chop & ~known
     priority = facts.priority[games, actors, slots]
-    required = jnp.any(state.ready.ready_masks[
-        games[:, 0], actors[:, 0], actors[:, 0], :, 2] != 0, axis=-1)
     active = _active(authority, action_ids, legal, facts.occupied[games, slots], topology)
-    return DiscardActionFacts(known, chop, priority, early, required[:, None],
+    return DiscardActionFacts(known, chop, priority, early,
                               active, facts.support[games, actors, slots],
                               facts.incomplete[games, actors])
 
@@ -170,12 +167,12 @@ def classify_prepared_discards(state, facts, available, incomplete):
     Returns:
         Narrow classifications preserving the original rule hierarchy.
     """
-    # A known expendable card bypasses the Early Game veto, not Finesse priority.
-    violation = ~facts.priority | facts.required | (facts.early & available[:, None])
+    # Known expendable cards bypass Early Game; other discards keep that rule.
+    violation = ~facts.priority | (facts.early & available[:, None])
     overflow = facts.active & state.capacity_overflow[:, None]
     unresolved = facts.active & (state.unresolved[:, None] | (facts.support == 0)
                                  | (facts.early & incomplete[:, None])
-                                 | (facts.incomplete & ~facts.required))
+                                 | facts.incomplete)
     resolved = facts.active & ~overflow & ~unresolved
     return hsm_types.HSMClassification(
         resolved & ~violation & (facts.known | facts.chop), resolved & violation,
