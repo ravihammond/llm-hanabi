@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, prompt_waits
+from . import duplicates, prompt_waits, record_geometry
 
 FIVES = sum(1 << (5 * color + 4) for color in range(5))
 
@@ -155,7 +155,7 @@ def _prompt(
 
 
 def _discharged(route, stage, revealed, mask):
-    """Recognize only an enabled original supplier's public completion.
+    """Read this stage's completion through the shared record classification.
 
     Args:
         route: One retained Play alternative with its original ordered response
@@ -165,29 +165,14 @@ def _discharged(route, stage, revealed, mask):
         mask: Packed identity requirement of the original prerequisite stage.
 
     Returns:
-        Whether a recorded original answer or retired public match completes
-        this stage.
+        Whether original completion or a proven correction releases this stage.
     """
 
-    # Only an enabled original can discharge the relationship; a replacement
-    # copy cannot.
-    original = route.candidate_ids[stage]
-    enabled = (
-        (route.candidate_enabled[stage] >> jnp.arange(original.shape[0])) & 1
-    ) != 0
-    discharged = route.done[stage] & (route.fulfilled_by[stage] >= 0)
-    discharged &= jnp.any((original == route.fulfilled_by[stage]) & enabled)
-    identity = revealed[jnp.maximum(original, 0)]
-    public_word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
-    original_match = (
-        enabled
-        & (original >= 0)
-        & (identity >= 0)
-        & ((public_word & mask) != 0)
-    )
-    return discharged | (
-        route.done[stage] & route.stage_retired[stage] & jnp.any(original_match)
-    )
+    # Pass only this stage; a scalar reader need not revisit the other stages.
+    return record_geometry.stage_discharged(
+        route.candidate_ids[stage], route.candidate_enabled[stage],
+        route.done[stage], route.fulfilled_by[stage], route.stage_retired[stage],
+        mask, revealed)
 
 
 def _stage(

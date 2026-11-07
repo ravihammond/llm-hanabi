@@ -5,6 +5,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from . import hsm_types
+
 
 class PlayProgram(NamedTuple):
     """Pack scalar lane and stage operands used by prepared joins and sources.
@@ -132,6 +134,16 @@ class PlayProgram(NamedTuple):
         """
         # The original enabled positions survive cursor movement unchanged.
         return (self.window_words & jnp.uint16(255)).astype(jnp.uint8)
+
+    @property
+    def supplier_withdrawn(self):
+        """Read the same supplier correction carried by the retained record.
+
+        Returns:
+            Stages whose original supplier assumption has been withdrawn.
+        """
+        # Packing preserves the whole byte, including the explicit correction bit.
+        return (self.candidate_enabled & hsm_types.SUPPLIER_WITHDRAWN) != 0
 
     @property
     def cursor(self):

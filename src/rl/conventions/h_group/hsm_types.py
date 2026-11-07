@@ -23,6 +23,8 @@ MAX_PLAY_ROUTES = 5
 MAX_SAVE_ROUTES = 5
 MAX_STAGES = 4
 MAX_CANDIDATES = 5
+CANDIDATE_MEMBERSHIP_MASK = (1 << MAX_CANDIDATES) - 1
+SUPPLIER_WITHDRAWN = 1 << MAX_CANDIDATES
 FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 
 
@@ -143,7 +145,8 @@ class PlayRoutes:
         stage_identity_masks: Required identity words [..., L, S].
         stage_roles: NONE/Play/Prompt/Finesse codes 0/1/2/3 [..., L, S].
         candidate_ids: Int8 original stable IDs [..., L, S, C], with -1 padding.
-        candidate_enabled: Five original-position membership bits [..., L, S].
+        candidate_enabled: Five membership bits and supplier-withdrawal bit 5
+            [..., L, S]. Withdrawal clears the five membership bits.
         cursor: First original position still under consideration [..., L, S].
         done: Public fulfillment flags [..., L, S].
         conditional: Original response-window flags [..., L, S].
@@ -165,6 +168,16 @@ class PlayRoutes:
     conditional: jax.Array
     stage_retired: jax.Array
     fulfilled_by: jax.Array
+
+    @property
+    def supplier_withdrawn(self):
+        """Read explicit correction separately from ordinary empty membership.
+
+        Returns:
+            Stages whose original supplier assumption has been withdrawn.
+        """
+        # A corrected response keeps its history without restricting old suppliers.
+        return (self.candidate_enabled & SUPPLIER_WITHDRAWN) != 0
 
     @property
     def identity_masks(self):

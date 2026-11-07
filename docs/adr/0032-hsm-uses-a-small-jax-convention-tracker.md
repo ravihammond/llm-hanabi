@@ -626,6 +626,27 @@ explaining original group and another surviving supported local meaning.
 Ordinary or untrusted copies cannot erase learned identity; concrete visible-focus
 reads keep their stricter original guard. This is event-local attribution, not
 reconstruction of combinations across clues.
+
+A demonstrated original Finesse can correct another observer's hidden Prompt
+for the same clue and prerequisite. Prepare the actor's response certificate
+once, exporting only the original group, focus Stable Card ID and prerequisite
+word. Independent ordinary permission in the actor's own scope withholds this
+certificate, including copy deductions unavailable to another observer. In the
+observer's existing response job, retain the separate ordinary-play veto
+and count competing current prerequisites even when their Prompt windows omit
+the played card. Only unique, trusted, successful attribution withdraws the
+observer-owned Prompt stage; no actor focus identity or hidden domain is copied.
+
+Record this correction with bit 5 of the existing candidate-membership byte,
+clearing its five enabled-position bits after ordinary public completion.
+Original IDs, roles, equivalence labels and the actual answering ID remain.
+Shared discharge releases the corrected constraint without certifying an answer
+by an original candidate. Ordinary zero membership keeps its previous meaning.
+Prepared and scalar readers use the same classification, so supplier evidence,
+identity support and owner decisions agree. Other stages and supported focus
+alternatives survive. This adds no retained arrays, matching jobs, inference
+rounds or products of independent groups.
+
 Establishing a deferred supplier narrows enabled original membership without
 changing that window's conditional provenance. The supplier certificate alone
 cannot select between competing clue groups or enable concrete visible-focus

@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, prompt_waits, provenance, record_geometry, support_lanes, support_rules
+from . import duplicates, hsm_types, prompt_waits, provenance, record_geometry, support_lanes, support_rules
 
 
 class SourceProofs(NamedTuple):
@@ -178,7 +178,8 @@ def _lane_stage(
     unique = (
         (route.stage_roles[index] != 0) & ~discharged & (compatible.sum() == 1)
     )
-    remaining = route.candidate_enabled[index] >> route.cursor[index]
+    membership = route.candidate_enabled[index] & hsm_types.CANDIDATE_MEMBERSHIP_MASK
+    remaining = membership >> route.cursor[index]
     unresolved = route.conditional[index] & route.stage_retired[index]
     unique &= ~unresolved | duplicates.singleton(remaining)
     if active_only:

@@ -226,8 +226,8 @@ def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
         playable word.
     """
 
-    # Public completion still needs an original supplier certificate. A removed
-    # original can supply that certificate through its actual public identity.
+    # Public completion normally retains the original supplier requirement.
+    # A proved correction releases it without certifying an original supplier.
     domains, possible, certified, consumed, playable = current
     mask = route.stage_identity_masks[stage]
     active = route.stage_roles[stage] != 0

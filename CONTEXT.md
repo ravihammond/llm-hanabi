@@ -185,6 +185,14 @@ An action classified as following conventions from the actor's pre-action knowle
 **Inference from actions**:
 Identity information an observer deduces about their own hidden cards from convention-compatible explanations of another player's trusted action. It can narrow possibilities or establish conditional relationships without transferring a Prompt to another card.
 
+A trusted nonordinary Finesse response can also withdraw a mistaken Prompt on
+the observer's own original cards. Attribute the response to one original clue
+in both the actor's records and the observer's possible explanations. Match the
+original focus and prerequisite without importing the actor's hidden identity
+domains. Public completion then releases that supplier assumption while keeping
+the supported focus and independent evidence. An ordinary external copy, an
+untrusted response or ambiguous attribution cannot perform this correction.
+
 **Bounded propagation**:
 Four fixed passes apply proved consequences of retained relationships and
 necessary connection conditions. Unresolved alternatives remain possible;

@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import prompt_waits, provenance, record_program, workers
+from . import hsm_types, prompt_waits, provenance, record_program, workers
 
 
 class RouteGeometry(NamedTuple):
@@ -88,32 +88,54 @@ def answered(routes):
     )
 
 
-def discharged(routes, revealed):
-    """Include a retired stage's public matching original, retaining its readers.
+def stage_discharged(original, membership, done, responder, retired, required,
+                     revealed):
+    """Release an answered or explicitly corrected original supplier constraint.
 
     Args:
-        routes: Original Play alternatives and their unchanged response
-            progress.
+        original: Original stable candidate IDs, with a final candidate axis.
+        membership: Original membership byte, including the withdrawal marker.
+        done: Whether the required rank received successful public completion.
+        responder: Stable ID of the actual answering card, or -1.
+        retired: Whether the original stage's useful duty has ended.
+        required: Original stage identity words.
         revealed: Public identity indices by stable card ID [50], or -1 if
             unknown.
 
     Returns:
-        Original-answer or retired-public-match discharge flags.
+        Discharge flags with the same leading shape as the stage fields.
     """
-    # A retired stage may also be settled by its own publicly revealed
-    # original.
-    original = routes.candidate_ids
-    enabled = (
-        (routes.candidate_enabled[..., None] >> jnp.arange(original.shape[-1]))
-        & 1
-    ) != 0
+    # Read one stage or all stages through the same bounded candidate reduction.
+    enabled = ((membership[..., None] >> jnp.arange(original.shape[-1])) & 1) != 0
+    answered = (responder >= 0) & jnp.any(
+        (original == responder[..., None]) & enabled, -1)
     identity = revealed[jnp.maximum(original, 0)]
     word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
     matching = enabled & (original >= 0) & (identity >= 0)
-    matching &= (word & routes.stage_identity_masks[..., None]) != 0
-    return answered(routes) | (
-        routes.done & routes.stage_retired & jnp.any(matching, -1)
-    )
+    matching &= (word & required[..., None]) != 0
+
+    # A proven correction releases the premise, without inventing an answer by
+    # any original. Ordinary disabled membership has no correction marker.
+    withdrawn = (membership & hsm_types.SUPPLIER_WITHDRAWN) != 0
+    withdrawn &= responder >= 0
+    return done & (answered | withdrawn | (retired & jnp.any(matching, -1)))
+
+
+def discharged(routes, revealed):
+    """Read original completion and explicit supplier corrections together.
+
+    Args:
+        routes: Original Play alternatives and their recorded response progress.
+        revealed: Public identity indices by stable card ID [50], or -1.
+
+    Returns:
+        Stages whose original supplier constraints have been discharged.
+    """
+    # Prepared readers and scalar readers use the same completion classification.
+    return stage_discharged(
+        routes.candidate_ids, routes.candidate_enabled, routes.done,
+        routes.fulfilled_by, routes.stage_retired, routes.stage_identity_masks,
+        revealed)
 
 
 def _original_readers(routes):
@@ -173,7 +195,8 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     membership = jnp.sum(
         valid.astype(jnp.uint8) << order.astype(jnp.uint8), -1, dtype=jnp.uint8
     )
-    # Original answers and retired public discharge serve different readers.
+    # An original answer remains stronger than releasing a constraint after
+    # an original reveal or an explicitly disproved supplier assumption.
     flags = membership | (answered(routes).astype(jnp.uint8) << jnp.uint8(5))
     flags |= discharged(routes, revealed).astype(jnp.uint8) << jnp.uint8(6)
     focus_position = jnp.where(
