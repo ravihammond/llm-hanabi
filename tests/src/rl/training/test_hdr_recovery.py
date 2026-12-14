@@ -16,22 +16,7 @@ from omegaconf import OmegaConf
 from rl.training.hdr import ippo_hdr, ippo_hdr_ah2ac2
 from tests.src.rl.models.checkpoint_test_support import FIXTURE_CHECKPOINT_DIR
 from tests.src.rl.training.test_hdr_modes import _hdr_config
-
-
-def _assert_equal_states(expected, actual):
-    """Check every numerical leaf, including typed random keys.
-
-    Args:
-        expected: Final state from uninterrupted training.
-        actual: State after restoring the early allocation.
-    """
-    # Static optimizer functions can differ by identity across allocations.
-    for first, second in zip(
-        jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True
-    ):
-        if jax.dtypes.issubdtype(first.dtype, jax.dtypes.prng_key):
-            first, second = jax.random.key_data(first), jax.random.key_data(second)
-        np.testing.assert_array_equal(first, second)
+from tests.src.rl.training.test_training_recovery import compare_training_states
 
 
 @pytest.mark.jax
@@ -50,7 +35,8 @@ def test_hdr_resumes_without_the_frozen_policy_files(tmp_path, monkeypatch):
     uninterrupted = ippo_hdr.single_run(dict(config))
 
     # Give the second allocation only the run directory, including its saved state.
-    config["SAVE_PATH"] = str(destination)
+    monkeypatch.chdir(tmp_path)
+    config["SAVE_PATH"] = destination.name
     frozen = tmp_path / "experiment.yaml"
     frozen.write_text(yaml.safe_dump(config), encoding="utf-8")
     monkeypatch.setenv("HANABI_STOP_AFTER", "1")
@@ -59,11 +45,12 @@ def test_hdr_resumes_without_the_frozen_policy_files(tmp_path, monkeypatch):
     assert int(early["update_states"][1][0]) == 1
 
     shutil.rmtree(partner)
+    monkeypatch.chdir(tmp_path / "continuous")
     monkeypatch.delenv("HANABI_STOP_AFTER")
     monkeypatch.setattr(sys, "argv", ["ippo_hdr", "--resume", str(destination)])
     resumed = ippo_hdr.main()
     assert int(resumed["update_states"][1][0]) == 2
-    _assert_equal_states(uninterrupted, resumed)
+    compare_training_states(uninterrupted, resumed)
     assert (destination / "IPPO_HDR_2P_seed_0.safetensors").is_file()
 
 
@@ -135,7 +122,8 @@ def test_recurrent_hdr_resumes_the_post_update_policy_and_best_score(
     OmegaConf.set_struct(config, True)
     full = ippo_hdr_ah2ac2.main(config)
     destination = tmp_path / "resumed"
-    config.save_path = str(destination)
+    monkeypatch.chdir(tmp_path)
+    config.save_path = destination.name
     monkeypatch.setenv("HANABI_STOP_AFTER", "1")
     experiment = tmp_path / "recurrent.yaml"
     OmegaConf.save(config, experiment)
@@ -148,11 +136,12 @@ def test_recurrent_hdr_resumes_the_post_update_policy_and_best_score(
     # Simulate a later killed writer leaving only one half of its recent export.
     next(destination.glob("recent_*.yaml")).unlink()
     shutil.rmtree(tmp_path / "partner")
+    monkeypatch.chdir(tmp_path / "full")
     monkeypatch.delenv("HANABI_STOP_AFTER")
     monkeypatch.setattr(sys, "argv", ["ippo_hdr_ah2ac2", "--resume", str(destination)])
     resumed = ippo_hdr_ah2ac2.main()
     assert int(resumed["runner_state"][0].step) == 2
-    _assert_equal_states(full, resumed)
+    compare_training_states(full, resumed)
     expected = sorted(path.name for path in (tmp_path / "full").glob("*.safetensors"))
     assert expected
     assert sorted(path.name for path in destination.glob("*.safetensors")) == expected

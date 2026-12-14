@@ -16,6 +16,7 @@ from rl.constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
 )
 from rl.models.networks import sample_hand_from_belief_learned
+from rl.training.recovery import advance_updates
 from rl.training.production_step import ProductionStepControl
 from rl.envs.rollout import batchify, unbatchify
 from rl.training.training_types import (
@@ -905,7 +906,7 @@ def _update_step(
 
 
 def update_agents(
-    context: TrainingContext, update_state: Any, process_id: jax.Array, *, count=None
+    context: TrainingContext, update_state: Any, process_id: jax.Array, count=None
 ) -> Any:
     """Run the configured number of compiled inner-loop updates.
 
@@ -919,12 +920,7 @@ def update_agents(
         Final update state after the configured inner updates.
     """
 
-    # Carry the existing update state through the configured number of inner-loop scans.
-
-    update_state, _ = jax.lax.scan(
-        partial(_update_step, context, process_id),
-        update_state,
-        None,
-        count or context.config["NUM_UPDATES_PER_INNER_LOOP"],
-    )
-    return update_state
+    # Keep standalone calls on the configured full scan and host calls on their chunk.
+    if count is None:
+        count = context.config["NUM_UPDATES_PER_INNER_LOOP"]
+    return advance_updates(partial(_update_step, context, process_id), update_state, count)

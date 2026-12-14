@@ -16,7 +16,7 @@ def test_global_metrics_logs_unresolved_hsm_evidence_without_changing_costs(monk
     # The completed rollout already separates unresolved evidence from costs.
     # Publishing it must preserve that distinction for the training dashboard.
     payloads = []
-    monkeypatch.setattr("rl.training.training_metrics.wandb.log", payloads.append)
+    monkeypatch.setattr("wandb.log", payloads.append)
     metrics = {
         "returned_episode_returns": jnp.asarray(1.0),
         "loss": {"total_loss": jnp.asarray(0.5)},
@@ -46,7 +46,7 @@ def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.training.training_metrics.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(1.0),
@@ -85,7 +85,7 @@ def test_global_metrics_logs_pid_controller_internals(monkeypatch) -> None:
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.training.training_metrics.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(1.0),
@@ -126,7 +126,7 @@ def test_global_metrics_prefers_explicit_episode_return_metrics(monkeypatch) -> 
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.training.training_metrics.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(0.0),

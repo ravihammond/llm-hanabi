@@ -157,3 +157,35 @@ def test_cloning_rejects_changed_games(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["bc", "--resume", str(run)])
     with pytest.raises(ValueError, match="dataset"):
         bc.main()
+
+
+def test_cloning_resumes_without_exporting_models(tmp_path, monkeypatch):
+    """Allow recovery even when a trial has opted out of inference exports.
+
+    Args:
+        tmp_path: Directory for a trial and its recovery state.
+        monkeypatch: Supplies the CLI settings and allocation boundary.
+    """
+    # Request the usual best and epoch exports, then disable their destination.
+    run = tmp_path / "trial"
+    path = _cloning_config(_record_games(tmp_path), run)
+    settings = OmegaConf.load(path)
+    settings.SAVE_PATH = None
+    settings.RECOVERY_PATH = str(run)
+    settings.NUM_EPOCHS = 1
+    settings.EVAL_SELF_PLAY_INTERVAL = 1
+    settings.EVAL_NUM_GAMES = 2
+    OmegaConf.save(settings, path)
+
+    # Stop after validation to exercise the recovered split totals and self-play.
+    monkeypatch.setattr(sys, "argv", ["bc", "--config-file", str(path)])
+    monkeypatch.setenv("HANABI_STOP_AFTER", "3")
+    bc.main()
+    assert (run / "recovery/run.json").is_file()
+    assert not (run / "recovery/complete").exists()
+
+    monkeypatch.delenv("HANABI_STOP_AFTER")
+    monkeypatch.setattr(sys, "argv", ["bc", "--resume", str(run)])
+    bc.main()
+    assert (run / "recovery/complete").exists()
+    assert not list(run.rglob("*.safetensors"))

@@ -166,7 +166,7 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
     config.update(NUM_ENVS=2, NUM_STEPS=2, TOTAL_TIMESTEPS=4)
     config["ENV_KWARGS"] = {"num_agents": num_players}
     logged = []
-    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+    monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
 
     out = train.make_train(
@@ -215,7 +215,7 @@ def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) ->
     logged: list[dict] = []
     monkeypatch.setattr(training_update, "log_global_metrics", lambda *args: None)
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+    monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
 
     train.make_train(
         config,
@@ -264,7 +264,7 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
         belief_evaluation, "evaluate_belief_models", reject_belief_evaluation
     )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wandb.log", lambda *args, **kwargs: None)
 
     result = train.make_train(
         config,
@@ -699,7 +699,7 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
         lambda value, *args: metrics.append(value),
     )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wandb.log", lambda *args, **kwargs: None)
     with jax.disable_jit(False):
         output = train.make_train(
             config, run_name="adaptive-smoke", wandb_run_name="adaptive-smoke"

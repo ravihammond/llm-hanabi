@@ -5,6 +5,14 @@ from __future__ import annotations
 from typing import Any, Callable, NamedTuple
 
 
+class RunOutputs(NamedTuple):
+    """Settings and names shared by policy evaluation and inference exports."""
+
+    config: Any
+    run_name: str
+    wandb_run_name: str
+
+
 class TrainingContext(NamedTuple):
     """Static dependencies shared by one compiled training run."""
 

@@ -12,16 +12,12 @@ import jax
 import numpy as np
 from hydra import compose, initialize
 from omegaconf import OmegaConf
-import wandb
 import yaml
 
-from rl.models.checkpoint_storage import checkpoint_directory
-from rl.training.recovery import resume_config, training_session
+from rl.training.recovery import resume_config, run_directory, training_session
 from rl.training.configuration import normalized_training_config
 from rl.training.training_loop import run_training
 from rl.training.training_setup import build_training_context
-
-__all__ = ["main", "single_run", "make_train", "parse_args", "wandb"]
 
 
 def make_train(config: Any, run_name: str, wandb_run_name: str):
@@ -152,7 +148,7 @@ def single_run(config: Any, *, resume=None) -> dict[str, Any]:
         config["SEED"] = int(np.random.randint(10000))
     if not resume:
         config["RUN_NAME"], config["RUN_TAGS"] = _get_run_name_and_tags(config)
-    config["SAVE_PATH"] = os.path.abspath(resume or checkpoint_directory(config))
+    run_directory(config, resume)
     name = config["RUN_NAME"]
     label = name + config["SUFFIX"]
     with training_session(

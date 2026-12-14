@@ -85,7 +85,7 @@ def test_plain_policy_update(tmp_path, monkeypatch, capsys):
     config = tiny_config(tmp_path, "ippo_maxent")
     config.update(XP_LOGGING=True, EVAL_NUM_GAMES=2)
     records = []
-    monkeypatch.setattr(train.wandb, "log", records.append)
+    monkeypatch.setattr("wandb.log", records.append)
     result = train.make_train(config, "plain", "plain")(jax.random.PRNGKey(0))
     runner, steps = result["update_states"]
 
@@ -198,7 +198,7 @@ def test_belief_workflows_update_the_requested_network(
     config = tiny_config(tmp_path, experiment)
     config.update(BM_NUM_STEPS=3, BM_TOTAL_TIMESTEPS=6)
     records = []
-    monkeypatch.setattr(train.wandb, "log", records.append)
+    monkeypatch.setattr("wandb.log", records.append)
     result = train.make_train(config, experiment, experiment)(jax.random.PRNGKey(0))
     runner, steps = result["update_states"]
     assert int(steps[0]) == 1

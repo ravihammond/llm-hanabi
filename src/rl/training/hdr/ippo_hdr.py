@@ -3,13 +3,11 @@
 import argparse
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import yaml
 from hydra import compose, initialize
 from omegaconf import OmegaConf
 
-from rl.models.checkpoint_storage import checkpoint_directory
 from rl.training.configuration import normalized_training_config
 from rl.training.environment import build_environment
 from rl.training.hdr.ippo_hdr_logging import build_training_loop
@@ -18,7 +16,7 @@ from rl.training.hdr.ippo_hdr_setup import (
     build_learning_rate_schedule,
     load_training_parameters,
 )
-from rl.training.recovery import resume_config, training_session
+from rl.training.recovery import resume_config, run_directory, training_session
 from rl.training.training_setup import configure_training_flags
 
 
@@ -41,17 +39,15 @@ def make_train(config, run_name, wandb_run_name, *, session=None):
 
     # A restored actor only needs the optimizer and network template. Its parameters
     # and the exact frozen KL reference travel with the recovery checkpoint.
-    initial = config
     if session is not None and session.resume:
-        initial = dict(config, ACTOR_CRITIC_FOLDER=False)
-        actor_params = jnp.zeros(config["NUM_GPUS"])
+        actor_params = None
         bc_params = session.read_frozen()
     else:
         actor_params, bc_params = load_training_parameters(config)
 
     # Bind the fixed partner and rollout settings once before compilation.
     initialize_state = build_initial_update_state(
-        initial, env, build_learning_rate_schedule(config), runtime
+        config, env, build_learning_rate_schedule(config), runtime
     )
     return build_training_loop(
         initialize_state,
@@ -98,13 +94,13 @@ def single_run(config, *, resume=None):
     if config["SEED"] is False:
         config["SEED"] = int(np.random.randint(10000))
     rng = jax.random.PRNGKey(config["SEED"])
-    config["SAVE_PATH"] = str(checkpoint_directory(config))
+    directory = run_directory(config, resume)
     run_name, tags = _get_run_name_and_tags(config)
     wandb_run_name = run_name + config["SUFFIX"]
     with training_session(
         "hdr",
         config,
-        config["SAVE_PATH"],
+        directory,
         resume=resume is not None,
         project=config.get("WANDB_PROJECT") or None,
         name=wandb_run_name,

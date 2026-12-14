@@ -30,7 +30,14 @@ def record_metrics(document, *, device=None):
 
 
 def _pack(value):
-    """Convert plots and device scalars to portable data for replay."""
+    """Convert plots and device scalars to portable data for replay.
+
+    Args:
+        value: One metric value or figure.
+
+    Returns:
+        A portable scalar, array or image payload.
+    """
     # Keep evaluation figures as images so recovery never reruns an evaluation.
     if hasattr(value, "savefig"):
         buffer = io.BytesIO()
@@ -40,7 +47,14 @@ def _pack(value):
 
 
 def _unpack(value):
-    """Restore any pending image from its original rendered pixels."""
+    """Restore any pending image from its original rendered pixels.
+
+    Args:
+        value: A value read from the saved metric stream.
+
+    Returns:
+        A W&B image or the original measurement.
+    """
     # Metric documents otherwise contain ordinary scalar or array measurements.
     if isinstance(value, bytes):
         from PIL import Image
@@ -53,7 +67,14 @@ class MetricHistory:
     """Use the W&B row number independently of the model's update counter."""
 
     def __init__(self, run, cursor, rows, offsets):
-        """Replay only the missing suffix, seeking directly to its first row."""
+        """Replay only the missing suffix, seeking directly to its first row.
+
+        Args:
+            run: Connected W&B run.
+            cursor: First row following the latest checkpoint.
+            rows: Binary stream of training records.
+            offsets: Fixed-width positions of completed records.
+        """
         # Each offset points just past a row. Ignore any tail beyond the checkpoint.
         self.run = run
         self.cursor = cursor
@@ -75,7 +96,11 @@ class MetricHistory:
         offsets.truncate()
 
     def _end(self):
-        """Read a single durable position from the fixed-width index."""
+        """Read a single durable position from the fixed-width index.
+
+        Returns:
+            The byte position following the next saved record.
+        """
         # A missing row must never look like a valid empty upload.
         data = self.offsets.read(_OFFSET.size)
         if len(data) != _OFFSET.size:
@@ -83,7 +108,12 @@ class MetricHistory:
         return _OFFSET.unpack(data)[0]
 
     def log(self, document, device):
-        """Order per-device callbacks so restarting cannot switch policy rows."""
+        """Order per-device callbacks so restarting cannot switch policy rows.
+
+        Args:
+            document: Metric values for one callback.
+            device: Device index or None for a host record.
+        """
         # The first and last devices can finish a scan at different times.
         with self.lock:
             if device is None or self.devices == 1:
@@ -98,7 +128,11 @@ class MetricHistory:
                 del self.pending[step]
 
     def _append(self, document):
-        """Keep live metrics flowing and skip rows already received by W&B."""
+        """Keep live metrics flowing and skip rows already received by W&B.
+
+        Args:
+            document: One ordered record for local storage and upload.
+        """
         # A killed allocation may have published more rows than it checkpointed.
         row = jax.tree.map(_pack, document)
         self.rows.write(serialization.msgpack_serialize(row, in_place=True))
@@ -108,7 +142,11 @@ class MetricHistory:
         self.cursor += 1
 
     def sync(self):
-        """Commit metric data before publishing the matching training state."""
+        """Commit metric data before publishing the matching training state.
+
+        Returns:
+            Number of durable records covered by the next checkpoint.
+        """
         # The checkpoint only needs one row number regardless of run length.
         if self.pending:
             raise RuntimeError("Missing device metrics at checkpoint boundary")

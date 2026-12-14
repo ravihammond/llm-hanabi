@@ -570,9 +570,11 @@ def _finish_epoch(config, progress):
     best_val_acc = float(progress.best_val_acc)
     if val_acc > best_val_acc:
         best_val_acc = val_acc
-        save_params(
-            progress.model.params, os.path.join(save_dir, "best_val_acc.safetensors")
-        )
+        if save_dir is not None:
+            save_params(
+                progress.model.params,
+                os.path.join(save_dir, "best_val_acc.safetensors"),
+            )
 
     # Evaluate before resetting the metric totals so the whole epoch logs together.
     log = {
@@ -588,7 +590,7 @@ def _finish_epoch(config, progress):
         f"Epoch {epoch + 1}: val_acc={validation['accuracy']:.4f} "
         f"non_noop={val_acc:.4f} best_val={best_val_acc:.4f} best_sp={best_sp_mean:.2f}"
     )
-    if config.get("CHECKPOINTS", False):
+    if save_dir is not None and config.get("CHECKPOINTS", False):
         save_params(
             progress.model.params, os.path.join(save_dir, f"epoch_{epoch}.safetensors")
         )
@@ -644,7 +646,8 @@ def _run_training(config, session):
         progress = _finish_epoch(config, progress)
         if session.save(progress, final=progress.epoch == config["NUM_EPOCHS"]):
             return
-    print(f"Checkpoints saved at: {config['SAVE_PATH']}")
+    if config["SAVE_PATH"] is not None:
+        print(f"Checkpoints saved at: {config['SAVE_PATH']}")
 
 
 def _dataset_digests(config):
@@ -672,6 +675,21 @@ def _dataset_digests(config):
     return digests
 
 
+def _new_directory(root, seed):
+    """Choose a fresh run directory when a caller has not assigned one.
+
+    Args:
+        root: Parent directory for cloning experiments.
+        seed: Training seed to include in the directory name.
+
+    Returns:
+        The timestamped run directory used by the local command.
+    """
+    # Keep the familiar timestamp and seed when starting a new local trial.
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return str(Path(root) / f"{stamp}_seed{seed}")
+
+
 def train(config, *, resume=None):
     """Run cloning in a stable directory shared between allocations.
 
@@ -686,7 +704,13 @@ def train(config, *, resume=None):
     if resume:
         config = resume_config(resume, "bc")
     config = normalized_training_config(config, plain_only=True)
-    config["SAVE_PATH"] = os.path.abspath(resume or config["SAVE_PATH"])
+    # Recovery remains available when inference exports are disabled.
+    save_path = config.get("SAVE_PATH")
+    config["SAVE_PATH"] = os.path.abspath(save_path) if save_path is not None else None
+    directory = resume or config.get("RECOVERY_PATH") or save_path
+    if directory is None:
+        directory = _new_directory("outputs/bc_models", config["SEED"])
+    config["RECOVERY_PATH"] = os.path.abspath(directory)
     digests = _dataset_digests(config)
     if resume and digests != config.get("DATASET_SHA256"):
         raise ValueError("The cloning dataset changed since training started.")
@@ -696,11 +720,14 @@ def train(config, *, resume=None):
     with training_session(
         "bc",
         config,
-        config["SAVE_PATH"],
+        config["RECOVERY_PATH"],
         resume=bool(resume),
         project=config.get("WANDB_PROJECT") or "llm-hanabi-bc",
         mode=config["WANDB_MODE"],
     ) as session:
+        print(f"Cloning recovery directory: {config['RECOVERY_PATH']}", flush=True)
+        if config["SAVE_PATH"] is not None:
+            Path(config["SAVE_PATH"]).mkdir(parents=True, exist_ok=True)
         _run_training(config, session)
 
 
@@ -751,9 +778,14 @@ def tune(default_config):
             config[k] = v
         config["WANDB_MODE"] = "online"
         config["CHECKPOINTS"] = False
-        # A sampled trial has its own directory for standalone recovery.
-        root = config.get("SAVE_PATH") or "outputs/bc_models"
-        config["SAVE_PATH"] = str(Path(root) / run.id)
+        # Each trial keeps a standalone restart without publishing inference weights.
+        root = (
+            config.get("RECOVERY_PATH")
+            or config.get("SAVE_PATH")
+            or "outputs/bc_models"
+        )
+        config["RECOVERY_PATH"] = str(Path(root) / run.id)
+        config["SAVE_PATH"] = None
         train(config)
 
     sweep_id = wandb.sweep(sweep_config, project="llm-hanabi-bc")
@@ -809,10 +841,8 @@ def main():
     else:
         with initialize(version_base=None, config_path="../config"):
             config = OmegaConf.to_container(compose(config_name="bc"), resolve=True)
-        if not config.get("HP_TUNE"):
-            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            run = f"{stamp}_seed{config['SEED']}"
-            config["SAVE_PATH"] = str(Path(config["SAVE_PATH"]) / run)
+        if not config.get("HP_TUNE") and config.get("SAVE_PATH") is not None:
+            config["SAVE_PATH"] = _new_directory(config["SAVE_PATH"], config["SEED"])
 
     if config.get("HP_TUNE", False):
         tune(config)

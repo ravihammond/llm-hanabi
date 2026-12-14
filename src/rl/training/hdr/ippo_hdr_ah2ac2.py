@@ -15,14 +15,13 @@ from jaxmarl.wrappers.baselines import LogWrapper
 from omegaconf import OmegaConf
 
 from rl.game.game_seed import keys_from_game_seed_range
-from rl.models.checkpoint_storage import checkpoint_directory
 from rl.models.recurrent import LstmCellWithHiddenStateReset
 from rl.training.configuration import validate_training_config
 from rl.training.hdr.ippo_hdr_recurrent_setup import (
     build_learning_rate_schedule,
     build_training_loop,
 )
-from rl.training.recovery import resume_config, training_session
+from rl.training.recovery import resume_config, run_directory, training_session
 
 
 class ActorLstm(nn.Module):
@@ -278,7 +277,7 @@ def single_run(config, *, resume=None):
     else:
         settings = resume_config(resume, "hdr-recurrent")
     validate_training_config(settings, plain_only=True)
-    directory = resume or settings.get("save_path") or checkpoint_directory({})
+    directory = run_directory(settings, resume, key="save_path")
     config = ml_collections.ConfigDict(settings)
     with training_session(
         "hdr-recurrent",

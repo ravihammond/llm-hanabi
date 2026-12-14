@@ -2,6 +2,7 @@
 
 import distrax
 import jax
+from rl.training.recovery import advance_updates
 import jax.numpy as jnp
 
 from rl.constraints.adaptive import (
@@ -607,7 +608,7 @@ def build_update_agents(bc_params, config, env, runtime):
         Args:
             update_state: Original optimization or inner-loop carry tuple.
             process_id: Device index used for metric names.
-            count: Static number of updates before the host checks for a stop.
+            count: Number of updates before the host checks for a stop.
 
         Returns:
             The final runner state and update count.
@@ -616,8 +617,6 @@ def build_update_agents(bc_params, config, env, runtime):
         _update_step = build_update_step(
             collect_turn, bc_params, config, env, process_id
         )
-        update_state, _ = jax.lax.scan(_update_step, update_state, None, count)
-
-        return update_state
+        return advance_updates(_update_step, update_state, count)
 
     return update_agents

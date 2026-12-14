@@ -1,11 +1,8 @@
 """Report policy performance, raw game scores and optional HSM feedback."""
 
 import numpy as np
-import wandb
 
 from rl.training.metric_history import record_metrics
-
-__all__ = ["log_global_metrics", "wandb"]
 
 
 def _controller_method_name(method_code):

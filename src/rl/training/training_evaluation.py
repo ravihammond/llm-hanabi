@@ -10,7 +10,7 @@ from matplotlib import pyplot as plt
 
 from rl.training.metric_history import record_metrics
 
-from rl.training.training_types import TrainingContext
+from rl.training.training_types import RunOutputs, TrainingContext
 from rl.evaluation.evaluation_plots import generate_action_plots, plot_xp_matrix
 from rl.evaluation.cross_play import get_cross_play_scores
 
@@ -24,7 +24,7 @@ class DeviceProjection(NamedTuple):
     update_steps: Any
 
 
-def project_devices(context: TrainingContext, update_states: Any) -> DeviceProjection:
+def project_devices(context: RunOutputs | TrainingContext, update_states: Any) -> DeviceProjection:
     """Move pmapped state to one device and expose per-seed parameters.
 
     Args:

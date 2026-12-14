@@ -17,13 +17,13 @@ from rl.training.training_evaluation import (
     log_eval_policy_metrics,
     project_devices,
 )
-from rl.training.training_types import TrainingContext
+from rl.training.training_types import RunOutputs, TrainingContext
 from rl.training.training_update import update_agents
 from rl.models.checkpoint_storage import save_model_checkpoint
 
 
 def _save_checkpoints(
-    context: TrainingContext, index: int, projection: DeviceProjection
+    context: RunOutputs, index: int, projection: DeviceProjection
 ) -> None:
     """Save policy and/or belief state at configured outer-loop boundaries.
 
@@ -69,7 +69,18 @@ def _save_checkpoints(
 
 
 def _finish_outer_update(context, index, rng, update_states, last_call_time):
-    """Keep the original evaluation and weight export boundaries across restarts."""
+    """Keep the original evaluation and weight export boundaries across restarts.
+
+    Args:
+        context: Model names and resolved evaluation settings.
+        index: Zero-based period completed by the optimizer.
+        rng: Key for the next scheduled evaluation.
+        update_states: Current per-device carry and update counters.
+        last_call_time: Time of the preceding evaluation boundary.
+
+    Returns:
+        The following evaluation key and the new period start time.
+    """
     # Advance the host key exactly once for each scheduled evaluation.
     now = time.time()
     projection = project_devices(context, update_states)
@@ -122,36 +133,74 @@ def run_training(
         context.belief_model_params,
         device_game_keys,
     )
+    outputs = RunOutputs(context.config, context.run_name, context.wandb_run_name)
+    state = {"updates": update_states, "rng": rng, "evaluation_due": False}
     if session is not None:
-        update_states, rng = session.restore((update_states, rng))
-    return _run_updates(context, update_states, rng, session)
+        state = session.restore(state)
+    return run_update_chunks(outputs, state, partial(update_agents, context), session)
 
 
-def _run_updates(context, update_states, rng, session):
-    """Run bounded device scans without changing the original training horizon."""
-    # Compile only the normal chunk size and, when needed, a short tail.
-    config = context.config
-    devices = jnp.arange(config["NUM_GPUS"])
+def run_update_chunks(outputs, state, step, session):
+    """Advance policy or HDR training, yielding before expensive evaluation on timeout.
+
+    Args:
+        outputs: Model names and resolved training settings.
+        state: Complete training carry, evaluation key and evaluation progress.
+        step: Existing per-device implementation accepting an update count.
+        session: Optional recovery owner for the current allocation.
+
+    Returns:
+        The final training state on every device for this allocation.
+    """
+    # Share one executable across all chunks, including the short final chunk.
+    config = outputs.config
     outer = config["NUM_OUTER_UPDATES"]
     inner = config["NUM_UPDATES_PER_INNER_LOOP"]
-    compiled = {}
-    completed = int(update_states[1][0])
+    devices = jnp.arange(config["NUM_GPUS"])
+    update = jax.pmap(step, axis_name="devices", in_axes=(0, 0, None))
+    completed = int(state["updates"][1][0])
     print(f"Starting at update {completed} on {jax.devices()}", flush=True)
-    last_call_time = time.time()
+    started = time.time()
+
+    # A warning can arrive after the optimizer but before evaluation. Finish that
+    # evaluation exactly once before consuming another rollout key.
+    if state["evaluation_due"]:
+        index = completed // inner - 1
+        started = _report_period(outputs, state, index, started)
+        if index + 1 == outer:
+            session.save(state, final=True)
     for index, count, end_outer in run_chunks(completed, outer, inner):
         if not config["DEBUG"]:
-            if count not in compiled:
-                update = partial(update_agents, context, count=count)
-                compiled[count] = jax.pmap(update, axis_name="devices")
-            update_states = compiled[count](update_states, devices)
-        jax.block_until_ready(update_states)
-
-        # An intermediate save must never run an extra evaluation or export.
+            state["updates"] = update(state["updates"], devices, count)
+        jax.block_until_ready(state["updates"])
         if end_outer:
-            rng, last_call_time = _finish_outer_update(
-                context, index, rng, update_states, last_call_time
-            )
+            if session is not None and session.stopping:
+                state["evaluation_due"] = True
+                session.save(state)
+                break
+            started = _report_period(outputs, state, index, started)
         final = end_outer and index + 1 == outer
-        if session is not None and session.save((update_states, rng), final=final):
+        if session is not None and session.save(state, final=final):
             break
-    return {"update_states": update_states}
+    return {"update_states": state["updates"]}
+
+
+def _report_period(outputs, state, index, started):
+    """Complete a scheduled evaluation before resetting the saved progress flag.
+
+    Args:
+        outputs: Model names and evaluation settings.
+        state: Mutable training and evaluation state.
+        index: Completed outer period.
+        started: Time of the previous evaluation boundary.
+
+    Returns:
+        Start time for the next evaluation period.
+    """
+    # Order all device callback records before the evaluation rows on the host.
+    jax.effects_barrier()
+    state["rng"], now = _finish_outer_update(
+        outputs, index, state["rng"], state["updates"], started
+    )
+    state["evaluation_due"] = False
+    return now
