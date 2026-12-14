@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, discard_rules, hsm_types, jobs, knowledge, lifecycle, records
-from . import literal, workers, work_counts
+from . import literal, receiver_projection, workers, work_counts
 from .game_topology import Topology
 
 
@@ -54,12 +54,28 @@ def _card_judgements(state, authority_state, action_ids, legal, available,
 
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
                       plan, verdict, topology):
-    """Apply the frozen verdict before preparing the next boundary once."""
+    """Apply the frozen verdict before preparing the next boundary once.
+
+    Args:
+        state: Original prepared tracker state.
+        before: Authority before the actual selected action.
+        after: Authority after that action or an explicit reset.
+        action_ids: Actual selected canonical action IDs.
+        legal: Original authority legality for those actions.
+        reset_mask: Games whose authority explicitly restarted.
+        plan: Incoming clue records prepared before public learning.
+        verdict: Frozen original action classification.
+        topology: Fixed standard game dimensions.
+
+    Returns:
+        Prepared next state alongside the unchanged original action verdict.
+    """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
     early_game = discard_rules.end_early_game(state, before, action_ids, legal, topology)
     retired = lifecycle.advance_public_duties(
-        state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows)
+        state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
+        response_complete=~(verdict.capacity_overflow | verdict.unresolved))
     learned = records.insert(retired.replace(early_game=early_game), plan, actual_clue)
     advanced = authority.advance_public(learned, before, after, action_ids, legal, topology)
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
@@ -142,7 +158,9 @@ class HSM:
             jnp.zeros(masks.shape, jnp.bool_),
             jnp.zeros(masks.shape, jnp.bool_),
             jnp.zeros(masks.shape[:-1], jnp.uint32),
-            jnp.zeros(masks.shape[:-1], jnp.bool_))
+            jnp.zeros(masks.shape[:-1], jnp.bool_),
+            hsm_types.FocusPlayFacts(masks, masks, masks),
+            receiver_projection.empty(masks.shape))
         # A fresh game has no accepted clues, duties or positive sources. Only
         # physical matching is needed; convention passes begin after real moves.
         pairs = players * (players + 1) // 2

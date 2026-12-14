@@ -1,4 +1,4 @@
-"""Keep ordinary and genuinely deferred original responses in separate games."""
+"""Keep ordinary and declared deferred response records in separate games."""
 
 import copy
 
@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 
 from tests.src.rl.conventions.h_group import (
-    assertion_support, deferred_blue_test_support)
+    assertion_support, retained_blue_test_support)
 
 
 @pytest.fixture(scope="module")
 def different_original_response_boundaries():
-    """Reuse actual Blue response histories with different original owners.
+    """Combine real response boundaries with explicitly retained Blue records.
 
     Returns:
         Cathy's independently known B2 turn and Bob's required deferred B3 turn.
@@ -21,7 +21,7 @@ def different_original_response_boundaries():
     # Cathy's known B2 belongs to a different owner from Bob's possible B3.
     # Bob's genuine unrelated Y1 play reaches her turn without establishing his
     # B3. This is the existing cross-owner deferred-attribution negative.
-    ordinary = deferred_blue_test_support.before_blue_two_response(
+    ordinary = retained_blue_test_support.before_blue_two_response(
         unrelated_identity=5, prerequisite_owner=2)
     setup = ordinary.advance(5)
     assert setup.capacity_overflow.tolist() == setup.unresolved.tolist() == [False]
@@ -33,7 +33,7 @@ def different_original_response_boundaries():
 
     # Bob's earlier actual B2 response establishes his same-owner original21.
     # Reuse the proven intervening history before he can answer that B3 duty.
-    deferred = deferred_blue_test_support.established_blue_three(extra_draws=(6, 10, 22))
+    deferred = retained_blue_test_support.established_blue_three(extra_draws=(6, 10, 22))
     for action in (37, 0, 28, 0):
         setup = deferred.advance(action)
         assert setup.capacity_overflow.tolist() == setup.unresolved.tolist() == [False]
@@ -101,7 +101,7 @@ def test_different_ordinary_and_deferred_original_responses_agree_alone_mixed_an
         different_original_response_boundaries: Real Cathy B2 and Bob B3 duties.
         first_enabled: Whether Cathy performs her independently known response.
     """
-    # Cathy's ordinary known response and Bob's earned blind response have
+    # Cathy's ordinary known response and Bob's retained blind response have
     # different actors and stable IDs. Neither can import the other's learning.
     games = tuple(copy.copy(game) for game in different_original_response_boundaries)
     state = _join(tuple(game.state for game in games))

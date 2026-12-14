@@ -130,30 +130,30 @@ def card_reference(card: dict) -> str:
 
 
 def finesse_lines(snapshot: dict) -> list[str]:
-    """Explain the acting player's required finesse responses and priority.
+    """Describe the acting player's ready finesses and existing response order.
 
     Args:
-        snapshot: Semantic boundary with required and prioritized card facts.
+        snapshot: Semantic boundary with ready responses and their ordering.
 
     Returns:
         A compact response summary from the already-decided semantic facts.
     """
-    # Name every established response before highlighting the selected priority.
-    required = snapshot["required_finesse_cards"]
-    cards = ", ".join(card_reference(card) for card in required) or "none"
+    # Legacy snapshot names retain readiness and order without forcing an action.
+    ready = snapshot["required_finesse_cards"]
+    cards = ", ".join(card_reference(card) for card in ready) or "none"
     incomplete = set(snapshot.get("unresolved_evidence", ()))
     if "required_finesse_cards" in incomplete:
-        cards = f"{cards} (incomplete)" if required else "? UNKNOWN"
-    lines = [f"Required Finesse: {cards}"]
+        cards = f"{cards} (incomplete)" if ready else "? UNKNOWN"
+    lines = [f"Ready Finesse: {cards}"]
     prioritized = snapshot["prioritized_finesse_card_id"]
     if prioritized is not None:
-        card = next(card for card in required if card["card_id"] == prioritized)
+        card = next(card for card in ready if card["card_id"] == prioritized)
         text = card_reference(card)
         if "prioritized_finesse_card_id" in incomplete:
             text += " (incomplete)"
-        lines.append(f"Prioritized Finesse: {text}")
+        lines.append(f"First Finesse in response order: {text}")
     elif "prioritized_finesse_card_id" in incomplete:
-        lines.append("Prioritized Finesse: ? UNKNOWN")
+        lines.append("First Finesse in response order: ? UNKNOWN")
     return lines
 
 

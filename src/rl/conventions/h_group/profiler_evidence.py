@@ -105,9 +105,9 @@ class ProfilerEvidence(NamedTuple):
         early_game_active: The acting observer's original phase [B].
         actions_available: A permitted play or valuable clue exists [B].
         conditional_finesses: Original target/blocker identity pairs.
-        required_finesse_card_ids: Semantic acting-hand duties [B, H].
-        prioritized_finesse_card_id: The next original response [B], otherwise -1.
-        known_playable: Whole-support or Good Touch playability before priority.
+        required_finesse_card_ids: Ready acting-hand Finesse responses [B, H].
+        prioritized_finesse_card_id: Existing response-order ID [B], otherwise -1.
+        known_playable: Whole-support or Good Touch playability.
         focus_good_touch: Independent Good Touch acceptance of the focus.
         focus_bad_touch: A bad original focus touch.
         focus_bad_touch_card_ids: Bad focus references with a singleton axis.

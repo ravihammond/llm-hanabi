@@ -111,35 +111,51 @@ Each canonical snapshot card may additionally contain a nonempty
 `observed_finesse` identity list, for example
 `{"card_id": 19, "observed_finesse": ["W1"]}`. The enclosing snapshot identifies
 the observer; the card supplies its stable identity and current seat and hand
-slot. A missing field means an empty observation set. Every certified nonempty
-observation is recorded, including when the owner already has an established
-finesse. The optional field belongs to the canonical snapshot schema.
+slot. A missing field means an empty observation set. Every nonempty observation
+is recorded, including when the owner already has an established finesse. The
+optional field belongs to the canonical snapshot schema and retains the existing
+observer Finesse label and compact-note format.
 
 Game capture records this same canonical snapshot, and the approved-game
 verifier compares it in full. Observation evidence is not published in a
 separate report field or supplied separately to presentation consumers. The
 HSM computes results upstream; its fast execution paths do not serialize or
-deserialize JSON. Adding this field may produce approved-game differences only
-for new, nonempty observations; existing fields and action verdicts stay
-identical, and neither approved fixtures nor the verifier are changed to hide
-those differences.
+deserialize JSON. Retaining waiting observations may change `observed_finesse`
+and the resulting `note_identities`; underlying knowledge, readiness and action
+verdicts stay identical. Neither approved fixtures nor the verifier are changed
+to hide those differences.
 
-These observations certify a finesse supplier from the outer observer's
-information. Shared bounded calculations combine independent connection
-evidence and require agreement across supported local alternatives in that
-observer's scope. A supported alternative without the finesse vetoes certainty;
-a refuted alternative contributes neither evidence nor a veto. Empty support,
-incomplete proof or capacity overflow produces no observation. A matching
-visible card without a retained connection is insufficient. This does not
-require exploration of combinations across clue groups.
+Boundary inspection retains visible Finesse interpretations from accepted,
+compatible, evidence-qualified original routes. Each pending, nonretired
+Finesse stage must have exactly one compatible visible candidate. A visible
+focus counts when checking uniqueness but never receives a blind Finesse
+annotation. Original stable IDs, enabled candidates and response cursors remain
+authoritative. A matching visible card without a retained connection is
+insufficient, and a replacement draw cannot inherit that connection.
+
+The static inspection profile unions these visible interpretations without
+requiring immediate playability, completed prerequisites or agreement across
+every focus alternative. It does not turn them into supplier certificates.
+The default source-proof profile retains its existing hidden-deferral checks,
+agreement requirement and Save-counterexample veto. Inference continues to use
+only that strict profile. Existing scope recovery and completeness reporting
+also apply to the inspection result.
 
 The original boundary projection supplies observations through the existing
-profiler call. They add no persistent HSM state or second solver and are
-disabled for ordinary and selected-action classification. They do not transfer
-knowledge to a modeled owner, impose a response, narrow hidden cards, or change
-readiness. Existing prospective clue resolution continues to supply gotten
-status, focus, Good Touch, minimum value, and connector reuse through its shared
-clue context; an observation does not replace that context.
+profiler call. Inspection reuses the original window arrays and clue traversal,
+and skips the strict hidden-deferral blocker calculation. It adds no retained
+state, solver, traversal or asymptotic time or workspace cost. Its annotations
+do not transfer knowledge to a modeled owner, impose a response, narrow hidden
+cards, or change readiness. Ordinary and selected-action classification retain
+their existing source-proof profile. Existing prospective clue resolution
+continues to supply gotten status, focus, Good Touch, minimum value, and
+connector reuse through its shared clue context; an annotation does not replace
+that context.
+
+In the seed-14 White connection, Cathy keeps W2/W3 for her clued card while
+Alice's visible W2 receives the existing observer Finesse annotation and W2
+note. Both survive Cathy postponing her W1. Alice's response still waits for
+the existing prerequisite and readiness checks to permit W2.
 
 ADR 0027's deferred-finesse establishment is a real selected-transition rule,
 not an observation-label promotion. When the owner supplies the connection's
@@ -160,7 +176,7 @@ Finesse (Donald’s observation): W1
 Conditional Finesse: W1 if Donald does not play card 3
 ```
 
-An established owner finesse or an independently certified observer finesse
+An established owner finesse or a retained visible observer finesse
 qualifies for the live finesse marker. The example therefore supplies `[f][p1]`
 in Donald's notebook, preserving white-to-purple notation and known-trash
 precedence. A condition alone remains insufficient. The bridge targets the

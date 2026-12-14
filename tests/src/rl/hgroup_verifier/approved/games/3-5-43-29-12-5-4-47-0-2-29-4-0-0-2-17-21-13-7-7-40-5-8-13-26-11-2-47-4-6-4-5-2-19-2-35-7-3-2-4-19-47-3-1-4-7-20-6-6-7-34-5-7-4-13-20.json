@@ -78212,8 +78212,8 @@
         {
           "action_id": 0,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": false,
@@ -78229,7 +78229,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78290,7 +78290,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78351,7 +78351,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78412,7 +78412,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78473,7 +78473,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78534,7 +78534,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78595,7 +78595,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -78700,8 +78700,8 @@
         {
           "action_id": 8,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -78717,7 +78717,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -78792,7 +78792,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -78842,8 +78842,8 @@
         {
           "action_id": 10,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -78859,7 +78859,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -78914,8 +78914,8 @@
         {
           "action_id": 11,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -78931,7 +78931,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79047,8 +79047,8 @@
         {
           "action_id": 13,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -79064,7 +79064,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79136,7 +79136,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79264,7 +79264,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -79398,7 +79398,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79526,7 +79526,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -79599,7 +79599,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79727,7 +79727,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -79800,7 +79800,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -79989,7 +79989,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80039,8 +80039,8 @@
         {
           "action_id": 28,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -80056,7 +80056,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80128,7 +80128,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80178,8 +80178,8 @@
         {
           "action_id": 30,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -80195,7 +80195,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80450,7 +80450,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -80523,7 +80523,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80573,8 +80573,8 @@
         {
           "action_id": 36,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -80590,7 +80590,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80726,7 +80726,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -80782,8 +80782,8 @@
         {
           "action_id": 39,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
               "follows": true,
@@ -80799,7 +80799,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -80935,7 +80935,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -81002,7 +81002,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -81069,7 +81069,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": false,
@@ -81203,7 +81203,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -81270,7 +81270,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -81337,7 +81337,7 @@
             },
             "finesse_response": {
               "follows": false,
-              "violations": true
+              "violations": false
             },
             "good_touch": {
               "follows": true,
@@ -105061,8 +105061,7 @@
                 ],
                 "play": [
                   "G3",
-                  "W3",
-                  "B3"
+                  "W3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -107118,12 +107117,12 @@
         {
           "action_id": 16,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -107138,11 +107137,11 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -107170,22 +107169,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
-          "play_meaning": true,
+          "save_principle": false,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "W4"
-            ]
-          }
+          "minimum_value": true
         },
         {
           "action_id": 17,
@@ -108454,12 +108448,12 @@
         {
           "action_id": 36,
           "legal": true,
-          "follows": true,
-          "violations": false,
+          "follows": false,
+          "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "play_response": {
               "follows": false,
@@ -108474,11 +108468,11 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
-              "follows": true,
+              "follows": false,
               "violations": false
             },
             "early_game": {
@@ -108506,25 +108500,17 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": true,
+          "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": true,
-          "play_meaning": true,
+          "save_principle": false,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
-          "critical_save_meaning": true,
-          "minimum_value": true,
-          "meaning_identities": {
-            "delayed_play": [
-              "W4"
-            ],
-            "critical_save": [
-              "G4"
-            ]
-          }
+          "critical_save_meaning": false,
+          "minimum_value": true
         },
         {
           "action_id": 37,
@@ -156889,7 +156875,8 @@
           "minimum_value": true,
           "meaning_identities": {
             "delayed_play": [
-              "Y3"
+              "Y3",
+              "G3"
             ]
           }
         },
@@ -157903,10 +157890,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -157924,7 +157913,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -162195,10 +162185,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -162216,7 +162208,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -162319,6 +162312,7 @@
               ],
               "meanings": {
                 "good_touch": [
+                  "Y3",
                   "G3",
                   "B3"
                 ],
@@ -162339,6 +162333,7 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
+                "Y3",
                 "G3",
                 "B3"
               ],
@@ -162563,9 +162558,7 @@
                 "play": [
                   "G2"
                 ],
-                "prompt": [
-                  "Y2"
-                ],
+                "prompt": [],
                 "finesse": [],
                 "five_save": [],
                 "two_save": [
@@ -162619,9 +162612,7 @@
                   "B2"
                 ],
                 "play": [],
-                "prompt": [
-                  "Y2"
-                ],
+                "prompt": [],
                 "finesse": [],
                 "five_save": [],
                 "two_save": [],
@@ -162851,7 +162842,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -162920,7 +162910,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -162992,7 +162981,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -163071,7 +163059,6 @@
                   "W3"
                 ],
                 "duplicated": [
-                  "Y3",
                   "G2"
                 ]
               },
@@ -166520,10 +166507,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -166541,7 +166530,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -170717,7 +170707,8 @@
           "minimum_value": false,
           "meaning_identities": {
             "delayed_play": [
-              "Y3"
+              "Y3",
+              "G3"
             ]
           }
         },
@@ -175679,10 +175670,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "play": [
-                  "Y3"
+                  "Y3",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -175695,14 +175688,17 @@
                 "duplicated": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "G3"
+                ],
                 "prompt": [],
                 "finesse": []
               },
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y3"
+                "Y3",
+                "G3"
               ],
               "literal_candidates": [
                 "R3",
@@ -175752,9 +175748,7 @@
                   "W2",
                   "W3"
                 ],
-                "duplicated": [
-                  "Y3"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [],
@@ -177451,12 +177445,12 @@
         {
           "action_id": 9,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -177505,15 +177499,20 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": false,
+          "finesse_route": true,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": true,
+          "meaning_identities": {
+            "delayed_play": [
+              "Y5"
+            ]
+          }
         },
         {
           "action_id": 10,
@@ -179002,12 +179001,12 @@
         {
           "action_id": 32,
           "legal": true,
-          "follows": false,
-          "violations": true,
+          "follows": true,
+          "violations": false,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -179056,15 +179055,20 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": false,
+          "finesse_route": true,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": true,
+          "meaning_identities": {
+            "delayed_play": [
+              "Y5"
+            ]
+          }
         },
         {
           "action_id": 33,
@@ -179267,6 +179271,9 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
+            "immediate_play": [
+              "G3"
+            ],
             "delayed_play": [
               "Y3"
             ]

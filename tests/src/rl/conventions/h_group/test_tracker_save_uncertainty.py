@@ -60,10 +60,13 @@ def _uncertain_red_cohort():
     scenario = scenario_support.Scenario(
         3, {0: (0, 2, 6, 13, 24), 1: (1, 0, 0, 6, 11),
             2: (16, 21, 7, 12, 2)}, draws=(17, 13, 8))
-    for turn, action in enumerate((19, 19, 4, 19, 28, 10, 3, 26, 24, 2, 14, 12)):
+    # Future rank fillers do not suggest an immediate One or a single blind
+    # prerequisite. Color fillers would introduce unrelated response uncertainty
+    # before the R3 discard and obscure the intended collective-copy premise.
+    for turn, action in enumerate((27, 29, 4, 27, 28, 10, 3, 26, 24, 2, 14, 12)):
         update = scenario.advance(action)
         assert update.capacity_overflow.tolist() == [False]
-        assert update.unresolved.tolist() == [False]
+        assert update.unresolved.tolist() == [False], (turn, action)
         if turn == 5:
             assert update.follows.tolist() == [True]
             assert update.violations.tolist() == [False]
@@ -82,16 +85,17 @@ def _uncertain_red_cohort():
 
 @pytest.mark.jax
 def test_collectively_known_one_still_requires_ready_candidates():
-    """Keep Two Save beside Prompt when both original R1/R3 suppliers are future."""
+    """Keep Two Save without prompting either uncertain R1/R3 supplier."""
 
     # A physical count requires R1 somewhere, but the full old card domains
-    # still contain future R3. The collective proof cannot grant play permission.
+    # still contain future R3. The collective proof cannot grant play permission,
+    # and saving R2 must not create a new connecting response for those cards.
     scenario = _uncertain_red_cohort()
     assert clue_rule_test_support.two_save_blocked(scenario, 21, 1).tolist() == [[False]]
     verdict, diagnostic = clue_rule_test_support.inspect_clue(scenario, 21)
-    for name in ("prompt_route", "two_save_meaning"):
+    for name, expected in (("prompt_route", False), ("two_save_meaning", True)):
         index = action_diagnostics.ACTION_FACT_NAMES.index(name)
-        assert diagnostic.facts[..., index].tolist() == [True]
+        assert diagnostic.facts[..., index].tolist() == [expected]
     assert diagnostic.focus_card_ids.tolist() == [[5]]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]

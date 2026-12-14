@@ -5,6 +5,7 @@ amended_by:
   - 0022
   - 0023
   - 0024
+  - "0032"
 ---
 
 # HSM Profiler Exposes Play Connections and Urgent Protection
@@ -55,3 +56,5 @@ presentation details. ADR 0022 limits the presented catalogue to legal actions.
 - ADR 0023 removed tensor and presentation layout from the durable contract.
 - ADR 0024 scopes these explanations to Boundary Catalogue Inspection and
   excludes them from selected-action training and Selected Rollout Timing.
+- ADR 0032 removes the Finesse action veto while retaining the clue's independent
+  rule evidence and the single canonical snapshot path.

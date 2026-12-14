@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from rl.game.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 from hanabi_live import timing
+from hanabi_live.action_codec import decode_action_prefix
 from hanabi_live.bot_game_mirror import BotGameMirror
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.config import attach_layout
@@ -384,35 +385,27 @@ def _end_persistent_attempt_bots(
         )
 
 
-def _apply_persistent_restart(
-    *,
-    session_id: str,
+def _restart_game_payload(
     payload: dict,
     restart_request: dict,
-    control_client: ResearchControlClient,
     layout_resolver: Callable[..., Any],
 ) -> dict:
-    """Apply an authoritative restart request and resolve the next payload.
+    """Resolve replacement run coordinates while retaining the session settings.
 
     Args:
-        session_id: Persistent live session identifier.
-        payload: Game configuration and authoritative layout payload.
-        restart_request: Authoritative same-seed or next-game restart request.
-        control_client: Client applying the authoritative restart.
+        payload: Current game configuration and authoritative layout.
+        restart_request: Target captured by the authority's restart controller.
         layout_resolver: Callable resolving the seeded initial layout.
 
     Returns:
-        A copied payload for either the exact-layout Same-Seed Restart or the
-    resolved layout of the Next-Index Game.
+        Independent replacement configuration without the old startup prefix.
 
     Raises:
-        BotFailureError: If the Restart Controller supplies an unknown request
-        kind.
+        BotFailureError: The authority supplied an unsupported restart kind.
     """
-
-    # Only next-game restarts advance the index and resolve a fresh layout.
+    # Resolve all restart choices in one place so subsequent restarts share a base.
     restart_kind = restart_request.get("kind")
-    if restart_kind not in {"same_seed", "next_game"}:
+    if restart_kind not in {"same_seed", "next_game", "exact_game"}:
         raise BotFailureError(
             f"Unknown Single Game restart kind {restart_kind!r}.",
             report={
@@ -423,31 +416,63 @@ def _apply_persistent_restart(
 
     next_payload = copy.deepcopy(payload)
     next_payload.pop("initial_actions", None)
-    game_index = int(payload["game"]["game_index"])
-    if restart_kind == "next_game":
-        game_index += 1
-    game_seed = int(payload["game"]["seed"]) + game_index
-    next_payload["game"] = {
-        **next_payload["game"],
-        "game_index": game_index,
-        "game_seed": game_seed,
-    }
-    if restart_kind == "next_game":
+    game = next_payload["game"]
+    if restart_kind == "exact_game":
+        game.update(seed=int(restart_request["game_seed"]), game_index=0)
+    elif restart_kind == "next_game":
+        game["game_index"] = int(game["game_index"]) + 1
+    game["game_seed"] = int(game["seed"]) + int(game["game_index"])
+
+    # Same-seed retries retain the exact layout; other targets resolve a new one.
+    if restart_kind != "same_seed":
         layout = layout_resolver(
-            game_seed,
+            game["game_seed"],
             num_players=len(payload["roster_players"]),
         )
         next_payload = attach_layout(next_payload, layout)
+    return next_payload
+
+
+def _apply_persistent_restart(
+    *,
+    session_id: str,
+    payload: dict,
+    restart_request: dict,
+    control_client: ResearchControlClient,
+    layout_resolver: Callable[..., Any],
+) -> dict:
+    """Apply a captured restart through the existing authority replacement API.
+
+    Args:
+        session_id: Persistent live session identifier.
+        payload: Current game configuration and authoritative layout.
+        restart_request: Same-seed, next-game, or exact-game target.
+        control_client: Client applying the authoritative restart.
+        layout_resolver: Callable resolving the seeded initial layout.
+
+    Returns:
+        Resolved replacement configuration for the next session attempt.
+    """
+    # Resolve the target without changing the active attempt's configuration.
+    next_payload = _restart_game_payload(payload, restart_request, layout_resolver)
+    layout = next_payload["seeded_initial_layout"]
 
     restart_payload = {
         "request_id": int(restart_request["request_id"]),
-        "game_index": game_index,
-        "game_seed": game_seed,
-        "seeded_initial_layout": copy.deepcopy(next_payload["seeded_initial_layout"]),
+        "game_index": next_payload["game"]["game_index"],
+        "game_seed": next_payload["game"]["game_seed"],
+        "seeded_initial_layout": copy.deepcopy(layout),
     }
     if "controller_seat_assignments" in next_payload:
         restart_payload["controller_seat_assignments"] = copy.deepcopy(
             next_payload["controller_seat_assignments"]
+        )
+    # Imported IDs use the same hand-order translation as command-line presets.
+    if restart_request["kind"] == "exact_game":
+        restart_payload["initial_actions"] = decode_action_prefix(
+            restart_request.get("preset_actions", ()),
+            num_players=len(next_payload["roster_players"]),
+            deck_size=len(layout["deck_order"]),
         )
     control_client.restart_single_game(session_id, restart_payload)
     return next_payload

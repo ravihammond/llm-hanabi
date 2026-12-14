@@ -10,29 +10,29 @@ from tests.src.rl.conventions.h_group import (
 @pytest.mark.jax
 def test_two_intervening_players_keep_the_original_owners_deferred_blue_finesse():
     """Preserve the original B3 through real Cathy and Donald boundaries."""
-    # The shared producer writes no card notes or route premises: real clues,
-    # draws and successful B1/B2 plays discover Bob21 for Emily19's waiting B4.
-    game = deferred_blue_test_support.established_blue_three()
+    # Bob's actual B2 opens Emily's response before Alice returns. The two
+    # intervening hands are already marked, so neither can supply another B3.
+    game, originals = deferred_blue_test_support.blue_three_before_intervening_observers()
     for observer in (2, 3):
         assert int(game.authority.cur_player_idx[0].argmax()) == observer
-        assert assertion_support.card_location(game.state, 21) == (1, 2)
-        assert assertion_support.card_location(game.state, 19) == (4, 1)
+        assert assertion_support.card_location(game.state, originals.blind) == (4, 3)
+        assert assertion_support.card_location(game.state, originals.focus) == (0, 0)
         inspected = game.inspect_cards()
         assert bool(inspected.complete.card_notes.all())
         assert bool(inspected.complete.ready.all())
         assert bool(inspected.complete.responses.all())
-        assert int(inspected.card_note_masks[0, 1, 2, CardNoteKind.FINESSE]) == 1 << 22
-        assert int(inspected.ready_masks[0, 1, 2, 2]) == 1 << 22
+        assert int(inspected.card_note_masks[0, 4, 3, CardNoteKind.FINESSE]) == 1 << 22
+        assert int(inspected.ready_masks[0, 4, 3, 2]) == 1 << 22
         assert not bool((inspected.required_finesse_card_ids >= 0).any())
         assert game.state.capacity_overflow.tolist() == game.state.unresolved.tolist() == [False]
 
-        # Cathy genuinely saves Emily's other original G5. It may pass her turn
-        # without consuming Bob's B3, moving its focus or imposing Bob's duty on her.
+        # Cathy's actual clue concerns Emily's other playable Ones. It cannot consume
+        # Emily's original response or impose that other player's duty on Cathy.
         if observer == 2:
-            preview = game.evaluate((37,))
+            preview = game.evaluate((33,))
             assert preview.follows.tolist() == [[True]]
             assert preview.violations.tolist() == [[False]]
-            selected = game.advance(37)
+            selected = game.advance(33)
             assert selected.follows.tolist() == [True]
             assert selected.violations.tolist() == [False]
             assert selected.capacity_overflow.tolist() == selected.unresolved.tolist() == [False]

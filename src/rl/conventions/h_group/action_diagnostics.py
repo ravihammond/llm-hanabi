@@ -72,13 +72,14 @@ def _columns(shape, names, values):
                       for name in names], axis=-1)
 
 
-def _finish(diagnostics, classification, active):
+def _finish(diagnostics, classification, active, incomplete=False):
     """Suppress inactive evidence and mark operationally incomplete questions.
 
     Args:
         diagnostics: Independent per-rule and action reasons.
         classification: Verdict and operational status from the same calculation.
         active: Publicly legal actions represented by this producer.
+        incomplete: Receiver uncertainty, distinct from operational failure.
 
     Returns:
         Canonical diagnostic arrays with explicit consumed completeness.
@@ -86,7 +87,10 @@ def _finish(diagnostics, classification, active):
     # Failed calculations publish no invented proof. Neutral illegal rows still
     # have complete empty fields, matching the requested-action contract.
     complete = ~(classification.unresolved | classification.capacity_overflow)
-    enabled = active & complete
+    complete &= ~(active & incomplete)
+    enabled = active & ~classification.capacity_overflow
+    # Logical negation preserves Boolean dtype for the plain False default too.
+    enabled &= ~(classification.unresolved & jnp.logical_not(incomplete))
     return ActionDiagnostics(
         diagnostics.rule_follows & enabled[..., None],
         diagnostics.rule_violations & enabled[..., None],
@@ -109,20 +113,19 @@ def play(facts, classification, hand_size):
     Returns:
         Canonical play diagnostics without reading card identities again.
     """
-    # Response reasons remain visible when another original duty vetoes a play.
+    # Each permitted response keeps its own reason alongside ordinary knowledge.
     shape = facts.active.shape
-    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary,
-              RuleKind.PROMPT_RESPONSE: facts.prompt & ~facts.required,
-              RuleKind.FINESSE_RESPONSE: facts.answers}
-    violation = {RuleKind.PLAY_RESPONSE: ~facts.permission,
-                 RuleKind.FINESSE_RESPONSE: facts.required & ~facts.answers}
+    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary | facts.focus_alternative,
+              RuleKind.PROMPT_RESPONSE: facts.prompt,
+              RuleKind.FINESSE_RESPONSE: facts.finesse}
+    violation = {RuleKind.PLAY_RESPONSE: ~facts.permission}
     values = dict(known_playable=facts.known,
                   good_touch_playable=classification.follows & facts.good_playable)
     result = empty(shape, hand_size)._replace(
         rule_follows=_columns(shape, RuleKind, follow),
         rule_violations=_columns(shape, RuleKind, violation),
         facts=_columns(shape, ACTION_FACT_NAMES, values))
-    return _finish(result, classification, facts.active)
+    return _finish(result, classification, facts.active, facts.incomplete)
 
 
 def discard(facts, classification, available, hand_size):
@@ -137,19 +140,18 @@ def discard(facts, classification, available, hand_size):
     Returns:
         Canonical discard diagnostics, including independent raw violations.
     """
-    # A positive discard reason does not erase an Early Game or Finesse veto.
+    # A positive discard reason does not erase an independent Early Game veto.
     shape = facts.active.shape
     follow = {RuleKind.DISCARD: facts.known | facts.chop}
     violation = {RuleKind.DISCARD: ~facts.priority,
-                 RuleKind.EARLY_GAME: facts.early & available[:, None],
-                 RuleKind.FINESSE_RESPONSE: facts.required}
+                 RuleKind.EARLY_GAME: facts.early & available[:, None]}
     values = dict(known_trash=facts.known, chop=facts.chop,
                   trash_before_chop=facts.priority)
     result = empty(shape, hand_size)._replace(
         rule_follows=_columns(shape, RuleKind, follow),
         rule_violations=_columns(shape, RuleKind, violation),
         facts=_columns(shape, ACTION_FACT_NAMES, values))
-    return _finish(result, classification, facts.active)
+    return _finish(result, classification, facts.active, facts.incomplete)
 
 
 def _clue_stage_roles(play, words, focus):
@@ -199,14 +201,14 @@ def _clue_meanings(result, columns):
     Returns:
         Five identity words and three connection-category flags per action.
     """
-    # Side Bad Touch or response priority can veto Follow while the clue still
+    # Side Bad Touch can veto Follow while the clue still
     # has recognized meanings. Giver recognition, not final Follow, gates them.
     games = jnp.arange(columns.shape[0])
     play = jax.tree.map(lambda value: value[games, columns], result.connected.routes)
     save = jax.tree.map(lambda value: value[games, columns], result.saved.routes)
     recognized = (result.judgement.visible & result.judgement.recognized) != 0
     alive = play.alive & recognized[:, None]
-    saved = save.alive & recognized[:, None]
+    saved = save.alive & ~save.retired & recognized[:, None]
     words = jnp.uint32(1) << jnp.maximum(play.identities, 0).astype(jnp.uint32)
     save_words = jnp.uint32(1) << jnp.maximum(save.identities, 0).astype(jnp.uint32)
     slots = jnp.maximum(result.context.focus_slots[games, columns], 0)
@@ -241,7 +243,7 @@ def clue(result, hand_size):
     focus_bad = touch.focus_bad[games, columns]
     follow = {RuleKind.FOCUSED_CLUE: judge.focused_follow, RuleKind.GOOD_TOUCH: judge.good_touch,
               RuleKind.SAVE_PRINCIPLE: judge.protection}
-    violation = {RuleKind.FOCUSED_CLUE: judge.focused_violation, RuleKind.FINESSE_RESPONSE: judge.required,
+    violation = {RuleKind.FOCUSED_CLUE: judge.focused_violation,
                  RuleKind.GOOD_TOUCH: judge.bad_touch}
     meanings, (direct, prompt, finesse) = _clue_meanings(result, columns)
     values = dict(focus_good_touch=touch.valid[games, columns] & ~focus_bad,

@@ -5,20 +5,28 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance, record_program, workers
+from . import hsm_types, prompt_waits, provenance, record_program, workers
+
+
+FOCUS_FALLBACK_FLAG = 1 << 7
 
 
 class RouteGeometry(NamedTuple):
-    """Keep compact positions and five membership plus two completion flags.
+    """Keep compact positions, original membership and stage policy flags.
 
     Attributes:
-        positions: Int8 current positions for each original execution candidate.
-        flags: Uint8 membership in bits 0 through 4, original-answer bit 5,
-            and combined discharge bit 6 for each original stage.
+        positions: Int8 current positions for each original candidate.
+        flags: Uint8 enabled, present original membership in bits 0 through 4,
+            original-answer bit 5, combined discharge bit 6, and enabled focus
+            fallback bit 7 for each stage.
+        wait_masks: Optional original outside predecessors per Prompt attempt.
+        wait_sources: Current eligible outside identity words per lane.
     """
 
     positions: jax.Array
     flags: jax.Array
+    wait_masks: jax.Array | None = None
+    wait_sources: jax.Array | None = None
 
 
 class GroupGeometry(NamedTuple):
@@ -31,6 +39,7 @@ class GroupGeometry(NamedTuple):
         reader_bits: Two uint32 words naming all enabled originals and the focus.
         supplier_bits: Two uint32 words naming enabled stage suppliers and focus.
         program: Optional read-only packed operands from the same original route.
+        waits: Shared original outside suppliers at their current positions.
     """
 
     routes: RouteGeometry
@@ -39,6 +48,7 @@ class GroupGeometry(NamedTuple):
     reader_bits: jax.Array
     supplier_bits: jax.Array
     program: record_program.PlayProgram | None = None
+    waits: object | None = None
 
 
 def current_positions(cards):
@@ -82,35 +92,103 @@ def answered(routes):
     )
 
 
-def discharged(routes, revealed):
-    """Include a retired stage's public matching original, retaining its readers.
+def has_enabled_focus_fallback(candidate_ids, candidate_enabled, stage_roles,
+                               conditional, focus_id):
+    """Recognize a conditional finesse with an enabled original focus fallback.
 
     Args:
-        routes: Original Play alternatives and their unchanged response
-            progress.
+        candidate_ids: Original stable IDs with a final candidate axis.
+        candidate_enabled: Enabled membership bytes for those original stages.
+        stage_roles: Original stage roles, with three denoting Finesse.
+        conditional: Original conditional-response flags for those stages.
+        focus_id: Original focus ID, broadcastable to the stage shape.
+
+    Returns:
+        Stage flags permitting passed originals to retain identity support.
+    """
+    # The original enabled focus distinguishes a lower fallback from a window
+    # containing only other suppliers. Later literal clues do not rewrite it.
+    focus_id = jnp.asarray(focus_id)
+    order = jnp.arange(candidate_ids.shape[-1])
+    enabled = ((candidate_enabled[..., None] >> order) & 1) != 0
+    members = enabled & (candidate_ids >= 0)
+    members &= candidate_ids == focus_id[..., None]
+    return ((focus_id >= 0) & (stage_roles == 3) & conditional
+            & jnp.any(members, axis=-1))
+
+
+def stage_discharged(original, membership, done, responder, retired, required,
+                     revealed):
+    """Release an answered or explicitly corrected original supplier constraint.
+
+    Args:
+        original: Original stable candidate IDs, with a final candidate axis.
+        membership: Original membership byte, including the withdrawal marker.
+        done: Whether the required rank received successful public completion.
+        responder: Stable ID of the actual answering card, or -1.
+        retired: Whether the original stage's useful duty has ended.
+        required: Original stage identity words.
         revealed: Public identity indices by stable card ID [50], or -1 if
             unknown.
 
     Returns:
-        Original-answer or retired-public-match discharge flags.
+        Discharge flags with the same leading shape as the stage fields.
     """
-    # A retired stage may also be settled by its own publicly revealed
-    # original.
-    original = routes.candidate_ids
-    enabled = (
-        (routes.candidate_enabled[..., None] >> jnp.arange(original.shape[-1]))
-        & 1
-    ) != 0
+    # Read one stage or all stages through the same bounded candidate reduction.
+    enabled = ((membership[..., None] >> jnp.arange(original.shape[-1])) & 1) != 0
+    answered = (responder >= 0) & jnp.any(
+        (original == responder[..., None]) & enabled, -1)
     identity = revealed[jnp.maximum(original, 0)]
     word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
     matching = enabled & (original >= 0) & (identity >= 0)
-    matching &= (word & routes.stage_identity_masks[..., None]) != 0
-    return answered(routes) | (
-        routes.done & routes.stage_retired & jnp.any(matching, -1)
-    )
+    matching &= (word & required[..., None]) != 0
+
+    # A proven correction releases the premise, without inventing an answer by
+    # any original. Ordinary disabled membership has no correction marker.
+    withdrawn = (membership & hsm_types.SUPPLIER_WITHDRAWN) != 0
+    withdrawn &= responder >= 0
+    return done & (answered | withdrawn | (retired & jnp.any(matching, -1)))
 
 
-def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
+def discharged(routes, revealed):
+    """Read original completion and explicit supplier corrections together.
+
+    Args:
+        routes: Original Play alternatives and their recorded response progress.
+        revealed: Public identity indices by stable card ID [50], or -1.
+
+    Returns:
+        Stages whose original supplier constraints have been discharged.
+    """
+    # Prepared readers and scalar readers use the same completion classification.
+    return stage_discharged(
+        routes.candidate_ids, routes.candidate_enabled, routes.done,
+        routes.fulfilled_by, routes.stage_retired, routes.stage_identity_masks,
+        revealed)
+
+
+def _original_readers(routes):
+    """Keep complete original reader sets beside compact execution positions.
+
+    Args:
+        routes: Original route membership and named response stages.
+
+    Returns:
+        Two-word sets of all original readers and named supplier readers.
+    """
+    # A reduced execution width never drops the full original provenance.
+    order = jnp.arange(routes.candidate_ids.shape[-1])
+    enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
+    members = provenance.card_bits(routes.candidate_ids)
+    readers = provenance.union(jnp.where(enabled[..., None], members, 0), (0, 1, 2))
+    suppliers = enabled & (routes.stage_roles[..., None] != 0)
+    suppliers = provenance.union(
+        jnp.where(suppliers[..., None], members, 0), (0, 1, 2))
+    return readers, suppliers
+
+
+def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
+                  waits=None):
     """Compile original membership and public facts without consulting domains.
 
     Args:
@@ -124,6 +202,7 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
             absent.
         candidate_limit: Static execution width; generic callers retain all
             five originals.
+        waits: Original outside supplier ledger, or no outside waits.
 
     Returns:
         Compact positions, separate completion flags and full original reader
@@ -136,18 +215,21 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
     positions = jnp.maximum(indexed - 1, 0).astype(jnp.int8)
     order = jnp.arange(original.shape[-1])
     enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
-    valid = (
-        enabled
-        & (order >= routes.cursor[..., None])
-        & (original >= 0)
-        & (indexed > 0)
-    )
+    # Passing an opportunity does not remove an original supplier. Execution
+    # readers apply the cursor when they ask whose response comes next.
+    valid = enabled & (original >= 0) & (indexed > 0)
     membership = jnp.sum(
         valid.astype(jnp.uint8) << order.astype(jnp.uint8), -1, dtype=jnp.uint8
     )
-    # Original answers and retired public discharge serve different readers.
+    # An original answer remains stronger than releasing a constraint after
+    # an original reveal or an explicitly disproved supplier assumption.
     flags = membership | (answered(routes).astype(jnp.uint8) << jnp.uint8(5))
     flags |= discharged(routes, revealed).astype(jnp.uint8) << jnp.uint8(6)
+    # Full original membership determines retries even with compact execution.
+    retry = has_enabled_focus_fallback(
+        routes.candidate_ids, routes.candidate_enabled, routes.stage_roles,
+        routes.conditional, focus)
+    flags |= retry.astype(jnp.uint8) * jnp.uint8(FOCUS_FALLBACK_FLAG)
     focus_position = jnp.where(
         focus >= 0, lookup[jnp.maximum(focus, 0)] - 1, -1
     ).astype(jnp.int8)
@@ -157,32 +239,46 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5):
     )
     # Reader provenance still names the full immutable original bank. Its fifth
     # slot is padding in standard five-player histories, never a new supplier.
-    original_order = jnp.arange(routes.candidate_ids.shape[-1])
-    original_enabled = (
-        (routes.candidate_enabled[..., None] >> original_order) & 1
-    ) != 0
-    members = provenance.card_bits(routes.candidate_ids)
-    readers = provenance.union(
-        jnp.where(original_enabled[..., None], members, 0), (0, 1, 2)
-    )
-    suppliers = provenance.union(
-        jnp.where(
-            (original_enabled & (routes.stage_roles[..., None] != 0))[
-                ..., None
-            ],
-            members,
-            0,
-        ),
-        (0, 1, 2),
-    )
+    readers, suppliers = _original_readers(routes)
     focus_bits = provenance.card_bits(focus)
+    prepared_waits = None
+    wait_masks = None
+    if waits is not None:
+        prepared_waits = prompt_waits.prepare(waits, cards, lookup)
+        wait_masks = waits.required_masks[..., :candidate_limit]
+        readers |= provenance.union(waits.source_proof, axis=0)
     return GroupGeometry(
-        RouteGeometry(positions, flags),
+        RouteGeometry(positions, flags, wait_masks,
+                      None if waits is None else jnp.zeros(routes.alive.shape, jnp.uint32)),
         focus_position,
         public_word,
         readers | focus_bits,
         suppliers | focus_bits,
+        waits=prepared_waits,
     )
+
+
+def with_wait_sources(geometry, support, proof, focus, playable):
+    """Validate a shared wait ledger once before its existing lane traversal.
+
+    Args:
+        geometry: Prepared original group, or None for a direct component call.
+        support: Current original-card possibilities in this reader scope.
+        proof: Current identity provenance for those same cards.
+        focus: Original stable ID of the clue focus.
+        playable: Actual public playable ranks before hypothetical responses.
+
+    Returns:
+        The same group with its current outside supplier word shared by lanes.
+    """
+    # The ledger is shared across alternatives. Validate it before mapping
+    # lanes so no Prompt attempt repeats the original-card certificate read.
+    if geometry is None or geometry.waits is None:
+        return geometry
+    sources = prompt_waits.allowed(
+        geometry.waits, support, proof, focus, playable)
+    sources = jnp.broadcast_to(sources, geometry.routes.flags.shape[:-1])
+    return geometry._replace(routes=geometry.routes._replace(wait_sources=sources))
 
 
 def candidates(route, stage, consumed):
@@ -201,6 +297,21 @@ def candidates(route, stage, consumed):
     positions = route.positions[stage].astype(jnp.int32)
     valid = ((route.flags[stage] >> jnp.arange(positions.shape[-1])) & 1) != 0
     return positions, valid & ~consumed[positions]
+
+
+def response_membership(originals, cursor):
+    """Filter original membership by the next response opportunity.
+
+    Args:
+        originals: Eligible original candidates with the candidate axis last.
+        cursor: First original position whose response opportunity remains.
+
+    Returns:
+        Original candidates at or beyond their stage's response cursor.
+    """
+    # Identity readers can retain passed suppliers while duties keep their order.
+    order = jnp.arange(originals.shape[-1])
+    return originals & (order >= cursor[..., None])
 
 
 def focus_mask(group, cards):
@@ -310,6 +421,8 @@ def prepare(state, observer_ids):
                 lambda value: value[game, seat, index], state.clues.play_routes
             )
             focus = state.clues.focus_card_ids[game, seat, index]
+            waits = (None if state.clues.prompt_waits is None else jax.tree.map(
+                lambda value: value[game, seat, index], state.clues.prompt_waits))
             geometry = prepare_group(
                 routes,
                 focus,
@@ -317,6 +430,7 @@ def prepare(state, observer_ids):
                 state.revealed_identities[game],
                 lookup,
                 candidate_limit,
+                waits,
             )
             return geometry._replace(program=record_program.prepare(routes))
 

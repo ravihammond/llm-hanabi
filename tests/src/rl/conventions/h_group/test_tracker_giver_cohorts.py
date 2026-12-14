@@ -175,7 +175,7 @@ def test_known_first_stage_does_not_certify_an_uncertain_second_giver_stage(know
             game.state, 0, original, good_touch=word)
     assert int(game.state.ready.required_masks[0, 0, 0]) & second == (2 if known else 0)
 
-    # The actual Red3 remains protected regardless of the optional connection.
+    # The actual Red3 remains protected beside its already available connection.
     # The current native prospective calculation must prove each later stage,
     # rather than borrowing the established color of either earlier One.
     preview, diagnostic = clue_rule_test_support.inspect_clue(game, 22)

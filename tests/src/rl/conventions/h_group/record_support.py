@@ -54,7 +54,8 @@ def _ready_facts(topology: Topology, batch_size: int) -> hsm_types.ReadyFacts:
         condition_flags=jnp.zeros(shape, jnp.bool_),
         useful_copy_guaranteed=jnp.zeros(shape, jnp.bool_),
         required_masks=jnp.zeros(shape[:-1], jnp.uint32),
-        simplified=jnp.zeros(shape[:-1], jnp.bool_))
+        simplified=jnp.zeros(shape[:-1], jnp.bool_),
+        focus_plays=hsm_types.FocusPlayFacts(empty, empty, empty))
 
 
 def prepared_state(players: int, batch_size: int = 1) -> hsm_types.HSMState:

@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates
+from . import duplicates, prompt_waits, record_geometry
 
 FIVES = sum(1 << (5 * color + 4) for color in range(5))
 
@@ -69,7 +69,8 @@ def _read(words, positions, support, geometry):
 
 
 def _prompt(
-    words, positions, valid, mask, playable, enabled, support, geometry
+    words, positions, valid, mask, playable, enabled, support, geometry,
+    wait_masks=None, wait_sources=0,
 ):
     """Retain original attempts while publishing only concealed changes.
 
@@ -86,6 +87,8 @@ def _prompt(
         support: Current shared identity words [C] before this local deduction.
         geometry: Shared inverse current-position map for the concealed
             workspace.
+        wait_masks: Outside predecessors permitted for these original attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Restricted hidden words, advanced playable identities and prefix
@@ -115,14 +118,16 @@ def _prompt(
         # next attempt.
         candidates, pending, available, possible = current
         attempt = enabled & pending & valid[index]
-        safe = candidates[index] & (available | mask)
+        wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
+        safe, future, wait_valid = prompt_waits.attempt(
+            candidates[index], mask, available, wait, wait_sources)
         candidates = jnp.where(
             attempt & (positions == positions[index]), safe, candidates
         )
-        possible &= ~attempt | (safe != 0)
+        possible &= ~attempt | ((safe != 0) & wait_valid)
         found = (safe & mask) != 0
         remaining = jnp.where(
-            duplicates.singleton(safe), available & ~safe, available
+            duplicates.singleton(safe), future & ~safe, future
         )
         advanced = remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
         later = jnp.any(supplier & (jnp.arange(positions.shape[0]) > index))
@@ -150,7 +155,7 @@ def _prompt(
 
 
 def _discharged(route, stage, revealed, mask):
-    """Recognize only an enabled original supplier's public completion.
+    """Read this stage's completion through the shared record classification.
 
     Args:
         route: One retained Play alternative with its original ordered response
@@ -160,29 +165,14 @@ def _discharged(route, stage, revealed, mask):
         mask: Packed identity requirement of the original prerequisite stage.
 
     Returns:
-        Whether a recorded original answer or retired public match completes
-        this stage.
+        Whether original completion or a proven correction releases this stage.
     """
 
-    # Only an enabled original can discharge the relationship; a replacement
-    # copy cannot.
-    original = route.candidate_ids[stage]
-    enabled = (
-        (route.candidate_enabled[stage] >> jnp.arange(original.shape[0])) & 1
-    ) != 0
-    discharged = route.done[stage] & (route.fulfilled_by[stage] >= 0)
-    discharged &= jnp.any((original == route.fulfilled_by[stage]) & enabled)
-    identity = revealed[jnp.maximum(original, 0)]
-    public_word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
-    original_match = (
-        enabled
-        & (original >= 0)
-        & (identity >= 0)
-        & ((public_word & mask) != 0)
-    )
-    return discharged | (
-        route.done[stage] & route.stage_retired[stage] & jnp.any(original_match)
-    )
+    # Pass only this stage; a scalar reader need not revisit the other stages.
+    return record_geometry.stage_discharged(
+        route.candidate_ids[stage], route.candidate_enabled[stage],
+        route.done[stage], route.fulfilled_by[stage], route.stage_retired[stage],
+        mask, revealed)
 
 
 def _stage(
@@ -194,7 +184,7 @@ def _stage(
     lookup,
     geometry,
     current,
-    candidate_geometry=None,
+    candidate_geometry=None, *, focus_id,
 ):
     """Apply one original stage without carrying fixed visible domains.
 
@@ -213,6 +203,7 @@ def _stage(
             playable fields.
         candidate_geometry: Optional prepared positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Updated hidden words, compatibility, certificate, consumption and
@@ -224,17 +215,17 @@ def _stage(
     from . import support_lanes
 
     words, possible, certified, consumed, playable = current
-    mask, active = (
-        route.stage_identity_masks[stage],
-        route.stage_roles[stage] != 0,
-    )
+    mask = route.stage_identity_masks[stage]
+    active = route.stage_roles[stage] != 0
     positions, valid = support_lanes.candidate_positions(
-        route, stage, cards, consumed, lookup, candidate_geometry
+        route, stage, cards, consumed, lookup, candidate_geometry,
+        focus_id=focus_id,
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
     words, playable, prefix_possible = _prompt(
-        words, positions, valid, mask, playable, prompt, support, geometry
+        words, positions, valid, mask, playable, prompt, support, geometry,
+        *prompt_waits.stage(candidate_geometry, stage),
     )
     valid &= (_read(words, positions, support, geometry) & mask) != 0
     discharged = (
@@ -401,6 +392,7 @@ def restrict_words(
             geometry,
             current,
             candidate_geometry,
+            focus_id=focus_id,
         )
 
     words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)
@@ -491,6 +483,7 @@ def restrict(
             geometry,
             current,
             candidate_geometry,
+            focus_id=focus_id,
         )
 
     words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)

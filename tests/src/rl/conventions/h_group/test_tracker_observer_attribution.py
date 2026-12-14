@@ -12,6 +12,100 @@ from tests.src.rl.conventions.h_group import waiting_connection_test_support
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("prerequisite_present", (True, False))
+@pytest.mark.parametrize("earlier_finesse", (False, True))
+def test_waiting_annotation_requires_its_original_prerequisite(
+        prerequisite_present, earlier_finesse):
+    """Retain visible R2 only while the original R1 connection remains possible.
+
+    Args:
+        prerequisite_present: Whether the original R1 candidate is still enabled.
+        earlier_finesse: Whether R1 has an ordinary Play or earlier Finesse role.
+    """
+    # The declared original R3 reading connects visible R1 and then visible R2.
+    # Disabling R1 leaves the R2 face and its own window completely unchanged.
+    case = cases.observation_case()
+    routes = records.empty_play_routes(())
+    routes = records.make_play_routes(
+        routes.identities.at[0].set(2), routes.alive.at[0].set(True),
+        routes.stage_identity_masks.at[0, :2].set(jnp.asarray((1, 2), jnp.uint32)),
+        routes.stage_roles.at[0, :2].set(
+            jnp.asarray((3 if earlier_finesse else 1, 3), jnp.uint8)),
+        routes.candidate_ids.at[0, :2, 0].set(jnp.asarray((6, 5), jnp.int8)),
+        routes.conditional.at[0, 1].set(True))
+    if not prerequisite_present:
+        routes = routes.replace(
+            candidate_enabled=routes.candidate_enabled.at[0, 0].set(0))
+    case = cases.retain_group(case, routes, focus=2)
+    result = cases.collect_observation(case, diagnostics=True)
+    expected = [0] * 10
+    if prerequisite_present:
+        expected[5] = 2
+        expected[6] = 1 if earlier_finesse else 0
+    assert result.masks.tolist() == expected
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("change", (
+    "departed", "replacement", "disabled", "passed", "done", "retired",
+    "inactive", "unqualified", "rejected", "focus-departed"))
+def test_inspection_requires_current_qualified_original_candidates(change):
+    """Remove annotations when their original membership or permission ends.
+
+    Args:
+        change: The independent loss of original membership or qualification.
+    """
+    # First establish the visible R1 without assuming the annotation under test.
+    case = cases.observation_case()
+    assert int(cases.collect_observation(case, diagnostics=True).masks[6]) == 1
+    routes, _, _, _ = scope_records.group_at(case.bank, 0, 0, 0)
+    if change in ("departed", "replacement", "focus-departed"):
+        position = 5 if change == "focus-departed" else 6
+        replacement = 10 if change == "replacement" else -1
+        cards = case.scope.cards.at[position].set(replacement)
+        case = case._replace(scope=case.scope._replace(
+            cards=cards, bits=provenance.card_bits(cards)))
+    elif change == "rejected":
+        case = case._replace(bank=case.bank.replace(
+            accepted=case.bank.accepted.at[0, 0, 0].set(False)))
+    else:
+        fields = {"disabled": ("candidate_enabled", (0, 0), 1),
+                  "passed": ("cursor", (0, 0), 2),
+                  "done": ("done", (0, 0), True),
+                  "retired": ("stage_retired", (0, 0), True),
+                  "inactive": ("alive", (0,), False),
+                  "unqualified": ("evidence_allowed", (0,), False)}
+        field, index, value = fields[change]
+        routes = routes.replace(**{field: getattr(routes, field).at[index].set(value)})
+        case = cases.retain_group(case, routes)
+
+    # An equally colored replacement has a different ID and inherits nothing.
+    observed = cases.collect_observation(case, diagnostics=True)
+    assert observed.masks.tolist() == [0] * 10
+
+
+@pytest.mark.jax
+def test_visible_lower_focus_counts_against_finesse_uniqueness():
+    """Keep a visible lower focus and its visible duplicate out of blind notes."""
+    # Two visible R1s occupy the original window, including its lower focus.
+    # Removing the focus before counting would incorrectly mark the other R1.
+    case = cases.observation_case()
+    words = case.support.at[5].set(1)
+    case = case._replace(support=words, scope=case.scope._replace(
+        raw=case.scope.raw.at[5].set(1), ground=words))
+    routes = records.empty_play_routes(())
+    routes = records.make_play_routes(
+        routes.identities.at[0].set(0), routes.alive.at[0].set(True),
+        routes.stage_identity_masks.at[0, 0].set(1),
+        routes.stage_roles.at[0, 0].set(3),
+        routes.candidate_ids.at[0, 0, :2].set(jnp.asarray((5, 6), jnp.int8)),
+        routes.conditional.at[0, 0].set(True))
+    observed = cases.collect_observation(
+        cases.retain_group(case, routes, focus=6), diagnostics=True)
+    assert observed.masks.tolist() == [0] * 10
+
+
+@pytest.mark.jax
 def test_visible_red_one_needs_its_original_retained_connection():
     """Keep the same visible card unobserved after its original group disappears."""
     # Source test_finesse_observation_proof47 removes only original membership.
@@ -258,7 +352,11 @@ def test_only_complete_original_agreement_certifies_an_observer_finesse(
     assert bool(report.complete.observations.all()) is complete
     raw = int(report.observed_finesse_masks[0, 1, 1])
     if complete:
-        assert raw == expected
+        # Inspection can show a visible connection beside a Save reading; that
+        # reading still vetoes the strict supplier proof used by inference.
+        strict = cases.observations_for_all(game.state, game.authority)
+        assert int(strict.masks[0, 0, 6]) == expected
+        assert raw == int(control in ("live-empty-sibling", "agreeing-only"))
     else:
         # A raw display witness is permitted to survive an incomplete query;
         # the public semantic classifier must still withhold trusted permission.
@@ -281,10 +379,15 @@ def test_optional_observation_reporting_preserves_semantic_facts_and_verdicts():
     original = [np.asarray(leaf).copy() for leaf in jax.tree.leaves(game.state)]
     actions = tuple(range(5, 10))
     before = game.evaluate(actions)
+    original_proofs = cases.observations_for_all(game.state, game.authority)
     report = game.inspect_cards()
     assert bool(report.complete.observations.all())
     assert int(report.observed_finesse_masks[0, 1, 1]) == 1
     after = game.evaluate(actions)
+    current_proofs = cases.observations_for_all(game.state, game.authority)
+    for first, second in zip(jax.tree.leaves(original_proofs),
+                             jax.tree.leaves(current_proofs), strict=True):
+        np.testing.assert_array_equal(first, second)
     for first, second in zip(jax.tree.leaves(before), jax.tree.leaves(after), strict=True):
         np.testing.assert_array_equal(first, second)
     for first, second in zip(original, jax.tree.leaves(game.state), strict=True):
@@ -292,8 +395,8 @@ def test_optional_observation_reporting_preserves_semantic_facts_and_verdicts():
 
 
 @pytest.mark.jax
-def test_future_green_response_cannot_use_the_observers_present_nonresponse():
-    """Keep Cathy's original G3 conditional while the genuine G2 still waits."""
+def test_future_green_annotation_does_not_establish_a_response():
+    """Show Cathy's original G3 without making its waiting response ready."""
     # Source finesse_observation_proof119 admits an actual Green4 clue25.
     # Reuse the current real setup that earns Green1 and Alice's original G2.
     game, originals = waiting_connection_test_support._waiting_game(keep_bob_candidate=True)
@@ -306,6 +409,6 @@ def test_future_green_response_cannot_use_the_observers_present_nonresponse():
     conditions = report.conditional_finesses
     assert bool(((conditions.card_ids == 11) & (conditions.blocker_card_ids == 7)
                  & (conditions.identity_masks == 1 << 12)).any())
-    assert int(report.observed_finesse_masks[0, 2, 3]) == 0
+    assert int(report.observed_finesse_masks[0, 2, 3]) == 1 << 12
     assert not bool((report.ready_masks[0, 1:3, :, 2] != 0).any())
     assert not bool((report.required_finesse_card_ids >= 0).any())

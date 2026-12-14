@@ -352,15 +352,15 @@ def test_hidden_saved_two_stays_mixed_beside_an_independent_required_finesse():
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("action", (0, 1), ids=("discard-required-original", "discard-duplicate"))
-def test_refused_original_discard_moves_public_cards_without_teaching_a_saved_supplier(action):
-    """Freeze both refused discards while preserving the independent Save.
+@pytest.mark.parametrize("action", (0, 1), ids=("discard-finesse-original", "discard-duplicate"))
+def test_original_discards_keep_ordinary_verdicts_without_teaching_a_saved_supplier(action):
+    """Allow the duplicate while retaining the Early Game Chop violation.
 
     Args:
-        action: The required Y1 or the duplicated R2 discard.
+        action: The ready Y1 or the duplicated R2 discard.
     """
-    # The preceding native producer establishes the actual separate obligations.
-    # Only public tokens are supplied to make the real discard authority-legal.
+    # The ready Y1 keeps Early Game Chop unavailable, while duplicated R2 has
+    # its own discard permission. Public tokens make both requests game-legal.
     game, _ = _saved_two_finesse_boundary(draws=(0,))
     game.authority = game.authority.replace(info_tokens=
         jnp.zeros_like(game.authority.info_tokens).at[0, :5].set(1))
@@ -369,8 +369,8 @@ def test_refused_original_discard_moves_public_cards_without_teaching_a_saved_su
     assert int(original.ready.duplicated_masks[0, 0, 0, 1]) == 2
     assert int(original.ready.support_masks[0, 1, 1, 1]) == 2050
     preview = game.evaluate((action,))
-    assert preview.follows.tolist() == [[False]]
-    assert preview.violations.tolist() == [[True]]
+    assert preview.follows.tolist() == [[action == 1]]
+    assert preview.violations.tolist() == [[action == 0]]
     selected = game.advance(action)
     for name in ("follows", "violations", "capacity_overflow", "unresolved"):
         assert getattr(selected, name).tolist() == getattr(preview, name)[:, 0].tolist()

@@ -74,46 +74,53 @@ def _mixed_response_events():
 
 
 @pytest.mark.jax
-def test_unrelated_clue_cannot_excuse_or_erase_donalds_original_green_four() -> None:
-    """Keep Donald's established Green4 when he instead gives the original clue."""
-    # The original this fixture history establishes this response through real
-    # clues and card departures. Incidental moves keep their actual verdicts.
+def test_prerequisite_order_rejects_reverse_green_four_and_keeps_ordinary_fives() -> None:
+    """Reject late Green4 while preserving the independent ordinary Five readings."""
+    # Emily's Green3 lets Alice act before Donald's Green4, so the strict window
+    # excludes that response. Yellow and White keep their ordinary meanings.
+    # Replay the actual history without assuming convention compliance.
     runtime = runtime_for(5)
     runtime.reset(0)
     actions = (
         28, 7, 9, 4, 14, 46, 4, 12, 5, 26, 16, 5, 0, 7, 4, 23, 31, 6, 2,
         7, 29, 7, 5, 2, 13, 0, 20, 7, 2, 32, 1, 47, 4, 4, 5, 1, 4, 0,
     )
-    for action in actions:
+    for action in actions[:31]:
         runtime.advance(action)
         assert_runtime_complete(runtime)
 
-    # Donald's own prepared facts must already prescribe Green4. Find that
-    # original before inspection so a later clue cannot invent its obligation.
-    green_four = 1 << 13
-    ready = np.asarray(runtime.state.ready.ready_masks[0, 3, 3, :, 2])
-    slots = np.flatnonzero((ready & green_four) != 0)
-    assert slots.size > 0
-    slot = int(slots[0])
-    original = int(runtime.state.hand_card_ids[0, 3, slot])
-    assert original >= 0
-    report = runtime.inspect()
-    assert report.observer_seat == 3
-    clue = report.snapshot["actions"][8]
-    assert clue["action_id"] == 8
-    assert clue["legal"] is True
-    assert clue["follows"] is False
-    assert clue["violations"] is True
-    assert clue["rules"]["finesse_response"]["violations"] is True
-
-    # A real refusal freezes the same violation and retains that same original
-    # Green4 in Donald's own knowledge. The new clue cannot discharge his duty.
-    assert runtime.advance(8) == {
-        "follows": clue["follows"], "violations": clue["violations"],
-    }
+    five = runtime.snapshot()["actions"][47]
+    assert five["follows"] is False
+    assert five["violations"] is True
+    assert five["finesse_route"] is False
+    assert runtime.advance(47) == {"follows": False, "violations": True}
     assert_runtime_complete(runtime)
-    assert int(runtime.state.hand_card_ids[0, 3, slot]) == original
-    assert int(runtime.state.ready.ready_masks[0, 3, 3, slot, 2]) & green_four == green_four
+    group = int(runtime.state.clues.count[0]) - 1
+    routes = runtime.state.clues.play_routes
+    for observer in (0, 1, 3):
+        identities = np.asarray(routes.identities[0, observer, group])
+        alive = np.asarray(routes.alive[0, observer, group])
+        assert identities[alive].tolist() == [9, 19]
+        assert not bool((routes.stage_roles[0, observer, group] == 3).any())
+        assert not bool(runtime.state.clues.accepted[0, observer, group])
+
+    # The rejected Green connection must not later manufacture Donald's duty.
+    # His original Green4 stays held while his otherwise valid clue is allowed.
+    for action in actions[32:]:
+        runtime.advance(action)
+        assert_runtime_complete(runtime)
+    report = runtime.snapshot()
+    assert report["observer_seat"] == 3
+    original = next(card for card in report["hands"][3]["cards"] if card["card_id"] == 36)
+    assert original["physical_identity"] == "G4"
+    assert original["meanings"]["finesse"] == []
+    assert original["ready"]["finesse"] == []
+    clue = report["actions"][8]
+    assert clue["legal"] is True
+    assert clue["follows"] is True
+    assert clue["rules"]["finesse_response"]["violations"] is False
+    assert runtime.advance(8) == {"follows": True, "violations": False}
+    assert_runtime_complete(runtime)
 
 
 @pytest.mark.jax

@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Certify visible Finesses through their original conditional response windows.
+"""Read visible Finesses through their original response windows.
 
-This producer runs once in an observer's SELF scope. Its results retain the
-physical reader footprint so another owner scope can reject a certificate that
-looked into that owner's hidden hand. Named role words are not proof inputs.
+The default profile certifies sources with their physical reader footprints.
+Inspection instead retains visible annotations while prerequisites wait. Neither
+profile reads an observer's hidden faces or uses named roles as proof inputs.
 """
 
 from typing import NamedTuple
@@ -190,8 +190,42 @@ def _lane_observation(route, focus, support, proof, duties, scope):
         jnp.zeros_like(selected))
 
 
-def _group_observations(routes, saves, focus, support, proof, duties, scope):
-    """Require one observed supplier across every compatible original reading.
+def _lane_annotations(route, focus, support, proof, scope):
+    """Describe visible original Finesses without granting a response.
+
+    Args:
+        route: One retained original focus interpretation and its stages.
+        focus: Original stable focus ID, never a blind annotation target.
+        support: Current SELF support [C].
+        proof: Shared domain dependencies [C, 2].
+        scope: Original SELF inputs, hiding the observer's own cards.
+
+    Returns:
+        Visible Finesse identity words [C], including waiting stages.
+    """
+    # The existing windows already locate every pending original. A visible
+    # focus counts against uniqueness, so a lower reading cannot mark its twin.
+    window = _windows(route, support, proof, scope)
+    visible = window.compatible & ~scope.hidden[window.positions]
+    pending = (route.stage_roles != 0) & ~route.done & ~route.stage_retired
+    # A later match cannot preserve a connection whose prerequisite has vanished.
+    connected = jnp.all(~pending | window.compatible.any(-1))
+    eligible = pending & (route.stage_roles == 3) & connected
+    eligible &= duplicates.singleton(route.stage_identity_masks)
+    eligible &= visible.sum(-1) == 1
+    selected = visible & eligible[:, None]
+
+    # Only visible cards receive identities. Waiting affects readiness elsewhere,
+    # not whether an original connection remains in the observer's notebook.
+    targets = jnp.any(window.membership & selected[..., None], axis=1)
+    targets &= scope.cards != focus
+    return provenance.union(
+        jnp.where(targets, route.stage_identity_masks[:, None], 0), 0)
+
+
+def _group_observations(routes, saves, focus, support, proof, duties, scope,
+                        *, diagnostics=False):
+    """Read visible annotations or certify an agreed original supplier.
 
     Args:
         routes: All original Play alternatives of one clue.
@@ -199,15 +233,25 @@ def _group_observations(routes, saves, focus, support, proof, duties, scope):
         focus: Original stable focus ID.
         support: Shared SELF card support [C].
         proof: Shared dependencies [C, 2].
-        duties: Independent hidden response duties [C].
+        duties: Independent hidden response duties [C], or None for inspection.
         scope: Original SELF inputs.
+        diagnostics: Static inspection profile without source-proof permissions.
 
     Returns:
-        Certificates agreed by all compatible original focus alternatives.
+        Visible annotation words, or unanimous certificates with provenance.
     """
     # Read the focus under the same observer-safe original window as suppliers.
     domain, focus_readers = _focus_domain(focus, support, scope, True)
     compatible = routes.alive & ((routes.identity_masks & domain) != 0)
+    if diagnostics:
+        # Inspection keeps each qualified interpretation without claiming that
+        # every sibling reading promises the same supplier. No proof is exported.
+        rows = jax.vmap(_lane_annotations, in_axes=(0,) + (None,) * 4)(
+            routes, focus, support, proof, scope)
+        masks = provenance.union(jnp.where(
+            (compatible & routes.evidence_allowed)[:, None], rows, 0), 0)
+        return clue_sources.empty(scope.cards.shape[0])._replace(masks=masks)
+
     rows = jax.vmap(_lane_observation, in_axes=(0,) + (None,) * 5)(
         routes, focus, support, proof, duties, scope)
     # Observed certificates use the same permission as ordinary suppliers;
@@ -222,8 +266,8 @@ def _group_observations(routes, saves, focus, support, proof, duties, scope):
     return result._replace(readers=result.readers | focus_readers)
 
 
-def collect(support, proof, bank, game, observer, scope):
-    """Collect visible conditional-source proofs once per observer SELF scope.
+def collect(support, proof, bank, game, observer, scope, *, diagnostics=False):
+    """Collect original visible Finesses in the requested SELF profile.
 
     Args:
         support: Final shared SELF support [C].
@@ -232,21 +276,34 @@ def collect(support, proof, bank, game, observer, scope):
         game: Current game index.
         observer: Current observer seat.
         scope: SELF premises hiding exactly this observer's current hand.
+        diagnostics: Static inspection profile retaining waiting annotations.
 
     Returns:
-        SourceProofs with no cross-owner transfer yet authorized. A recipient
-        scope must exclude proofs whose readers touch its concealed hand.
+        SourceProofs whose masks carry annotations in inspection mode. Otherwise
+        the packet certifies sources subject to the recipient's reader barrier.
     """
     # Freeze blockers first; one newly observed source cannot justify another
     # hidden deferral during this same pass through original clue groups.
-    duties = _blocking_duties(support, proof, bank, game, observer, scope)
+    # Inspection needs no deferral proof and skips that existing traversal.
+    duties = (None if diagnostics else
+              _blocking_duties(support, proof, bank, game, observer, scope))
 
     def add(index, previous):
-        """Retain the latest original group's unanimously observed certificate."""
+        """Retain the latest original group's visible observation.
+
+        Args:
+            index: Current chronological original clue group.
+            previous: Collected annotations or strict supplier certificates.
+
+        Returns:
+            Updated observations in the same current-card geometry.
+        """
         # This preserves original group order; independent proof preference is
         # applied later when ordinary and observed source channels are combined.
         routes, saves, focus, accepted = scope_records.group_at(bank, game, observer, index)
-        candidate = _group_observations(routes, saves, focus, support, proof, duties, scope)
+        candidate = _group_observations(
+            routes, saves, focus, support, proof, duties, scope,
+            diagnostics=diagnostics)
         take = accepted & (candidate.masks != 0)
         return clue_sources.SourceProofs(
             jnp.where(take, candidate.masks, previous.masks),

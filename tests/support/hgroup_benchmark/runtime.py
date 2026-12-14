@@ -14,6 +14,8 @@ from rl.game import game_seed
 from rl.game.authority_state import normalize_authority
 from rl.conventions.h_group import HSM, game_topology, profiler_evidence
 
+from . import TERMINAL_EXTENSIONS
+
 
 class Operations(NamedTuple):
     """Hold the same public operation signatures for cold and warmed runs."""
@@ -61,14 +63,14 @@ def public_histories():
     # Recorded snapshots, decks and semantic answers never enter the tracker.
     directory = Path(__file__).resolve().parents[2] / "src/rl/hgroup_verifier/approved/games"
     histories = []
-    for seed, extension in enumerate((4, 4, 0)):
+    for seed, extension in enumerate(TERMINAL_EXTENSIONS):
         matches = list(directory.glob(f"{seed}-5-*.json"))
         if len(matches) != 1:
             raise ValueError(f"Expected one public history for seed {seed}, found {len(matches)}")
         actions = tuple(int(action) for action in json.loads(matches[0].read_text())["actions"])
-        histories.append(dict(seed=seed, actions=actions + (extension,), protected=len(actions)))
-    if sum(len(history["actions"]) for history in histories) != 154:
-        raise ValueError("The required three complete public histories must contain 154 moves.")
+        if not actions:
+            raise ValueError(f"The protected public history for seed {seed} is empty")
+        histories.append(dict(seed=seed, actions=actions + extension, protected=len(actions)))
     return histories
 
 

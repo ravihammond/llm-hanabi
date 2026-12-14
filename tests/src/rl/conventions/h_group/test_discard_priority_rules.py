@@ -6,7 +6,7 @@ from functools import lru_cache
 import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import action_diagnostics, discard_rules
+from rl.conventions.h_group import action_diagnostics, discard_rules, receiver_projection
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import record_support, scenario_support
 from tests.src.rl.hsm_profiler.profiler_generation_test_support import catalogue_for
@@ -42,7 +42,9 @@ def _duplicate_boundary(public_trash):
         literal_positive=scenario.state.literal_positive,
         early_game=jnp.zeros((1, 2), jnp.bool_))
     words = jnp.asarray((1, 32, 1 << target, 1 << 11, 1 << 24), jnp.uint32)
+    # Selected transitions need the same receiver structure before and after.
     ready = state.ready.replace(
+        receiver=receiver_projection.empty(state.ready.support_masks.shape),
         support_masks=state.ready.support_masks.at[0, :, 0].set(words),
         duplicated_masks=state.ready.duplicated_masks.at[0, :, 0, :2].set(
             jnp.asarray((1, 32), jnp.uint32)))
@@ -60,7 +62,7 @@ def test_independent_duplicate_discards_do_not_order_or_block_ordinary_discard(
     Args:
         public_trash: Original ordinary position is Chop or known public Trash.
     """
-    # , both original controls.
+    # Compare duplicate choices with both ordinary Chop and public Trash.
     original, state = _duplicate_boundary(public_trash)
     facts = discard_rules.actor_facts(state, original.authority)
     assert facts.known[0, 0].tolist() == [True, True, public_trash, False, False]
@@ -101,7 +103,7 @@ def test_independent_duplicate_discards_do_not_order_or_block_ordinary_discard(
 @pytest.mark.jax
 def test_mixed_public_trash_and_independent_duplicate_is_expendable():
     """Keep mixed R1/B1 expendability beside a separately ordered public B1."""
-    # 's original mixed support.
+    # Mixed support remains expendable beside the separate public Trash card.
     scenario, original = _duplicate_boundary(True)
     mixed = jnp.uint32(1 | (1 << 20))
     state = original.replace(ready=original.ready.replace(
@@ -122,17 +124,17 @@ def test_mixed_public_trash_and_independent_duplicate_is_expendable():
 @pytest.mark.parametrize("early", (False, True), ids=("later", "early"))
 @pytest.mark.parametrize("kind", (1, 2), ids=("prompt", "finesse"))
 @pytest.mark.parametrize("good_touch", (False, True))
-def test_original_response_priority_keeps_phase_and_good_touch_separate(
+def test_original_responses_keep_discard_phase_and_good_touch_separate(
         early, kind, good_touch):
     """Apply a declared original response without mixing the reason columns.
 
     Args:
         early: Original observer's Early Game phase.
-        kind: Ready Prompt or compulsory Finesse response category.
+        kind: Ready Prompt or Finesse response category.
         good_touch: Independent useful support on that same responder.
     """
-    # 's original 2x2x2 response matrix.
-    # This tests the local priority consumer, not the admission of these facts.
+    # Both response kinds leave ordinary Chop available after Early Game. This
+    # component supplies the response facts independently of clue admission.
     scenario = scenario_support.Scenario(
         2, {0: (0, 5, 10, 15, 20), 1: (4, 9, 14, 19, 21)})
     authority = scenario.authority.replace(
@@ -153,7 +155,7 @@ def test_original_response_priority_keeps_phase_and_good_touch_separate(
     verdict = discard_rules.classify_discards(
         state, authority, actions, jnp.ones((1, 5), jnp.bool_),
         jnp.asarray([True]), jnp.asarray([False]), Topology.standard(2))
-    expected = [[slot == 0 and not early and kind == 1 for slot in range(5)]]
+    expected = [[slot == 0 and not early for slot in range(5)]]
     assert verdict.follows.tolist() == expected
     assert verdict.violations.tolist() == [[not value for value in expected[0]]]
     assert verdict.capacity_overflow.tolist() == [[False] * 5]
@@ -283,9 +285,9 @@ def _genuine_finesse_boundary(chop_response, later):
 @pytest.mark.parametrize(
     "chop_response,later", ((False, False), (False, True), (True, True)),
     ids=("early-unmarked-chop", "later-unmarked-chop", "original-finesse-is-chop"))
-def test_genuine_required_response_blocks_every_discard_and_freezes_selected_verdict(
+def test_genuine_finesse_preserves_discard_rules_and_frozen_selected_verdict(
         chop_response, later):
-    """Keep a publicly admitted duty even when its own position is Chop.
+    """Apply ordinary discard rules beside a publicly admitted Finesse.
 
     Args:
         chop_response: Earlier original cards have received real positive clues.
@@ -301,8 +303,9 @@ def test_genuine_required_response_blocks_every_discard_and_freezes_selected_ver
     assert report.required_finesse_card_ids.tolist() == [[-1, -1, -1, -1, 15]]
     assert report.prioritized_finesse_card_id.tolist() == [15]
     answer = original.evaluate(tuple(range(5)))
-    assert answer.follows.tolist() == [[False] * 5]
-    assert answer.violations.tolist() == [[True] * 5]
+    expected = [later and slot == chop for slot in range(5)]
+    assert answer.follows.tolist() == [expected]
+    assert answer.violations.tolist() == [[not follows for follows in expected]]
     assert answer.capacity_overflow.tolist() == [[False] * 5]
     assert answer.unresolved.tolist() == [[False] * 5]
     assert original.evaluate((9,)).follows.tolist() == [[True]]
@@ -315,13 +318,13 @@ def test_genuine_required_response_blocks_every_discard_and_freezes_selected_ver
     assert facts.known[0, :, chop].tolist() == [False] * 3
 
     # The real selected discard is judged before its reveal and replacement.
-    # A legal refusal cannot retroactively erase the original required duty.
+    # Later learning cannot retroactively change the original discard verdict.
     scenario = copy.copy(original)
     selected = scenario.advance(chop)
     for field in ("follows", "violations", "capacity_overflow", "unresolved"):
         assert getattr(selected, field).tolist() == [getattr(answer, field)[0, chop].item()]
     assert not bool(scenario.state.literal_positive[0, 16])
     assert not bool(jnp.any(scenario.state.clues.play_routes.candidate_ids == 16))
-    # The public nonexpendable Chop ends each observer's phase even though the
-    # frozen Finesse-priority verdict rejects the convention response.
+    # A public nonexpendable Chop ends each observer's opening phase even when
+    # Early Game correctly rejected that first discard before the reveal.
     assert scenario.state.early_game.tolist() == [[False] * 3]

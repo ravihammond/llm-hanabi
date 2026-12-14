@@ -18,6 +18,15 @@ class ObserverBank(NamedTuple):
     accepted: jax.Array
     side_reserved_masks: jax.Array
     side_reserved_dependencies: jax.Array
+    interpreted: jax.Array
+    unresolved_focus_masks: jax.Array
+    belief_retired: jax.Array
+    touch_belief_masks: jax.Array
+    touch_masks: jax.Array
+    touch_strength: jax.Array
+    giver: jax.Array
+    target: jax.Array
+    touched_card_ids: jax.Array
 
 
 def select_bank(bank, game, observer):
@@ -55,8 +64,16 @@ def select_bank(bank, game, observer):
         bank.accepted,
         bank.side_reserved_masks,
         bank.side_reserved_dependencies,
+        bank.interpreted,
+        bank.unresolved_focus_masks,
+        bank.belief_retired,
+        bank.touch_belief_masks,
+        bank.touch_masks,
+        bank.touch_strength,
     )
-    return ObserverBank(bank.count[game][None], *jax.tree.map(select, fields))
+    shared = (bank.giver, bank.target, bank.touched_card_ids)
+    return ObserverBank(bank.count[game][None], *jax.tree.map(select, fields),
+                        *(value[game][None] for value in shared))
 
 
 def select_geometry(geometry, game, observer):
@@ -177,7 +194,8 @@ def map_owners(
     )
 
 
-def project(context, bank, *, diagnostics, include_guarantees, owner_only):
+def project(context, bank, *, diagnostics, include_guarantees, owner_only,
+            include_receivers=False, visible_sources=None):
     """Project every original owner while reading its observer's bank once.
 
     Args:
@@ -189,6 +207,9 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
         include_guarantees: Whether to return shared supplier reservation
             packets.
         owner_only: Whether the numerical output needs only each owner hand.
+        include_receivers: Append rejected-clue beliefs in the same group visit.
+        visible_sources: Optional final source words and dependencies for
+            guarantee qualification, separate from original role sources.
 
     Returns:
         Role and condition fields, plus guarantees when requested.
@@ -200,6 +221,12 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
     hand = cards // owners
     fields = (context.support, context.dependencies,
               *context.inputs, *context.sources)
+    # Extra source evidence reaches only the existing guarantee projection.
+    # Role and diagnostic readers keep their original source packet unchanged.
+    if diagnostics or not include_guarantees:
+        visible_sources = None
+    if visible_sources is not None:
+        fields += visible_sources
     if owner_only:
         targets = jnp.arange(owners)[:, None] * hand + jnp.arange(hand)
         fields += (jnp.broadcast_to(targets[None, None], shape[:-1] + (hand,)),)
@@ -217,8 +244,8 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
             game: Original game index for this worker.
             observer: Actual observer seat whose original records this worker
                 reads.
-            *values: Scope premises, source fields, and optional owner-card
-                positions.
+            *values: Scope premises, original sources, optional visible sources
+                and optional owner-card positions.
 
         Returns:
             Projected fields for every owner of this original observer.
@@ -236,9 +263,8 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
                     layout.
                 evidence: Original-card dependencies aligned with the current
                     support.
-                *premises: Scope inputs, source certificates, and optional
-                    target
-                    positions.
+                *premises: Scope inputs, original source certificates, optional
+                    visible sources and optional target positions.
 
             Returns:
                 The requested role, condition, and optional guarantee fields.
@@ -248,13 +274,15 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only):
             # the same role producer for the requested output profile.
             inputs = scope_records.ScopeInputs(*premises[:13])
             sources = clue_sources.SourceProofs(*premises[13:17])
+            visible = premises[17:19] if visible_sources is not None else None
             indices = jnp.nonzero(
                 inputs.hidden, size=2 * hand, fill_value=cards)[0]
             return scope_records.project_clues(
                 words, evidence, sources, local_bank, 0, 0, inputs,
                 diagnostics=diagnostics, include_guarantees=include_guarantees,
-                target_indices=premises[17] if owner_only else None,
-                closure_indices=indices, geometry=geometry)
+                target_indices=premises[-1] if owner_only else None,
+                closure_indices=indices, geometry=geometry,
+                include_receivers=include_receivers, visible_sources=visible)
 
         return jax.vmap(owner)(support, proof, *values)
 

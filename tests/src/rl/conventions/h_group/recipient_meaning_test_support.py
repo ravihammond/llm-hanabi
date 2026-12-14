@@ -121,11 +121,13 @@ def unknown_one_boundary(color=4):
     scenario = scenario_support.Scenario(
         3, {0: (5, 10, 2, 8, 13), 1: (6, 5 * color, 4, 9, 14),
             2: (3, 16, 12, 17, 22)}, draws=(18, 12, 23, 22, 3))
-    history = (5, 28, 2, 5, 28, 3, 20, 28, 23, 27, 28, 23, 27, 28, 3)
+    # Once the One is established, rank-three fillers could request a new
+    # blind Two. Rank-five fillers leave that unrelated response unrequested.
+    history = (5, 28, 2, 5, 28, 3, 20, 28, 23, 24, 28, 23, 24, 28, 3)
     for turn, action in enumerate(history):
         update = scenario.advance(action)
         assert update.capacity_overflow.tolist() == [False]
-        assert update.unresolved.tolist() == [False]
+        assert update.unresolved.tolist() == [False], (turn, action)
         if turn == 6:
             assert update.follows.tolist() == [True]
             assert update.violations.tolist() == [False]

@@ -6,7 +6,7 @@ import pytest
 from rl.conventions.h_group.hsm_types import CardNoteKind
 from rl.conventions.h_group import records
 from tests.src.rl.conventions.h_group import (
-    deferred_blue_test_support, record_support, response_learning_test_support,
+    retained_blue_test_support, record_support, response_learning_test_support,
     retained_clue_test_support, scenario_support,
 )
 
@@ -15,7 +15,7 @@ def _simplify_response_knowledge(game, scope):
     """Supply a simplified pre-response boundary to the public selected operation.
 
     Args:
-        game: Bob's actual turn after the genuine Blue connection history.
+        game: Actual Bob turn carrying the explicitly supplied Blue relationship.
         scope: Simplify Cathy's model of Bob or Bob's own observer scopes.
     """
     # This is a declared consumer premise, like an operational-status control.
@@ -45,9 +45,9 @@ def test_simplified_response_keeps_public_progress_without_selecting_finesse(sco
     Args:
         scope: Whether the observing model or the actor required simplification.
     """
-    # Bob's original B2 is literally known. In the ordinary history his play
-    # identifies the later B3 supplier; that extra inference requires conventions.
-    game = deferred_blue_test_support.before_blue_two_response()
+    # Bob's original B2 is literally known. The supplied original relationship
+    # could identify his B3; that extra inference still requires conventions.
+    game = retained_blue_test_support.before_blue_two_response()
     group = int(game.state.clues.count[0]) - 1
     assert int(game.state.literal_masks[0, 4]) == 1 << 21
     _simplify_response_knowledge(game, scope)

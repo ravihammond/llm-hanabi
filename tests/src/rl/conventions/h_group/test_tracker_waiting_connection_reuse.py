@@ -19,8 +19,8 @@ def test_one_new_blind_card_fills_each_original_established_chain_gap(missing_ra
     # The same generic producer preserves the source's literal/old-Play inputs
     # and obtains Green1 from an actual play, never a fabricated public stack.
     game, action, original = waiting_connection_test_support.level_one_gap(missing_rank)
-    assert original == 7
-    assert assertion_support.card_location(game.state, original) == (1, 3)
+    assert original == 15
+    assert assertion_support.card_location(game.state, original) == (3, 3)
     assert not bool(game.state.literal_positive[0, original])
     preview, diagnostic = clue_rule_test_support.inspect_clue(game, action)
     assert preview.follows.tolist() == [True]
@@ -33,12 +33,22 @@ def test_one_new_blind_card_fills_each_original_established_chain_gap(missing_ra
     assert selected.capacity_overflow.tolist() == selected.unresolved.tolist() == [False]
     for name in ("follows", "violations", "capacity_overflow", "unresolved"):
         assert getattr(selected, name).tolist() == getattr(preview, name).tolist()
-    assert assertion_support.card_location(game.state, original) == (1, 3)
+    assert assertion_support.card_location(game.state, original) == (3, 3)
     inspected = game.inspect_cards()
     assert bool(inspected.complete.card_notes.all())
     expected = 1 << (missing_rank + 9)
-    assert int(inspected.card_note_masks[0, 1, 3, CardNoteKind.FINESSE]) == expected
-    assert int(inspected.ready_masks[0, 1, 3, 2]) == (expected if missing_rank == 2 else 0)
+    assert int(game.state.ready.role_masks[0, 3, 3, 3, 2]) == expected
+    assert int(game.state.ready.ready_masks[0, 3, 3, 3, 2]) == (
+        expected if missing_rank == 2 else 0)
+    # Bob sees the immediate window before his own hidden position is excluded.
+    # Donald can see that card's actual B2, so his own duty is already definite.
+    observed = 0 if missing_rank == 2 else expected
+    assert int(inspected.card_note_masks[0, 3, 3, CardNoteKind.FINESSE]) == observed
+    assert int(inspected.ready_masks[0, 3, 3, 2]) == 0
+    if missing_rank == 2:
+        conditional = inspected.conditional_finesses
+        assert bool(((conditional.card_ids == original) & (conditional.blocker_card_ids == 7)
+                     & (conditional.identity_masks == expected)).any())
 
 
 @pytest.mark.jax

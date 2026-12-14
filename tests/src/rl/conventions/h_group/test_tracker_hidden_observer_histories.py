@@ -126,43 +126,43 @@ def test_donalds_same_visible_waits_cannot_reveal_his_hidden_red_or_yellow_one()
 @pytest.mark.jax
 def test_cathys_hidden_white_or_blue_three_preserves_the_same_original_blue_inference():
     """Keep Cathy's full conclusions equal under both original W3/B3 controls."""
-    # Source deferred_finesse300 swaps only Cathy's untouched original11 with
-    # an undrawn copy. Real preparation earns known B1/B2 before the same4/46/4.
+    # Swap only Cathy's untouched original11 with an undrawn copy. Bob's real
+    # B2 precedes Emily's blind B3 before Alice returns to her original B4.
     observations = []
     for identity in (17, 22):
-        game = deferred_blue_test_support.established_blue_three(
-            cathy_identity=identity, focus_action=46, emily_replacement=2,
-            expected_minimum_value=identity == 17)
+        game, originals = deferred_blue_test_support.blue_three_before_intervening_observers(
+            cathy_identity=identity, mark_observers=False)
         assert int(game.authority.cur_player_idx[0].argmax()) == 2
         assert int(game.state.hand_card_ids[0, 2, 3]) == 11
         assert int(game.authority.player_hands[0, 2, 3].argmax()) == identity
         assert int(game.state.literal_masks[0, 11]) == (1 << 25) - 1
         assert not bool(game.state.literal_positive[0, 11])
-        assert int(game.state.hand_card_ids[0, 1, 2]) == 21
-        assert int(game.state.hand_card_ids[0, 4, 2]) == 20
-        assert int(game.authority.player_hands[0, 4, 2].argmax()) == 2
-        # Alice can see the second B3, so her incoming group7 legitimately
-        # keeps a conditional window instead of a concrete minimum-value route.
-        group = int(game.state.clues.count[0]) - 1
-        assert group == 7
+        assert int(game.state.hand_card_ids[0, 4, 3]) == originals.blind
+        # Alice sees the extra B3 only in its physical counterfactual. Cathy's
+        # own hidden scope must retain the same conditional window in both.
         routes = game.state.clues.play_routes
+        matching = (routes.stage_identity_masks[0, 0] == 1 << 22)
+        matching &= routes.alive[0, 0, ..., None] & (routes.stage_roles[0, 0] == 3)
+        matching = matching.any(axis=(-1, -2))
+        matching &= game.state.clues.focus_card_ids[0, 0] == originals.focus
+        group = matching.tolist().index(True)
         stages = routes.stage_identity_masks[0, 0, group] == 1 << 22
-        originals = routes.candidate_ids[0, 0, group]
+        candidates = routes.candidate_ids[0, 0, group]
         assert bool((stages & routes.conditional[0, 0, group]).any()) is (identity == 22)
-        assert bool((stages[..., None] & (originals == 21)).any())
-        assert bool((stages[..., None] & (originals == 11)).any()) is (identity == 22)
+        assert bool((stages[..., None] & (candidates == 20)).any())
+        assert bool((stages[..., None] & (candidates == 11)).any()) is (identity == 22)
 
-        # Cathy sees Bob's same original B3 response. Canonical card reports
-        # and her actual Rank5 clue must agree without reading her hidden face.
-        _assert_clue_geometry(game, 37, (2, 4, 1, 4, [18]))
-        verdict, diagnostic = clue_rule_test_support.inspect_clue(game, 37)
+        # Playing another owner's B2 does not choose Emily's B3 for Cathy.
+        # Canonical notes and the actual clue verdict cannot read her hidden face.
+        _assert_clue_geometry(game, 31, (2, 3, 1, 3, [12, 13, 14, 15]))
+        verdict, diagnostic = clue_rule_test_support.inspect_clue(game, 31)
         assert verdict.capacity_overflow.tolist() == verdict.unresolved.tolist() == [False]
         profile = _profile_actual_card_requests(game)
         evidence = profile.evidence
         assert bool(evidence.completeness.boundary.card_notes.all())
         assert bool(evidence.completeness.boundary.ready.all())
-        assert int(evidence.card_note_masks[0, 1, 2, CardNoteKind.FINESSE]) == 1 << 22
-        assert int(evidence.ready_masks[0, 1, 2, 2]) == 1 << 22
+        assert int(evidence.card_note_masks[0, 4, 3, CardNoteKind.FINESSE]) == 0
+        assert int(evidence.ready_masks[0, 4, 3, 2]) == 0
         assert not bool(profile.result.capacity_overflow.any())
         assert not bool(profile.result.unresolved.any())
         observations.append((evidence.card_note_masks.tolist(), evidence.ready_masks.tolist(),

@@ -206,8 +206,9 @@ def test_finesse_display_separates_waiting_and_ready_meanings(
     assert ("\n  Clued ✓\n" in output) == literal_clued
     assert "Clued ✗" not in output
     assert "State:" not in output
-    assert "Required Finesse: Card 3 (ID 15)" in output
-    assert "Prioritized Finesse: Card 3 (ID 15)" in output
+    assert "Ready Finesse: Card 3 (ID 15)" in output
+    assert "First Finesse in response order: Card 3 (ID 15)" in output
+    assert "Required Finesse:" not in output
     assert snapshot == original
 
 
@@ -245,6 +246,6 @@ def test_waiting_finesse_formats_only_the_supplied_evidence_stage() -> None:
     assert "\n  Finesse: G3\n" in established_text
     assert "Conditional Finesse: G3" not in established_text
     assert "Ready Finesse: G3" not in established_text
-    assert "Required Finesse: none" in established_text
-    assert "Prioritized Finesse:" not in established_text
+    assert "Ready Finesse: none" in established_text
+    assert "First Finesse in response order:" not in established_text
     assert profiler_notes.format_card_note(waiting_card) == "[f][g3]"

@@ -9,6 +9,7 @@ from . import (
     duplicates,
     lane_closure,
     lane_stages,
+    prompt_waits,
     provenance,
     record_geometry,
     support_rules,
@@ -65,7 +66,7 @@ def current_positions(cards):
 
 
 def candidate_positions(
-    route, stage, cards, consumed, lookup=None, geometry=None
+    route, stage, cards, consumed, lookup=None, geometry=None, *, focus_id
 ):
     """Locate surviving original candidates without admitting replacement cards.
 
@@ -80,29 +81,34 @@ def candidate_positions(
             absent.
         geometry: Optional prepared candidate positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
-        Current candidate positions and flags after presence, cursor and
-        consumption checks.
+        Current candidate positions and identity-supporting membership after
+        original presence, response policy and consumption checks.
     """
 
     # Original position, enabled membership and current occupancy all matter.
     if geometry is not None:
-        return record_geometry.candidates(geometry, stage, consumed)
-    original = route.candidate_ids[stage]
-    if lookup is None:
-        lookup = current_positions(cards)
-    indexed = lookup[jnp.maximum(original, 0)]
-    positions = jnp.maximum(indexed - 1, 0)
-    order = jnp.arange(original.shape[0])
-    enabled = ((route.candidate_enabled[stage] >> order) & 1) != 0
-    valid = (
-        enabled
-        & (order >= route.cursor[stage])
-        & (original >= 0)
-        & (indexed > 0)
-    )
-    return positions, valid & ~consumed[positions]
+        positions, valid = record_geometry.candidates(geometry, stage, consumed)
+        retry = (geometry.flags[stage] & record_geometry.FOCUS_FALLBACK_FLAG) != 0
+    else:
+        original = route.candidate_ids[stage]
+        if lookup is None:
+            lookup = current_positions(cards)
+        indexed = lookup[jnp.maximum(original, 0)]
+        positions = jnp.maximum(indexed - 1, 0)
+        order = jnp.arange(original.shape[0])
+        enabled = ((route.candidate_enabled[stage] >> order) & 1) != 0
+        valid = enabled & (original >= 0) & (indexed > 0) & ~consumed[positions]
+        retry = record_geometry.has_enabled_focus_fallback(
+            original, route.candidate_enabled[stage], route.stage_roles[stage],
+            route.conditional[stage], focus_id)
+
+    # Only a lower focus fallback keeps earlier suppliers in identity reasoning.
+    # Other conditional windows still follow their original response cursor.
+    cursor = jnp.where(retry, 0, route.cursor[stage])
+    return positions, record_geometry.response_membership(valid, cursor)
 
 
 def advance_prefix_ranks(playable, safe):
@@ -124,7 +130,8 @@ def advance_prefix_ranks(playable, safe):
     return remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
 
 
-def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
+def _prompt_prefix(domains, positions, valid, mask, playable, enabled,
+                   wait_masks=None, wait_sources=0):
     """Constrain each certainly attempted original Prompt to a safe response.
 
     Args:
@@ -137,6 +144,8 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
         playable: Packed identities currently available for a safe response.
         enabled: Whether this stage currently requires the ordered Prompt
             attempt.
+        wait_masks: Outside predecessors permitted for these original attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Restricted card domains, advanced playable identities and prefix
@@ -165,13 +174,15 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
         # An earlier-stage supplier was removed from valid before this prefix.
         words, pending, available, possible = current
         attempt = enabled & pending & valid[index]
-        safe = words[index] & (available | mask)
+        wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
+        safe, future, wait_valid = prompt_waits.attempt(
+            words[index], mask, available, wait, wait_sources)
         words = jnp.where(
             attempt & (positions == positions[index]), safe, words
         )
-        possible &= ~attempt | (safe != 0)
+        possible &= ~attempt | ((safe != 0) & wait_valid)
         found = (safe & mask) != 0
-        advanced = advance_prefix_ranks(available, safe)
+        advanced = advance_prefix_ranks(future, safe)
         # An ambiguous first card may be a safe incidental play when a later
         # original can supply the required rank. Retain those possible advances
         # without choosing or multiplying complete interpretations.
@@ -199,7 +210,8 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled):
     return domains & narrowed, result[2], result[3]
 
 
-def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
+def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None,
+           *, focus_id):
     """Meet one original supplier disjunction and retain its ordered progress.
 
     Args:
@@ -214,24 +226,26 @@ def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
             absent.
         geometry: Optional prepared candidate positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Updated domains, compatibility, certificate flag, consumed cards and
         playable word.
     """
 
-    # Public completion still needs an original supplier certificate. A removed
-    # original can supply that certificate through its actual public identity.
+    # Public completion normally retains the original supplier requirement.
+    # A proved correction releases it without certifying an original supplier.
     domains, possible, certified, consumed, playable = current
     mask = route.stage_identity_masks[stage]
     active = route.stage_roles[stage] != 0
     positions, valid = candidate_positions(
-        route, stage, cards, consumed, lookup, geometry
+        route, stage, cards, consumed, lookup, geometry, focus_id=focus_id
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
     domains, playable, prefix_possible = _prompt_prefix(
-        domains, positions, valid, mask, playable, prompt
+        domains, positions, valid, mask, playable, prompt,
+        *prompt_waits.stage(geometry, stage),
     )
     valid &= (domains[positions] & mask) != 0
     # Another copy can have completed the public rank first. Revealing the
@@ -419,7 +433,8 @@ def _play_restrictions(
 
         # Separate stages never form combinations with any other clue's lanes.
         return _stage(
-            route, index, cards, revealed, current, lookup, candidate_geometry
+            route, index, cards, revealed, current, lookup, candidate_geometry,
+            focus_id=focus_id,
         )
 
     domains, possible, certified, _, _ = jax.lax.fori_loop(

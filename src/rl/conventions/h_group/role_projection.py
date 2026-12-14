@@ -3,13 +3,33 @@
 
 """Read named duties from each clue without combining independent clues."""
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, support_lanes
+from . import duplicates, hsm_types, provenance, record_geometry, support_lanes
 
 
-def _original_candidates(routes, card_ids, readers, geometry=None):
+class CandidateRows(NamedTuple):
+    """Share original compatibility without weakening role qualification.
+
+    Attributes:
+        valid: Candidates qualified for active roles and supplier guarantees.
+        positions: Current card positions for the original candidates.
+        compatible: Original response membership before role qualification.
+        original: Compatible enabled originals, including passed opportunities.
+    """
+
+    valid: jax.Array
+    positions: jax.Array
+    compatible: jax.Array
+    original: jax.Array
+
+
+def _original_candidates(
+    routes, card_ids, readers, geometry=None, target_indices=None, *, include_original=False
+):
     """Match original enabled positions against the requested reader domains.
 
     Args:
@@ -18,22 +38,31 @@ def _original_candidates(routes, card_ids, readers, geometry=None):
         readers: Reader identity words per alternative and stage [L, S, C].
         geometry: Optional prepared positions and flags for this original
             record.
+        target_indices: Optional current-card positions whose membership is
+            requested; candidate readers still use the complete scope.
+        include_original: Also return compatibility before the response cursor.
 
     Returns:
-        Membership, compatible original flags and their current card positions.
+        Membership, response flags, positions and optionally original compatibility.
     """
-    # Current hand positions locate original cards without granting membership
-    # to a replacement. A passed or explicitly disabled original stays excluded.
+    # Current hand positions locate enabled originals. A replacement never
+    # inherits membership, and only the remaining window can respond now.
     ids = routes.candidate_ids
     if geometry is not None:
         ids = ids[..., : geometry.routes.positions.shape[-1]]
-    membership = (ids[..., None] == card_ids) & (ids[..., None] >= 0)
+    # Prepared positions already locate originals. Only the generic path needs
+    # every card to find them before returning the requested owner membership.
+    requested = (card_ids if geometry is None or target_indices is None
+                 else card_ids[target_indices])
+    membership = (ids[..., None] == requested) & (ids[..., None] >= 0)
     if geometry is None:
         positions = jnp.argmax(membership, axis=-1)
         present = jnp.any(membership, axis=-1)
         position = jnp.arange(ids.shape[-1])
         enabled = ((routes.candidate_enabled[..., None] >> position) & 1) != 0
-        valid = enabled & (position >= routes.cursor[..., None]) & present
+        valid = enabled & present
+        if target_indices is not None:
+            membership = membership[..., target_indices]
     else:
         positions = geometry.routes.positions.astype(jnp.int32)
         valid = (
@@ -45,10 +74,15 @@ def _original_candidates(routes, card_ids, readers, geometry=None):
         readers, positions, -1, mode="promise_in_bounds"
     )
     valid &= (allowed & routes.stage_identity_masks[..., None]) != 0
-    return membership, valid, positions
+    responding = record_geometry.response_membership(valid, routes.cursor)
+    if include_original:
+        return membership, responding, positions, valid
+    return membership, responding, positions
 
 
-def _candidate_rows(routes, card_ids, domains, windows, geometry=None):
+def _candidate_rows(
+    routes, card_ids, domains, windows, geometry=None, target_indices=None
+):
     """Read compatible original candidates in their retained response order.
 
     Args:
@@ -58,26 +92,31 @@ def _candidate_rows(routes, card_ids, domains, windows, geometry=None):
         windows: Original reader domains for conditional windows [L, C].
         geometry: Optional prepared positions and flags for this original
             record.
+        target_indices: Optional current-card positions whose membership is
+            requested; compatibility still uses every original candidate.
 
     Returns:
-        Membership, validity, domains and original candidate positions.
+        Membership, role validity, domains and the shared candidate packet.
     """
     # A replacement draw can never equal an original candidate ID. Conditional
     # windows read their original possibilities before local lane restrictions.
     readers = jnp.where(
         routes.conditional[..., None], windows[:, None], domains[:, None]
     )
-    membership, valid, positions = _original_candidates(
-        routes, card_ids, readers, geometry
+    membership, compatible, positions, original = _original_candidates(
+        routes, card_ids, readers, geometry, target_indices, include_original=True
     )
-    one_candidate = jnp.sum(valid, axis=-1) == 1
-    valid &= ~routes.conditional[..., None] | one_candidate[..., None]
+    # A conditional note still needs the whole original window. Only roles
+    # require that this window has narrowed to a single responding candidate.
+    one_candidate = jnp.sum(compatible, axis=-1) == 1
+    valid = compatible & (~routes.conditional[..., None] | one_candidate[..., None])
     active = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
     valid &= active[..., None]
     candidate_domains = jnp.take_along_axis(
         domains[:, None], positions, -1, mode="promise_in_bounds"
     )
-    return membership, valid, candidate_domains, positions
+    return (membership, valid, candidate_domains,
+            CandidateRows(valid, positions, compatible, original))
 
 
 def _stage_words(
@@ -109,16 +148,11 @@ def _stage_words(
     """
     # Waiting stages retain a role, but only the first pending stage can demand
     # the next response. Candidate order stays the original order from the clue.
-    membership, valid, candidate_domains, positions = _candidate_rows(
-        routes, card_ids, domains, windows, geometry
+    membership, valid, candidate_domains, candidates = _candidate_rows(
+        routes, card_ids, domains, windows, geometry, target_indices
     )
     output_cards = (
         card_ids if target_indices is None else card_ids[target_indices]
-    )
-    membership = (
-        membership
-        if target_indices is None
-        else membership[..., target_indices]
     )
     active = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
     stage_count = active.shape[-1]
@@ -146,7 +180,7 @@ def _stage_words(
     ready_words = provenance.union(
         jnp.where(responding, (mask & playable)[..., None], 0), 1
     )
-    return role_words, ready_words, current, (valid, positions)
+    return role_words, ready_words, current, candidates
 
 
 def _save_words(saves, focus):
@@ -197,7 +231,8 @@ def _group_rows(
             record.
 
     Returns:
-        Role/response rows and the already-read original candidate packet.
+        Role/response rows, the already-read original candidate packet, and
+        each Play interpretation's first pending stage.
     """
     # A row describes only its own prescription. The consumer decides whether
     # that row establishes a shared duty or supplies a certified display witness.
@@ -239,7 +274,7 @@ def _group_rows(
     save_roles, save_ready = _save_words(saves, focus)
     row_roles = jnp.concatenate((row_roles, save_roles), axis=0)
     row_ready = jnp.concatenate((row_ready, save_ready), axis=0)
-    return row_roles, row_ready, candidates
+    return row_roles, row_ready, candidates, stage
 
 
 def _reduce_laws(row_roles, row_ready, focus, support, domains, possible):
@@ -275,6 +310,81 @@ def _reduce_laws(row_roles, row_ready, focus, support, domains, possible):
     roles = jnp.where(focus[:, None], focus_roles, roles)
     any_lane = jnp.any(possible)
     return jnp.where(any_lane, roles, 0), jnp.where(any_lane, ready, 0)
+
+
+def _conditional_focus_waits(routes, ready, focus, possible, stage):
+    """Recognize higher readings paired with an actually ready lower fallback.
+
+    Args:
+        routes: Original Play interpretations and their response progress.
+        ready: Currently playable focus words for each Play interpretation.
+        focus: Current cards belonging to this original held focus.
+        possible: Surviving Play interpretation flags.
+        stage: Already-computed first pending stage for each Play interpretation.
+
+    Returns:
+        Higher conditional-Finesse readings whose lower fallback permits play.
+    """
+    # The shared stage and immutable record label preserve the original pairing.
+    # A finished route's end sentinel selects no stage and supplies no fallback.
+    stage_count = routes.stage_roles.shape[-1]
+    current = jnp.arange(stage_count) == stage[:, None]
+    conditional = current & (routes.stage_roles == 3) & routes.conditional
+    required = provenance.union(jnp.where(conditional, routes.stage_identity_masks, 0), -1)
+    qualified = possible & ~routes.retired & routes.evidence_allowed & (required != 0)
+    responding = provenance.union(jnp.where(focus[None], ready, 0), -1)
+    lower = qualified & (routes.identity_masks == required) & ((responding & required) != 0)
+
+    # Five record labels and four stages fit in one word. A keyed union avoids
+    # comparing every lower reading with every higher reading or adding storage.
+    labels = routes.record_ids.astype(jnp.int32)
+    key = jnp.minimum(labels * stage_count + stage, 31).astype(jnp.uint32)
+    bit = jnp.uint32(1) << key
+    paired = provenance.union(jnp.where(lower, bit, 0), 0)
+    higher = routes.identity_masks != required
+    return qualified & higher & ((paired & bit) != 0)
+
+
+def focus_play_facts(
+    routes, saves, row_ready, focus, domains, possible, playable, stage
+):
+    """Separate optional waits from the existing focus readiness test.
+
+    Args:
+        routes: Original Play interpretations and their response progress.
+        saves: Original Save interpretations and their role retirement.
+        row_ready: Already-computed readiness for each original interpretation.
+        focus: Current cards belonging to the original held focus.
+        domains: Supported identity words in each local interpretation.
+        possible: Surviving original interpretation flags.
+        playable: Currently playable public identity word.
+        stage: Already-computed first pending stage for each Play interpretation.
+
+    Returns:
+        Ready, blocking, and optional waiting words for this focus group.
+    """
+    # Original rows still decide readiness, including conditional windows. A
+    # paired higher Finesse may wait without erasing the ready lower identity.
+    no_save = jnp.zeros_like(saves.alive)
+    active_play = jnp.concatenate((~routes.retired, no_save))
+    pending = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
+    ready = domains & jnp.where(active_play[:, None], row_ready[..., 0] & playable, 0)
+    count = routes.identities.shape[0]
+    retry = _conditional_focus_waits(
+        routes, ready[:count], focus, possible[:count], stage)
+    waiting = jnp.concatenate(((jnp.any(pending, -1) | retry) & ~routes.retired, no_save))
+    # Split the same unready identities once into optional and blocking waits.
+    unready = domains & ~ready
+    optional = jnp.where(waiting[:, None], unready, 0)
+    blocked = jnp.where(waiting[:, None], 0, unready)
+
+    # Retired readings still counter readiness inside the current group. An
+    # entirely superseded group contributes nothing to its replacement's facts.
+    current = jnp.any(routes.alive & ~routes.retired) | jnp.any(saves.alive & ~saves.retired)
+    included = possible[:, None] & focus[None] & current
+    words = (provenance.union(jnp.where(included, masks, 0), 0)
+             for masks in (ready, blocked, optional))
+    return hsm_types.FocusPlayFacts(*words)
 
 
 def _laws_from_rows(rows, focus, support, domains, possible):
@@ -483,7 +593,9 @@ def group_condition_words(
     return jnp.where(existing, (support & ~dead)[:, None] & ~bad, 0)
 
 
-def _condition_pairs(routes, focus_id, card_ids, windows, geometry=None):
+def _condition_pairs(
+    routes, focus_id, card_ids, windows, geometry=None, candidate_rows=None
+):
     """Return each original stage's target, nearest blocker and identity word.
 
     Args:
@@ -494,6 +606,7 @@ def _condition_pairs(routes, focus_id, card_ids, windows, geometry=None):
         windows: Original conditional-window words for each local alternative.
         geometry: Optional original group geometry with complete membership
             flags.
+        candidate_rows: Optional original compatibility already read for roles.
 
     Returns:
         Current target/blocker positions and the active identity word per
@@ -504,24 +617,25 @@ def _condition_pairs(routes, focus_id, card_ids, windows, geometry=None):
     if geometry is not None:
         original = original[..., : geometry.routes.positions.shape[-1]]
     positions = jnp.arange(original.shape[-1])
-    if geometry is None:
-        lookup = support_lanes.current_positions(card_ids)
-        indexed = lookup[jnp.maximum(original, 0)]
-        current = jnp.maximum(indexed - 1, 0)
-        enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
-        valid = (
-            enabled
-            & (positions >= routes.cursor[..., None])
-            & (indexed > 0)
-            & (original >= 0)
-        )
+    if candidate_rows is not None and geometry is not None:
+        # Conditional stages share the same window readers as the role pass.
+        # Keep its raw membership; singleton filtering would erase these pairs.
+        current, valid = candidate_rows.positions, candidate_rows.compatible
     else:
-        current = geometry.routes.positions.astype(jnp.int32)
-        valid = ((geometry.routes.flags[..., None] >> positions) & 1) != 0
-    readers = jnp.take_along_axis(
-        windows[:, None], current, -1, mode="promise_in_bounds"
-    )
-    valid &= (readers & routes.stage_identity_masks[..., None]) != 0
+        if geometry is None:
+            lookup = support_lanes.current_positions(card_ids)
+            indexed = lookup[jnp.maximum(original, 0)]
+            current = jnp.maximum(indexed - 1, 0)
+            enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
+            valid = enabled & (indexed > 0) & (original >= 0)
+        else:
+            current = geometry.routes.positions.astype(jnp.int32)
+            valid = ((geometry.routes.flags[..., None] >> positions) & 1) != 0
+        valid = record_geometry.response_membership(valid, routes.cursor)
+        readers = jnp.take_along_axis(
+            windows[:, None], current, -1, mode="promise_in_bounds"
+        )
+        valid &= (readers & routes.stage_identity_masks[..., None]) != 0
     last = jnp.max(jnp.where(valid, positions, -1), axis=-1)
     previous = jnp.max(
         jnp.where(valid & (positions < last[..., None]), positions, -1), axis=-1
@@ -556,6 +670,7 @@ def group_conditions(
     dead,
     target_indices=None,
     geometry=None,
+    candidate_rows=None,
 ):
     """Reduce complete original pairs to the compact training condition flags.
 
@@ -573,6 +688,7 @@ def group_conditions(
             requested.
         geometry: Optional prepared positions and flags for this original
             record.
+        candidate_rows: Optional original compatibility shared by the role pass.
 
     Returns:
         Boolean condition flags for requested targets, or all current cards
@@ -582,7 +698,7 @@ def group_conditions(
     # same pair across all alternatives before projecting target existence.
     count = routes.identities.shape[0]
     target, blocker, stage_words = _condition_pairs(
-        routes, focus_id, card_ids, windows[:count], geometry
+        routes, focus_id, card_ids, windows[:count], geometry, candidate_rows
     )
     targets, blockers = target.reshape(-1), blocker.reshape(-1)
     same = (target[..., None] == targets) & (blocker[..., None] == blockers)
@@ -628,16 +744,18 @@ def finish(roles, ready, support, good_touch, playable, dead):
     return roles, ready.at[..., 0].set(ready[..., 0] | extra)
 
 
-def _group_supplier_inputs(proof, sources, scope):
+def _group_supplier_inputs(proof, sources, scope, visible_sources=None):
     """Prepare original qualification once before visiting the clue groups.
 
     Args:
         proof: Existing semantic reader dependencies.
         sources: Independent original and imported SELF source certificates.
         scope: Immutable masked scope inputs.
+        visible_sources: Final supplier words and dependencies available to
+            duplication, including observed Finesses and visible clue marks.
 
     Returns:
-        Known/useful/playable words, proof, eligible pooled sources and readers.
+        Supplier qualifications, readers, and independently covered visible cards.
     """
     # The group loop gathers these existing card facts without qualifying the
     # same originals repeatedly or using a conditional lane's own identity pin.
@@ -666,7 +784,14 @@ def _group_supplier_inputs(proof, sources, scope):
     )
     readers |= footprint
     readers |= jnp.where(~scope.hidden[:, None], scope.bits, 0)
-    return known, promised, playable, readers, pooled, footprint
+    # A visible source already eligible for duplication has spent its copy
+    # outside the hidden capacity. Keep its evidence for the group to compare.
+    masks, dependencies = ((pooled, sources.dependencies) if visible_sources is None
+                           else visible_sources)
+    covered = known | jnp.where(duplicates.singleton(masks), masks, 0)
+    visible = jnp.where(scope.hidden, 0, covered & scope.ground)
+    dependencies = jnp.where((known != 0)[:, None], 0, dependencies)
+    return known, promised, playable, readers, pooled, footprint, visible, dependencies
 
 
 def _group_readers(routes, focus, readers, scope, geometry):
@@ -699,6 +824,44 @@ def _group_readers(routes, focus, readers, scope, geometry):
     return originals | provenance.union(jnp.where(read[:, None], readers, 0), 0)
 
 
+def _fallback_prerequisites(routes, focus, active, possible, geometry, candidates,
+                            visible):
+    """Read ranks supplied by a surviving higher Finesse with a focus fallback.
+
+    Args:
+        routes: Original Play readings for this clue.
+        focus: Original focus card ID.
+        active: Live, unfinished stages with a useful singleton prerequisite.
+        possible: Accepted, currently compatible Play and Save readings.
+        geometry: Prepared original membership, or None for native records.
+        candidates: Already gathered original stage membership and positions.
+        visible: Independent visible sources usable by every target outside this proof.
+
+    Returns:
+        One word per Play reading containing its qualifying prerequisite ranks.
+    """
+    # A compatible unfinished stage already has a matching original supplier.
+    # The identity check includes passed suppliers while its fallback is enabled.
+    if geometry is None:
+        fallback = record_geometry.has_enabled_focus_fallback(
+            routes.candidate_ids, routes.candidate_enabled, routes.stage_roles,
+            routes.conditional, focus)
+    else:
+        fallback = (geometry.routes.flags & record_geometry.FOCUS_FALLBACK_FLAG) != 0
+
+    # Only a higher reading accounts for the rank through another card. The
+    # lower reading already accounts for it through the focus itself.
+    required = routes.stage_identity_masks
+    higher = required < routes.identity_masks[:, None]
+    admitted = possible[:routes.identities.shape[0]] & routes.evidence_allowed
+    # If this original window can use a visible copy already credited by
+    # duplication, charging the same promise to hidden capacity would spend it twice.
+    supplied = (visible[candidates.positions] & required[..., None]) != 0
+    covered = jnp.any(candidates.original & supplied, axis=-1)
+    qualifies = active & higher & fallback & admitted[:, None] & ~covered
+    return provenance.union(jnp.where(qualifies, required, 0), axis=-1)
+
+
 def _group_guarantee(
     routes, saves, focus, possible, candidate_rows, qualified_inputs,
     scope, geometry=None):
@@ -709,7 +872,7 @@ def _group_guarantee(
         saves: Existing five stage-free Save alternatives.
         focus: Original stable focus ID.
         possible: Already-computed current ten-lane compatibility and acceptance.
-        candidate_rows: Original candidate validity and current card positions.
+        candidate_rows: Shared candidate packet retaining filtered role validity.
         qualified_inputs: Original qualifications prepared once per scope.
         scope: Current original unary, visibility and public-copy inputs.
         geometry: Optional original group geometry retaining every supplier
@@ -721,8 +884,8 @@ def _group_guarantee(
     # Use the existing source qualifier. A known or accepted all-live original
     # may qualify a conditioned supplier; an unknown Finesse never qualifies
     # merely because its own lane pins the desired identity.
-    valid, positions = candidate_rows
-    known, promised, playable, readers, pooled, footprint = qualified_inputs
+    valid, positions = candidate_rows.valid, candidate_rows.positions
+    known, promised, playable, readers, pooled, footprint, visible, dependencies = qualified_inputs
     full = jnp.uint32((1 << 25) - 1)
     focus_here = (scope.cards == focus) & (focus >= 0)
     required = routes.stage_identity_masks
@@ -742,7 +905,15 @@ def _group_guarantee(
     active &= focus_here.any()
     active &= (required & scope.dead) == 0
     guaranteed = active & valid.any(-1) & jnp.all(~valid | qualified, -1)
-    stages = provenance.union(jnp.where(guaranteed, required, 0), -1)
+    evidence = _group_readers(routes, focus, readers, scope, geometry)
+    members = provenance.intersects(scope.bits, evidence) & (scope.cards >= 0)
+    all_hidden = ~jnp.any(members & ~scope.hidden)
+    stages = provenance.union(jnp.where(guaranteed & all_hidden, required, 0), -1)
+    # A visible proof can stand in for this group only when it is independent
+    # of every outside target that would have been allowed to use the group.
+    visible = jnp.where(provenance.intersects(dependencies, ~evidence), 0, visible)
+    fallback = _fallback_prerequisites(
+        routes, focus, active, possible, geometry, candidate_rows, visible)
 
     # Retired, removed and compatible Save meanings remain counterexamples.
     # A live current focus supplies only its own identity in its own lane.
@@ -754,16 +925,16 @@ def _group_guarantee(
     )
     # Keep an unqualified lane in the universal check with no useful-copy
     # claim. Its possible focus meaning alone does not reserve a physical copy.
-    play_words = jnp.where(routes.evidence_allowed, stages | play_focus, 0)
+    play_words = jnp.where(routes.evidence_allowed, stages | fallback | play_focus, 0)
     words = jnp.concatenate((play_words, save_focus)) & ~scope.dead
     common = jax.lax.reduce(
         jnp.where(possible, words, full), full, jax.lax.bitwise_and, (0,)
     )
     common = jnp.where(possible.any(), common, jnp.uint32(0))
 
-    evidence = _group_readers(routes, focus, readers, scope, geometry)
-    members = provenance.intersects(scope.bits, evidence) & (scope.cards >= 0)
-    common = jnp.where(jnp.any(members & ~scope.hidden), 0, common)
+    # With visible readers, only the fallback's own rank may cross this
+    # boundary. Every possible reading still had to account for it above.
+    common &= jnp.where(all_hidden, full, provenance.union(fallback, axis=0))
     return common, evidence
 
 

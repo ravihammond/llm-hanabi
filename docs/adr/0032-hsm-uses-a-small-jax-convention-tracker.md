@@ -1,6 +1,7 @@
 ---
 status: accepted
 amends:
+  - "0021"
   - "0025"
   - "0026"
   - "0027"
@@ -86,11 +87,146 @@ classification and response learning, but never physical matching, mandatory
 useful-copy counts or hidden supplier certificates. Named meanings remain
 independent: a duplicate can retain its Play, Prompt or Finesse meaning.
 
+Game-legal rejected clues can also retain compatible interpretations under
+`interpreted`; `accepted` remains the factual-evidence gate. One small receiver
+overlay is reduced during the existing final group projection, outside the four
+deduction rounds. It retains current focus meanings and independent side
+beliefs as ordinary identity sets. A shared decision accessor supplies perceived support,
+Good Touch, protection and readiness to action rules and canonical inspection.
+It never supplies matching restrictions, supplier certificates or copy guarantees.
+
+For a surviving replacement focus, that accessor selects the receiver's current
+Five, Two and Critical Save roles instead of combining them with earlier factual
+Save roles. Use the final filtered focus domain, so a withdrawn interpretation
+falls back to the original factual Saves. Keep any Play/Save overlap supplied by
+the replacement itself. Independent Play, Prompt and Finesse duties retain their
+existing merge and readiness rules; original records and supplier evidence are
+unchanged. The selection uses the existing card arrays without another pass.
+
+Named focus positivity follows the current original routes rather than an
+unconditional touch-history union. Corrections release unanimous perceived
+reservations without erasing side history. One public singleton-count reduction
+withdraws inconsistent rejected promises locally; it is not another propagation
+pass. Candidate literals filter the existing overlay against already-computed
+Grounded support, without another chronological traversal or matching job.
+Unsupported connection geometry supplies no new named meaning or speculative
+response priority. Coherent retained connections continue through the existing
+readiness rules. Conflicting rejected promises withdraw their dependent
+permissions and reservations locally, preserving independent side knowledge and
+older duties. Empty conventional interpretations use independent support or the
+already-computed Grounded fallback; they do not make action decisions incomplete.
+The existing final lane projection also checks rejected interpretations against
+Grounded possibilities and their original connection geometry. It reuses the
+same stage and physical-count calculation without importing factual useful-copy
+promises. Compatibility preserves a possible reading; factual acceptance alone
+allows its consequences to enter supplier evidence, restrictions or duties.
+Disproving the last original connector withdraws its dependent focus meaning
+and perceived reservation while retaining independent side beliefs. Successful
+original completion and surviving original alternatives remain valid; a new
+draw cannot substitute for an original connector. Original records stay intact
+for later reconsideration, with no extra traversal, matching job or retained
+state field.
+Independent singleton Good Touch beliefs on other cards in the same owner hand
+also account for identities in rejected interpretations. Remove those identities
+from the receiver's new meanings; withdraw an empty meaning normally. Preserve
+the target's independent useful beliefs so competing promises cannot make each
+other expendable. The shared decision accessor recognizes a card as discardable
+when every remaining possibility is Trash, Duplicated or accounted for this way.
+Only positive literal clue history enables this additional belief-based discard
+reason. Untouched cards keep ordinary physical-copy reasoning; a clued card
+needs no surviving receiver interpretation to qualify for the fallback.
+This belief judgment neither removes Grounded identities nor labels a sole
+remaining copy Duplicated. Sources exclude receiver-derived meanings and the
+target itself. Existing hand reductions compute coverage without another
+matching job, inference pass or stored field, and current facts automatically
+release it after corrections or departures.
+Every game-legal clue still applies positive and negative literal information.
+Public reveals and Stable Card IDs continue to govern departures and replacements.
+Independent mistaken ordinary plays can veto response attribution but cannot
+confirm connecting assumptions.
+
 Within one clue, a response is semantically ready only when every compatible
 alternative prescribes it. A Prompt in a Play alternative cannot grant permission
 while a compatible Save leaves that supplier waiting. Independently established
 playability remains a separate permission. Identity-conditioned inspection
 readiness is diagnostic and cannot become unconditional action evidence.
+
+A ready Finesse grants permission to play that original card without excluding
+other actions. Each ready Finesse can Follow, including when several are ready;
+ordinary plays, Prompts and the Prompt ambiguity exception retain their own
+permissions. Clues and discards use their existing rules without a Finesse veto.
+Trash-before-Chop ordering, independent duplicate discards and Early Game
+alternative checks remain unchanged. An available Finesse play can therefore
+still make an Early Game nonexpendable Chop discard violate.
+
+Classification and diagnostics consume the same permission facts. Remove
+Finesse blocking reasons and completeness shortcuts that depended on a certain
+Finesse violation, while retaining positive Finesse response reasons and all
+other rule evidence. The canonical snapshot keeps `required_finesse_cards` and
+`prioritized_finesse_card_id` as legacy names for ready responses and existing
+response order. Presentation calls these responses Ready Finesse; the ordering
+metadata does not restrict action permission. Capture, full verification,
+profiler presentation and live notes and verdicts continue through this one
+snapshot, with numerical reasoning upstream and no JSON round-trip.
+
+These permission rules supersede the compulsory Finesse action priority in
+ADRs 0021, 0025, 0026, 0027 and 0029. They remove Boolean gates within existing
+calculations and add no search, matching jobs, inference passes, retained state
+or array dimensions. Keep the existing non-combinatorial work bounds and measure
+runtime, since newly following actions can enable existing trusted learning.
+
+Action classification permits a Prompt ambiguity exception for the receiver's
+held clue focus. Identify supported waiting Prompt readings from the existing
+roles and unfinished stages, then set those readings aside only for this
+permission check. Every remaining Play reading must pass the existing readiness
+checks, including its prerequisites and conditional response windows. At least
+one must remain, and every surviving Save blocks the exception. Judge the action
+from the acting player's information, including before the prompted player's
+turn. A ready Finesse on another card does not veto this permission, and Prompts
+remain optional.
+
+Reuse the existing per-interpretation rows in the final projection to retain
+three small identity masks: ready readings, blocking readings, and waiting Prompt
+readings. Keeping blockers lets later information remove them without another
+inference pass. Keep accepted masks with factual prepared knowledge and rejected
+masks with receiver beliefs. Apply existing receiver precedence, correction,
+retirement, withdrawal, and reset rules without combining unrelated clue groups.
+Ordinary known-playability, supplier certificates, and universal readiness keep
+their existing meanings.
+
+A qualifying play has `violations=False` and `follows=True`. Its frozen Follow
+verdict participates in normal trusted learning and Early Game alternative
+checks, so it can make an Early Game discard violate. Permission itself neither
+identifies the focus nor removes its Prompt interpretation. Public reveals and
+departures continue to update normally. Shared play facts explain the same
+following reason in diagnostics, and the existing canonical snapshot records it
+without a new reporting schema or JSON round-trip.
+
+The same per-interpretation permission masks also cover a conditional Finesse
+fallback after its earlier response opportunities pass. This exception requires
+the original focus to remain an enabled member of that stage's original window.
+Use original IDs and enabled membership, ignoring padding; current literal
+compatibility does not define the fallback. A later negative clue can exclude
+the lower identity without disabling the original focus candidate.
+In these qualifying windows, retain the higher identity while enabled original
+suppliers remain present and compatible, even behind the response cursor.
+Other conditional windows use the cursor for identity support as well as duties.
+Set aside that higher wait only when a qualified, current lower focus reading
+actually permits the stage's required identity and shares the original record
+label and stage. A bounded bitmask reduction over those existing labels
+performs the pairing without comparing every pair of alternatives. Saves,
+unrelated geometry and other waiting readings remain counterexamples.
+
+Reuse the current stage already calculated by role projection. Prepared
+conditional notes also share that visit's original candidate compatibility;
+roles and supplier guarantees retain their separate singleton and active-stage
+filters. These consumers share temporary facts without another inference visit.
+
+Later independent clues can still resolve the receiver's ambiguity. In seed 3,
+the later Yellow clue establishes Alice's Y3, so her original boundary-40 play
+still violates while Y2 waits. Replacing that clue with Donald's discard keeps
+Y3/G3; with G2 actually played, the existing exception permits the play with
+`follows=True`, `violations=False` without identifying the card as G3.
 
 Contradictory convention assumptions trigger temporary scope simplification.
 Reject an optional restriction atomically with its useful promise and dependent
@@ -178,7 +314,16 @@ cannot supply this reservation.
 A clue may guarantee a useful identity while its supplier varies across that
 clue's compatible meanings. Reduce those local alternatives and pass only their
 shared guarantee and original dependencies to duplication. Original Prompt
-duties qualify; an unknown Finesse needs independent original qualification.
+duties qualify. An unknown Finesse needs independent original qualification
+to establish a particular supplier. A live higher Finesse with an enabled
+focus fallback can account for its prerequisite collectively, including after
+an original supplier passes. When any reader is visible, export only that
+prerequisite, and only if every compatible reading accounts for it through its
+live focus or a qualifying fallback. Keep the original readers in the proof
+and apply the usual spare-copy check to each outside target. If a qualifying
+original can supply the prerequisite through an existing visible-copy proof
+with no additional readers, that proof already covers the outside targets.
+Reserve hidden capacity only for the remaining claims.
 Retired, removed, stale, focus-dependent or target-dependent evidence cannot
 supply the guarantee. A compatible Save is still a counterexample. A live focus
 alternative cannot guarantee a useful supplier while a compatible retired
@@ -201,6 +346,97 @@ Literal Grounded remains separate.
 
 ## Connections, responses and lifecycle
 
+An eligible named Save takes precedence over a new Prompt, Finesse or unresolved
+connecting demand for the same focus identity in each observer's information
+scope. Build Save alternatives first, then admit a saved identity's Play route
+only when every active prerequisite qualifies for the existing Play role. An
+immediate Play has no prerequisites; inactive stage padding imposes no condition.
+Existing Play dependencies remain eligible without an additional independent
+identity guarantee. Preserve ordinary Play/Save ambiguity across identities and
+earlier independent Prompt/Finesse obligations. The broader Save Principle
+protection flag does not control connection admission.
+
+Original ordinary permission and compatible prior Play/Finesse permissions
+remain the default. Extend these permissions only when resolving a connection
+for an exact focus identity with an eligible named Save. Such a route may use
+the recipient's complete independent support after the actual clue, including
+positive and negative literal deductions from the existing conditioning
+calculation. The giver's visible identity or an assumed focus identity cannot
+supply the owner's permission.
+
+Traverse the existing four prerequisite stages in order. Keep an ordinary
+prefix; a Prompt or missing supplier cannot justify promoting a later card.
+Within that prefix, recipient-owned cards may use their post-clue ordinary
+permission. Once a chosen recipient supplier newly qualifies, later ordinary
+dependencies in other hands may complete the route. An unrelated possible card
+cannot provide this extension to another selected supplier window. Non-Save
+routes retain the original supplier-classification policy.
+
+For each stage, advance only its colour through the route's earlier ranks;
+other colours retain their current public playable ranks. The complete supported
+domain, or the existing qualified Good Touch domain restricted by that support,
+must be playable there. Do not remove earlier ranks from Good Touch merely
+because the proposed route would complete them. Preserve the full identity
+domain and actual public Trash facts.
+
+Keep the giver's original self-knowledge, compatible prior Play/Finesse
+permissions and existing identity witnesses. Knowing that `{G3,B3}` will be
+playable after G2 does not prove which Three it is. The stage frontier never
+changes a hidden supplier's identity certificate. Existing candidate eligibility,
+Prompt ordering, focus exclusion and one-use original-card consumption remain
+in force. The ordered traversal retains the same four stages and five focus
+alternatives, using existing conditioned support. It adds no solver, inference
+pass, matching job, history traversal or search dimension.
+
+Apply this decision once in the shared connection builder before lower-focus
+fallback, safety checks and qualification. Exclude rejected routes from both
+valid and structurally possible alternatives, so they cannot reserve suppliers,
+contribute unsafe or completion evidence, or return as unresolved connections.
+They enter no retained records and cannot revive when a Save retires. This is a
+fixed reduction over the existing five alternatives and four prerequisite stages;
+it adds no matching jobs, propagation passes, retained fields or snapshot paths.
+
+After connection safety and qualification, preserve existing ordinary Play/Save
+overlaps. Resolving a new Save conflict can replace its Save meaning only when
+the chosen recipient supplier needed the post-clue permission extension, and
+every active prerequisite has both ordinary permission and an independent
+matching supplier certificate in that information scope. An already established
+connection does not trigger normalization of the Save label. Apply this rule
+uniformly across Five, Two and Critical Saves. A merely possible ordinary
+connection preserves the same-identity Save alternative:
+an unknown playable One does not guarantee the colour needed by a saved Two,
+as documented in [2 Save, Question 2](../h-group/2-save.md#the-2-save-question-2).
+Actual clue deductions can establish a matching supplier; an assumed focus or
+connector identity cannot. Reuse the existing per-stage independence flags to
+identify certified routes. For recipient-owned suppliers, also require the
+existing identity-witness predicate to certify the matching identity from the
+recipient's complete actual-clue-conditioned knowledge, using actual public
+Trash and existing useful-copy guarantees. The giver's visible physical card
+does not supply that recipient certificate or eliminate the recipient's Save
+uncertainty. When copies are alternatives, the same original must provide both
+independence and the matching identity certificate. An unconditional unknown
+copy cannot borrow identity evidence from another conditional copy. This adds
+no inference pass or retained field.
+
+For a newly resolved and certified ordinary route, retire the overlapping Save's
+named role with the existing retirement flag and remove its identity from the
+resolved Save mask.
+Keep the Save alternative alive as independent factual identity evidence and a
+counterexample to connecting assumptions. Deleting that alternative would make
+an optional connector seem necessary, and could erase the saved focus when a
+hypothetical supplier is later revealed as another identity. Existing focus
+touch evidence and original-card lifecycle rules continue to apply.
+
+Resolve these meanings once in the shared clue interpretation. Provisional Save
+eligibility remains available for factual clue checks and protection: an
+uncertified conditional Play must not invalidate an otherwise justified Save
+clue. This reuses the existing distinction between a role and its retained
+evidence, with no new retained state fields or inference pass. Prospective
+catalogues, selected records, beliefs and canonical diagnostics consume the
+resolved meanings from that same interpretation. Do not rerun admission or
+rewrite earlier independent records; existing accepted-focus replacement and
+retirement govern their lifecycle.
+
 Within one clue's four prerequisite stages, any eligible sequence of ordinary
 Prompts is permitted. One new forward Finesse is permitted only when every other
 prerequisite is an independently established Play. A new Prompt cannot be mixed
@@ -208,6 +444,85 @@ with a new Finesse, and two new Finesses cannot be introduced by the same clue.
 These limits count new obligations, not earlier earned duties: an independently
 established pending Finesse may be reused as a Play while a later clue adds one
 new Finesse.
+
+For a proposed Finesse, certify the supplier windows already selected by the
+ordinary stage traversal. Every selected original must already be protected and
+have permission from its original knowledge, qualified Good Touch at that
+same-colour stage, or established prior Play, Prompt or Finesse permissions.
+Require a matching original identity witness and preserve every matching
+original's condition; one independent copy cannot release another selected
+conditional copy. Existing shared-copy independence remains available unchanged.
+A missing supplier, unmarked deduction or newly required Prompt cannot supply
+this certificate. Reuse candidate membership; do not select suppliers again,
+drop candidates or reorder their windows. Certificates are temporary and can
+adjust prerequisite roles only in the new Finesse and its matching lower reading.
+Ordinary Direct/Prompt classification retains revision
+`82cd7e0ebb262834c53a2fcae5074fc92da6f691`, with one additional reuse rule: an
+existing Finesse with an independently witnessed identity, playable on the actual
+stacks and not deferred, counts as an existing Play even when its owner's support
+remains broader. This changes connection reuse, not permission to play. Prompt
+reuse and Save refinement remain unchanged.
+Prompts and Play stages reusing current original Finesses retain the reservation
+of an older recipient supplier's identity against a fresh lower focus. Every
+selected original in that Play stage must carry the matching current,
+nondeferred Finesse duty. The builder and reservation use the same duty predicate;
+ordinary Play stages keep their previous priority. The original qualification,
+conditional-window and protected-focus checks still apply.
+
+The existing stage traversal keeps one temporary established-prefix flag,
+separate from Save refinement. Only an independently established prefix can
+advance the certificate's same-colour playable frontier. Calculate the current
+certificate before updating that flag; a missing or newly prompted stage closes
+the prefix permanently. Later knowledge and Good Touch then use the actual
+public stacks, while complete earlier Play/Prompt/Finesse permissions remain
+available. Thus a new blind One cannot upgrade a later Two Prompt into a Play
+to admit its own Three connection. The existing whole-chain admission gate
+counts these independently justified stages, without another supplier selection
+or inference pass.
+
+Keep the original selected supplier while a blind replacement depends on new
+certificates. When the proposal is unavailable or fails stage safety, restore
+that supplier before the existing prefix safety traversal. A failed prefix also
+restores the original geometry without declaring it safe; only surviving
+proposals commit prerequisite role changes. Reuse the stored selection and
+complete stack condition, with no second supplier selection or prefix pass.
+
+An immediately playable blind card keeps the giver anchor. A delayed blind card
+uses every recorded owner of the preceding same-colour rank: reduce their
+receiver distances to one cutoff and require the blind player to act before the
+receiver after every anchor. A receiver-owned prerequisite allows a full rotation.
+Order the common window clockwise toward the receiver, preserving candidate
+exclusions, Prompt/Save precedence and the one-new-Finesse limit.
+
+The strict window is the sole timing rule, including when the receiver already
+knows the focused rank or colour. For N players, the positive receiver distance
+is `(receiver - owner - 1) % N + 1`. Reduce every recorded prerequisite owner to
+the minimum distance and require a strictly smaller distance for the blind
+player. Equality excludes playing a prerequisite and its blind successor on the
+same turn. Thus Bob's established B2 cannot justify Bob's blind B3 after Emily
+has already had her next turn, even when she knows her focus is B4. Cathy's W1
+can justify Alice's blind W2 before Cathy's next turn with a focused W3.
+
+Pack one candidate window in cyclic seat order. No focus-knowledge argument,
+expanded-window backup or later ordinary-reading veto is needed. Ordinary
+supplier safety restoration remains separate and unchanged. The cutoff reuses
+existing candidate membership and needs no owner-by-candidate search, new
+inference pass, matching job, capacity or retained field.
+
+Keep immediate fallback behavior; if the observer knows the focus equals the
+proposed delayed blind identity,
+reject the higher interpretation, including its structurally possible reading.
+
+Match lower/higher prefixes before prerequisite-role normalization, requiring
+the same identities, roles, conditional flags, assumptions, independence and
+ordered original candidates. The lower reading passes existing safety and
+qualification with its original geometry. Only a matching higher Finesse that
+survives those checks can attach the delayed conditional window; preserve the
+lower reading's qualification flags. Both readings then retain their shared
+prefix: W1 before conditional W2, or W1 before finesse W2 for W3. Existing
+completion, readiness and nonresponse rules preserve that wait when W1 is
+postponed. This adds no retained field, reporting path, inference pass, matching
+job or capacity, and leaves earlier clue records and ambiguous responses intact.
 
 A compatible original Play or Finesse alternative remains available in the
 receiver's or observer's hidden hand before considering a new hidden Prompt.
@@ -226,12 +541,38 @@ guarantees but lack the required named permission. Preserve the original Prompt
 window and order. This guard uses useful-copy guarantees, not Good Touch, and
 establishes no new identity proof.
 
-Missing or incompatible original permission permits the ordinary Prompt reading.
+For identities not excluded by Save precedence, a supplier lacking ordinary
+permission or a compatible prior Play/Finesse permits the ordinary Prompt reading.
 A safe original Prompt attempt carries its available-rank word into the next
 stage: Blue2 before Red2 can enable Blue3 before Red3, while a crossed Green3
 cannot borrow that advance. Admission, scope support and independent supplier
 readers share these safe advances, so an incidental Blue2 cannot manufacture a
 later Red3 singleton.
+
+An incidental Prompt attempt may also wait for an independently established
+ordinary Play in another colour. Require current ordinary permission, or a
+complete supported identity set covered by previously established ordinary Play
+meanings, plus an independent matching identity guarantee. The incoming clue
+and its proposed focus cannot establish their own outside supplier.
+
+Attach compact wait words to the affected original attempts and share supplier
+identities and provenance within their clue. Apply the same evidence during
+admission and both existing prefix filters. Use a conservative packed-rank
+heuristic: retain independently qualified originals for the wait and its lower
+ranks; require every lower rank to remain covered or publicly played. Reject
+harder delayed explanations without those individual certificates. Do not
+reconstruct earlier chains or collect another set of ordinary permissions.
+Keep the four stages and candidate limits, with no recursive traversal, search,
+matching job or inference pass.
+
+A hypothetical successful Y2 accounts for lower Yellow ranks when checking
+future safety; it does not advance public stacks or permit a premature response.
+Corrections, withdrawal and departures must remove stale wait evidence with its
+dependent reading, without turning an ambiguous incidental card into a certain
+connector. Successful completion of the actual matching Green prerequisite
+ends that stage's incidental Yellow wait. Independent ordinary plays remain
+available. These internal records leave the canonical snapshot schema and its
+single reporting path unchanged.
 
 The existing ordered prefix scan also identifies new useful-copy assumptions.
 A safe matching Prompt prefix creates no new promise when every original newly
@@ -245,8 +586,8 @@ separate from proof that an identity holds unconditionally.
 Each existing connection alternative temporarily marks hidden Prompt stages
 that still require a new useful-copy assumption. When an observer models another
 receiver, build Save alternatives before qualifying connections and reuse those
-calculations. Independently supported routes and the observer-visible
-actual-focus route supply explanations after existing safety checks. Another
+calculations. Admitted routes with independent support or the observer-visible
+actual focus supply explanations after existing safety checks. Another
 hypothetical route may establish a new hidden
 Prompt only when every applicable actual-focus explanation requires the same
 original response prefix. Compare required identities, roles, conditional flags
@@ -277,7 +618,7 @@ connector. Admission freezes eligibility; later uniqueness or singleton
 candidates cannot promote it. The prepared program packs eligibility into spare
 lane-word bit 10; temporary admission flags add no retained route fields.
 
-Apply recipient-Prompt priority first to the source explanations, then to the
+Apply recipient-supplier priority first to the source explanations, then to the
 hypotheses. Only eligible evidence contributes priority reservations. A hypothesis
 cannot eliminate its own supporting source.
 Established connections and receiver SELF reasoning keep their existing
@@ -325,6 +666,41 @@ Ordinary or untrusted copies cannot erase learned identity; concrete visible-foc
 reads keep their stricter original guard. This is event-local attribution, not
 reconstruction of combinations across clues.
 
+A demonstrated original Finesse can correct another observer's hidden Prompt
+for the same clue and prerequisite. Prepare the actor's response certificate
+once, exporting only the original group, focus Stable Card ID and prerequisite
+word. Independent ordinary permission in the actor's own scope withholds this
+certificate, including copy deductions unavailable to another observer. In the
+observer's existing response job, retain the separate ordinary-play veto
+and count competing current prerequisites even when their Prompt windows omit
+the played card. Only unique, trusted, successful attribution withdraws the
+observer-owned Prompt stage; no actor focus identity or hidden domain is copied.
+
+That same actor certificate can attribute a late conditional Finesse response
+to an enabled, present, literally compatible original behind the observer's
+cursor only when the stage retains its enabled original focus fallback.
+Require the original group, focus, current stage and prerequisite to match,
+while preserving trusted success, unique-group attribution and the observer's
+ordinary-play veto. For these qualifying windows, public completion records that
+original answer even if no unpassed candidate remains. Ordinary public-play
+completion keeps its existing rules. Current duties and conditional notes
+continue to use cursor-filtered membership; no cursor reset is needed.
+
+Record this correction with bit 5 of the existing candidate-membership byte,
+clearing its five enabled-position bits after ordinary public completion.
+Original IDs, roles, equivalence labels and the actual answering ID remain.
+Shared discharge releases the corrected constraint without certifying an answer
+by an original candidate. Ordinary zero membership keeps its previous meaning.
+Prepared and scalar readers use the same classification, so supplier evidence,
+identity support and owner decisions agree. Other stages and supported focus
+alternatives survive. This adds no retained arrays, matching jobs, inference
+rounds or products of independent groups.
+
+Establishing a deferred supplier narrows enabled original membership without
+changing that window's conditional provenance. The supplier certificate alone
+cannot select between competing clue groups or enable concrete visible-focus
+filtering. Delayed forward response windows retain this same distinction.
+
 Failure to prove an ordinary play in a foreign scope does not establish that
 the actor needed a Prompt or Finesse. For an independently positive card, the
 actor may see copies in the observer's concealed hand that exclude every
@@ -338,7 +714,34 @@ Semantic nonresponse requires eligible connecting evidence and the frozen
 trusted-action verdict for both
 tentative Finesse elimination and conditional cursor advancement. Prospective
 clue contexts assume a compliant pass; an actual violation cannot refute an
-unseen explanation by presumed compliance. Public matching responses, wrong
+unseen explanation by presumed compliance.
+
+A ready delayed Finesse has one separate refusal rule for observers other than
+the acting player. Its higher focus interpretation may be withdrawn when the
+original responder misses its available turn after every recorded ordinary
+prerequisite was answered by an enabled original candidate. Use the frozen
+current stage and exact ready identity; the prerequisite's own play cannot also
+count as refusing its successor. Existing Finesse response ordering defers this
+opportunity, and a successful matching public play completes the stage instead.
+Apply withdrawal only to an accepted, qualified interpretation in usable scopes,
+with its original focus still held and the actual verdict operationally resolved.
+Preserve independent clues and the ordinary lower focus's conditional fallback.
+The actual action retains its frozen ordinary verdict; a violating action still
+supplies no new learning based on presumed compliance. When the last focus
+interpretation ends in an observer's scope, use the ordinary literal fallback.
+
+Skipping alone never withdraws the owner's supported established Finesse, even
+when the chosen alternative independently violates a rule. Exclude SELF from
+delayed-refusal withdrawal within the existing observer job. Other observers
+retain their refusal rules, while the original card can remain marked and ready
+when its owner's turn returns. Immediate established responses already survive
+their owner's nonresponse; tentative elimination and conditional cursor progress
+keep their existing readiness and trust guards. No new persistence mechanism or
+restoration pass is needed: each observer retains their own original records.
+This adds one observer comparison, without another job, record traversal or
+inference pass. Public evidence can still invalidate the retained connection.
+
+Public matching responses, wrong
 original reveals, focus conditioning and departures still update independently
 of trust. A successful external copy may retire a held focus's useful duty
 without disproving that card's learned identity. Public response completion
@@ -347,11 +750,24 @@ copy counts still reject physically impossible identities.
 
 ## Touch and Save rules
 
+Five, Two and Critical Saves share literal Chop eligibility. Unrelated known
+Trash does not exclude these Saves or change clue focus. Trash-before-Chop
+remains a discard priority; useful-focus, copy-count and class-specific Save
+requirements remain in force. This supersedes the Save Principle reference's
+introductory exclusion for an earlier known-Trash discard option.
+
+Ordinary physical-copy guards remain in force. A sole remaining identity cannot
+be classified as a duplicate of another card; independent evidence can exclude
+it from the target, otherwise it remains physically possible. Rejected-clue
+fallback uses existing mask reductions, record visits and deduction passes
+without another matching job or solver. Capture, full verification, profiler
+presentation and live consumers retain the same canonical snapshot.
+
 Good Touch and Save Principle retain separate raw evidence. A necessary Save
 exception permits an otherwise valid protective clue despite side Bad Touch,
 so raw Good Touch violation evidence can coexist with a final Follow verdict.
-It does not excuse a bad focus, an unsafe connection or a missed required
-Finesse. The receiver keeps an accepted side interpretation without thereby
+It does not excuse a bad focus or an unsafe connection. A ready Finesse does not
+veto the protective clue. The receiver keeps an accepted side interpretation without thereby
 creating a physical restriction or useful-copy guarantee.
 
 This rule agrees with the [Save Principle examples](../h-group/save-principle.md#violating-good-touch-principle)
@@ -377,6 +793,12 @@ retain their independent handling. First identifying an unrelated dead side
 cannot retroactively make it previously known Trash. Chop protection still
 judges the action independently.
 
+A newly touched side conflicts with a new blind prerequisite only when the
+existing identity-witness rule establishes the matching identity. A hidden
+side's broad possibility set alone cannot reject the higher Finesse reading.
+Keep the separate conservative checks for previously protected cards, repeated
+promises, self-supply and completed-stack exceptions.
+
 A new multiple-touch clue cannot share one fresh copy reservation when its
 canonical focus is an eligible original Finesse candidate in an older local
 alternative. Inspect existing accepted records, supported focus identities,
@@ -401,13 +823,25 @@ applicable alternative permits an expendable side, including a same-clue
 duplicate, Save exception or completion exception. Empty compatible support
 never proves usefulness. Withheld sides receive no new factual touch mask,
 strength or dependency; literal clues and previous supported meanings survive.
-Separately admit fresh receiver beliefs for an accepted supported Play/Save
+Separately admit fresh receiver beliefs for a compatible interpreted Play/Save
 meaning or an independently justified clean touch. Derive side beliefs from
 conditioned receiver possibilities and the literal clue before duplication,
 new focus reservations or observer-visible identity filtering. Equivalent sides
 with equivalent receiver evidence keep equivalent interpretations. Visible
 evidence can withhold a physical promise without erasing those beliefs or
 narrowing the receiver's stored focus alternatives.
+
+Current side usefulness also reuses the common reservation intersection across
+the compatible original interpretations. An unqualified compatible reading
+vetoes unanimity; an empty set of interpretations reserves nothing. Apply
+this exclusion only while an accepted group has a present, nonretired useful
+focus obligation. Keep each independent clue's allowed side contribution and
+current named roles. The existing final group traversal retains one derived
+owner-card exclusion word, applied after independent Good Touch sources and
+duplication proofs. Original beliefs, physical domains and completed-stack
+supplier certificates remain unchanged. Candidate previews and simplified
+scopes clear the derived exclusion; actual boundaries recompute it in the
+existing projection. This adds no inference rounds or matching jobs.
 
 With no surviving focus alternative, create no reservation or focused duty.
 Preserve an independently justified clean touch; otherwise keep literal and prior

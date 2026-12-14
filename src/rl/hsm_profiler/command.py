@@ -12,6 +12,7 @@ from .output import (
     publish,
     read_capture_config,
     resolve_capture_target,
+    resolve_regeneration_path,
     write_capture,
 )
 from .performance import finish_imports, mark_command_start, mark_import_start
@@ -51,8 +52,8 @@ def run_capture(config: ProfilerConfig) -> int:
     """
     # Select the exact output before asking to replace any existing approval.
     try:
-        if config.capture_all:
-            return _run_all_captures(config)
+        if config.capture_all or config.regenerate:
+            return _run_regeneration(config)
         target = resolve_capture_target(config)
         previous = target.shorter_path or (
             target.path if target.replace_existing else None
@@ -72,17 +73,21 @@ def run_capture(config: ProfilerConfig) -> int:
         return 1
 
 
-def _run_all_captures(config: ProfilerConfig) -> int:
-    """Regenerate all saved approved games after one batch confirmation.
+def _run_regeneration(config: ProfilerConfig) -> int:
+    """Regenerate selected approved games after one replacement confirmation.
 
     Args:
-        config: Validated settings selecting all approved games.
+        config: Validated settings selecting one or all approved games.
 
     Returns:
         One if any game fails, or zero after completion or cancellation.
     """
     # Freeze the file list so each existing name is processed exactly once.
-    paths = approved_game_paths()
+    paths = (
+        approved_game_paths()
+        if config.capture_all
+        else [resolve_regeneration_path(config)]
+    )
     if not paths:
         print("0 approved games; nothing to regenerate.")
         return 0

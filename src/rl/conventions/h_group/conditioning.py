@@ -10,6 +10,7 @@ import jax.numpy as jnp
 
 from . import authority as public_authority
 from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
+from . import receiver_projection
 
 
 class ConditionedSupport(NamedTuple):
@@ -21,6 +22,8 @@ class ConditionedSupport(NamedTuple):
     original_required_masks: jax.Array
     feasible: jax.Array
     simplified: jax.Array
+    grounded_masks: jax.Array | None = None
+    receiver: hsm_types.ReceiverOverlay | None = None
 
 
 class ScopeQueue(NamedTuple):
@@ -249,6 +252,29 @@ def _actor_owner_output(
     return jnp.where(feasible[..., None], output, 0), feasible, simplified
 
 
+def _receiver_output(state, original, grounded):
+    """Filter the existing overlay in the requested original observer profile.
+
+    Args:
+        state: Original ready facts, with a full or acting-observer overlay.
+        original: Prepared context identifying the actual observer columns.
+        grounded: Already-computed conditioned Grounded words for this profile.
+
+    Returns:
+        Filtered receiver words, or None for native callers without an overlay.
+    """
+    # Direct component callers may pass full ready facts to an actor-only
+    # context. Select their actual observer before applying the same mask rule.
+    receiver = state.ready.receiver
+    if receiver is None:
+        return None
+    if receiver.focus_domains.shape[1] != grounded.shape[1]:
+        games = jnp.arange(grounded.shape[0])[:, None]
+        receiver = jax.tree.map(
+            lambda value: value[games, original.observer_ids], receiver)
+    return receiver_projection.condition(receiver, grounded)
+
+
 def _condition_actor(state, authority, clue, original):
     """Replay one changed scope and return only the owner words callers read.
 
@@ -273,10 +299,15 @@ def _condition_actor(state, authority, clue, original):
     support, feasible, simplified = _actor_owner_output(
         state, original, queue, words, feasible & ~simplified, literal_feasible
     )
+    # The physical pair is already solved. Reuse its recipient half without
+    # importing any later factual matching restrictions into receiver beliefs.
+    hand = state.hand_card_ids.shape[-1]
+    index = queue.games, queue.columns, queue.owners
+    grounded = original.physical.grounded_masks.at[index].set(pair[..., :hand])
     return ConditionedSupport(
         support, None, None,
         scope_recovery.clear(state.ready.required_masks, simplified), feasible,
-        simplified
+        simplified, grounded, _receiver_output(state, original, grounded)
     )
 
 
@@ -816,4 +847,6 @@ def condition_prepared(state, authority, clue, topology, original):
         scope_recovery.clear(state.ready.required_masks, conditioned.simplified),
         conditioned.feasible,
         conditioned.simplified,
+        physical.grounded_masks,
+        _receiver_output(state, original, physical.grounded_masks),
     )

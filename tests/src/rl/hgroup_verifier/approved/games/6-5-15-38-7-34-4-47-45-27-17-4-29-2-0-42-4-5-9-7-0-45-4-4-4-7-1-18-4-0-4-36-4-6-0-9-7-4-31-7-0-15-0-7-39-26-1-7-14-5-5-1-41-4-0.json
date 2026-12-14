@@ -5739,7 +5739,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G1",
                   "G2",
                   "G3",
                   "G4",
@@ -5752,7 +5751,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "G1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -5762,7 +5763,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G1",
                 "G2",
                 "G3",
                 "G4",

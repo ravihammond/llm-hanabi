@@ -93,13 +93,16 @@ def _level_one_geometry(missing_rank, excluded):
              2: [2, 7, 17, 0], 3: [3, 8, 18, 5], 4: [3, 8, 23, 19]}
     target = 2 if excluded == "reverse" else 4
     supplier = 4 if excluded == "reverse" else 2
-    responder = target if excluded == "self" else (3 if excluded == "reverse" else 1)
+    responder = target if excluded == "self" else 3
     hands[target][2 if excluded == "self" else 3] = 14
     hands[responder][3] = missing_rank + 9
     established = [identity for identity in (11, 12, 13) if identity != missing_rank + 9]
     if excluded == "multiple":
+        # Bob G2, Cathy G3 and Donald G4 would be clockwise before Emily.
+        # Two fresh blind stages, rather than reverse seating, reject this case.
+        supplier, responder = 1, 2
         established = [11]
-        hands[3][3] = 13
+        hands[2][3], hands[3][3] = missing_rank + 9, 13
     if excluded == "prompt":
         established = [11]
         hands[supplier][1] = 13

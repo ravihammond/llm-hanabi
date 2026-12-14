@@ -1,4 +1,4 @@
-"""Keep complete public action reports faithful to native response obligations."""
+"""Keep complete public action reports faithful to native response permissions."""
 
 import jax
 import jax.numpy as jnp
@@ -55,11 +55,11 @@ def _original_blue_response_boundary(response):
 @pytest.mark.jax
 @pytest.mark.parametrize("response", (2, 3), ids=("prompt", "finesse"))
 @pytest.mark.parametrize("overflow", (False, True), ids=("complete", "stored-overflow"))
-def test_full_catalogue_preserves_original_response_priority_and_failure(response, overflow):
+def test_full_catalogue_preserves_response_permissions_and_failure(response, overflow):
     """Keep both original response kinds and both persistent failure controls.
 
     Args:
-        response: Native original Prompt2 or compulsory Finesse3.
+        response: Native original Prompt2 or Finesse3.
         overflow: Original explicit persistent capacity-failure premise.
     """
     # The actual producer first establishes original4's response. Only then is
@@ -81,7 +81,7 @@ def test_full_catalogue_preserves_original_response_priority_and_failure(respons
         assert not bool(candidate.capacity_overflow.any())
         assert not bool(candidate.unresolved.any())
         assert bool(candidate.follows[0, 9])
-        assert bool(candidate.follows[0, 0]) is (response == 2)
-        assert bool(candidate.violations[0, 0]) is (response == 3)
+        assert bool(candidate.follows[0, 0])
+        assert not bool(candidate.violations[0, 0])
         assert profile.evidence.rule_violations[0, :5, RuleKind.FINESSE_RESPONSE].tolist() == [
-            response == 3] * 5
+            False] * 5

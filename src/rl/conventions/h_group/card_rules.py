@@ -10,24 +10,23 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types
+from . import hsm_types, receiver_decisions
 from .game_topology import Topology
 
 
 class PlayFacts(NamedTuple):
     """Keep the original permission reasons beside their combined play verdict."""
 
-    follows: jax.Array
-    violations: jax.Array
     support: jax.Array
     known: jax.Array
     ordinary: jax.Array
     permission: jax.Array
-    answers: jax.Array
-    required: jax.Array
+    finesse: jax.Array
     prompt: jax.Array
     good_playable: jax.Array
     active: jax.Array
+    focus_alternative: jax.Array
+    incomplete: jax.Array | bool = False
 
 
 def playable_mask(authority: object) -> jax.Array:
@@ -87,7 +86,7 @@ def remaining_copies(authority: object) -> jax.Array:
 
 
 def _play_permissions(state, authority, games, actors, slots, active):
-    """Apply ordinary knowledge and the original response priority together.
+    """Combine ordinary knowledge with each card's original response permissions.
 
     Args:
         state: Original prepared semantic card facts.
@@ -101,29 +100,41 @@ def _play_permissions(state, authority, games, actors, slots, active):
         Permission, violation, and supported identity words for each request.
     """
     # Good Touch can justify a play while duplicated identity alternatives remain.
-    support = state.ready.support_masks[games, actors, actors, slots]
-    good = state.ready.good_touch_masks[games, actors, actors, slots]
-    ready = state.ready.ready_masks[games, actors, actors, slots]
+    own = jax.tree.map(lambda value: value[games[:, 0], actors[:, 0], actors[:, 0]], state.ready)
+    cards = state.hand_card_ids[games[:, 0], actors[:, 0]]
+    clued = state.literal_positive[games, jnp.maximum(cards, 0)] & (cards >= 0)
+    decisions = receiver_decisions.current(
+        own, dead_mask(authority), playable_mask(authority), remaining_copies(authority),
+        clued=clued)
+    support = decisions.support_masks[games, slots]
+    good = decisions.good_touch_masks[games, slots]
+    ready = decisions.ready_masks[games, slots]
     playable = playable_mask(authority)[:, None]
     known = ((support != 0) & ((support & ~playable) == 0))
     known |= (good != 0) & ((good & ~playable) == 0)
+    # An unresolved reading cannot identify a card. Independent old knowledge
+    # still permits an ordinary play beside another card's response.
+    raw = state.ready.support_masks[games, actors, actors, slots]
+    positive = state.ready.good_touch_masks[games, actors, actors, slots]
+    independent = ((raw != 0) & ((raw & ~playable) == 0))
+    independent |= (positive != 0) & ((positive & ~playable) == 0)
+    uncertain = decisions.incomplete[games, slots] & ~independent
+    known = (known & ~uncertain) | independent
     live = support & ~dead_mask(authority)[:, None]
     direct = (ready[..., 0] != 0) & (live != 0) & ((live & ~playable) == 0)
-    ordinary = known | direct
+    ordinary = known | (direct & ~uncertain)
 
-    # The last original hand slot carrying a required Finesse has priority.
-    all_ready = state.ready.ready_masks[games[:, 0], actors[:, 0], actors[:, 0]]
-    hand_slots = jnp.arange(all_ready.shape[-2])
-    priority = jnp.max(jnp.where(all_ready[..., 2] != 0, hand_slots, -1), axis=-1)
-    required = priority[:, None] >= 0
-    answers = required & (slots == priority[:, None])
-    permission = ordinary | (ready[..., 1] != 0) | (ready[..., 2] != 0)
-    violation = ~permission | (required & ~answers)
-    follows = ~violation & (ordinary | answers | (~required & (ready[..., 1] != 0)))
-
+    # Each ready response grants its own permission without excluding the rest.
+    prompt = ready[..., 1] != 0
+    finesse = ready[..., 2] != 0
+    permission = ordinary | prompt | finesse
+    # A qualified alternative follows the clue without choosing its identity.
+    focus_alternative = decisions.focus_play_permission[games, slots]
+    permission |= focus_alternative
     good_playable = (good != 0) & ((good & ~playable) == 0)
-    return PlayFacts(follows, violation, support, known, ordinary, permission,
-                     answers, required, ready[..., 1] != 0, good_playable, active)
+    return PlayFacts(support, known, ordinary, permission,
+                     finesse, prompt, good_playable, active,
+                     focus_alternative, uncertain)
 
 
 def prepare_plays(state, authority, action_ids, legal_mask, topology):
@@ -163,10 +174,11 @@ def classify_prepared_plays(state, facts):
     """
     # Empty evidence is unresolved; an illegal request remains simply inactive.
     overflow = facts.active & state.capacity_overflow[:, None]
-    unresolved = facts.active & (state.unresolved[:, None] | (facts.support == 0))
+    unresolved = facts.active & (state.unresolved[:, None] | (facts.support == 0)
+                                 | facts.incomplete)
     resolved = facts.active & ~overflow & ~unresolved
-    return hsm_types.HSMClassification(resolved & facts.follows,
-        resolved & facts.violations, overflow, unresolved)
+    return hsm_types.HSMClassification(resolved & facts.permission,
+        resolved & ~facts.permission, overflow, unresolved)
 
 
 def classify_plays(state, authority, action_ids, legal_mask, topology):

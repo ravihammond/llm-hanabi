@@ -435,7 +435,8 @@ def test_original_five_source_ids_keep_observer_scope_and_exclude_replacement(
         if observer == 1:
             assert result.dependencies[0].tolist() == [4130, 580]
             positions, present = support_lanes.candidate_positions(
-                route, 0, cards, jnp.zeros(7, jnp.bool_))
+                route, 0, cards, jnp.zeros(7, jnp.bool_),
+                focus_id=state.clues.focus_card_ids[0, 1, 0])
             assert positions.tolist() == [0, 1, 2, 3, 4]
             assert present.tolist() == [not replacement, True, True, True, True]
             if control == "selected-original-pair":

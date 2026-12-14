@@ -1,4 +1,4 @@
-"""Apply original response duties without restoring interpretation products."""
+"""Keep independent response permissions and original finesse interpretations."""
 
 from functools import partial
 
@@ -88,16 +88,17 @@ def _independent_white_response_boundary(white_kind):
     return scenario
 
 
-def _assert_required_blue_actions(scenario, actions, expected):
-    """Check the genuine public verdict and its original Finesse-priority reason.
+def _assert_blue_actions(scenario, actions, expected, finesse_actions):
+    """Check ordinary verdicts beside each original Finesse response reason.
 
     Args:
         scenario: Actual Bob turn carrying the unchanged original Blue duty.
         actions: Legal card actions from the original source's control matrix.
         expected: Independently specified following flags in that request order.
+        finesse_actions: Original Finesse plays expected among these actions.
     """
     # Genuine legality and the canonical evaluator supply every verdict. The
-    # local producers expose why the other legal card actions must still wait.
+    # local producers keep ordinary permissions separate from Finesse reasons.
     ids = jnp.asarray([actions], jnp.int32)
     _, _, actual_legal = scenario_support._actor_inputs(
         scenario.authority, scenario.environment)
@@ -120,26 +121,27 @@ def _assert_required_blue_actions(scenario, actions, expected):
     diagnostic = action_diagnostics.merge(
         action_diagnostics.play(plays, verdict, 5),
         action_diagnostics.discard(discards, verdict, available, 5))
-    assert diagnostic.rule_follows[..., RuleKind.FINESSE_RESPONSE].tolist() == [expected]
+    assert diagnostic.rule_follows[..., RuleKind.FINESSE_RESPONSE].tolist() == [
+        [action in finesse_actions for action in actions]]
     assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [
-        [not follows for follows in expected]]
+        [False] * len(actions)]
 
 
 @pytest.mark.jax
-def test_required_finesse_blocks_every_other_card_action():
-    """Require original B1 before all nine alternative plays and discards."""
-    # Source finesse_responses99 names all ten card actions, including normal
-    # Chop. Every legal negative retains the same explicit required B1 premise.
+def test_ready_finesse_keeps_ordinary_chop_and_rejects_unsupported_actions():
+    """Allow original B1 and ordinary Chop while other cards lack permission."""
+    # Early Game has ended, so Chop is independently permitted. The remaining
+    # unknown cards receive no permission merely because B1 is ready.
     state, boundary = record_support.required_response_boundary()
     actions, legal = jnp.arange(10)[None], jnp.ones((1, 10), jnp.bool_)
     verdict = _evaluate(state, boundary, actions, legal)
-    assert verdict.follows.tolist() == [[False] * 9 + [True]]
-    assert verdict.violations.tolist() == [[True] * 9 + [False]]
+    assert verdict.follows.tolist() == [[True] + [False] * 8 + [True]]
+    assert verdict.violations.tolist() == [[False] + [True] * 8 + [False]]
     assert verdict.capacity_overflow.tolist() == [[False] * 10]
     assert verdict.unresolved.tolist() == [[False] * 10]
 
-    # Current play and discard producers preserve the specific duty reason,
-    # rather than letting another rejection hide a missing priority veto.
+    # Only B1 carries the positive Finesse reason. Unsupported actions retain
+    # their ordinary violations without inventing a Finesse blocker.
     topology = Topology.standard(2)
     plays = card_rules.prepare_plays(state, boundary, actions, legal, topology)
     discarded = discard_rules.prepare_discards(state, boundary, actions, legal, topology)
@@ -147,33 +149,35 @@ def test_required_finesse_blocks_every_other_card_action():
         action_diagnostics.play(plays, verdict, 5),
         action_diagnostics.discard(discarded, verdict, jnp.asarray([False]), 5))
     assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [
-        [True] * 9 + [False]]
+        [False] * 10]
     assert diagnostic.rule_follows[..., RuleKind.FINESSE_RESPONSE].tolist() == [
         [False] * 9 + [True]]
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("white_kind", (1, 2), ids=("ready-prompt", "other-finesse"))
-def test_required_blue_finesse_precedes_the_independent_white_response(white_kind):
-    """Keep required B1 ahead of either original W1 response kind.
+def test_ready_blue_finesse_allows_the_independent_white_response(white_kind):
+    """Allow original B1 beside either independently ready W1 response kind.
 
     Args:
-        white_kind: The Prompt or the other required Finesse.
+        white_kind: The Prompt or the other ready Finesse.
     """
-    # Both responses are independently ready. Their original current positions,
-    # rather than absence of permission for White, make Blue9 take priority.
+    # Both responses are independently ready. Their current positions preserve
+    # the response ordering without making either permitted play a violation.
     state, boundary = record_support.required_response_boundary(white_kind)
     assert int(state.ready.ready_masks[0, 0, 0, 3, white_kind]) == 1 << 15
     assert int(state.ready.ready_masks[0, 0, 0, 4, 2]) == 1 << 20
     actions = jnp.asarray([[8, 9]], jnp.int32)
     legal = jnp.ones((1, 2), jnp.bool_)
     verdict = _evaluate(state, boundary, actions, legal)
-    assert verdict.follows.tolist() == [[False, True]]
-    assert verdict.violations.tolist() == [[True, False]]
+    assert verdict.follows.tolist() == [[True, True]]
+    assert verdict.violations.tolist() == [[False, False]]
     assert verdict.capacity_overflow.tolist() == verdict.unresolved.tolist() == [[False, False]]
     facts = card_rules.prepare_plays(state, boundary, actions, legal, Topology.standard(2))
     diagnostic = action_diagnostics.play(facts, verdict, 5)
-    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[True, False]]
+    assert diagnostic.rule_violations[..., RuleKind.FINESSE_RESPONSE].tolist() == [[False, False]]
+    assert diagnostic.rule_follows[..., RuleKind.FINESSE_RESPONSE].tolist() == [[white_kind == 2, True]]
+    assert diagnostic.rule_follows[..., RuleKind.PROMPT_RESPONSE].tolist() == [[white_kind == 1, False]]
 
 
 @pytest.mark.jax
@@ -205,21 +209,21 @@ def test_possible_finesse_does_not_block_an_unobligated_local_meaning():
 
 
 @pytest.mark.jax
-def test_refused_original_finesse_remains_required_through_two_real_rotations():
-    """Require the same original B1 after both refusals and actual partner turns."""
+def test_skipped_original_finesse_remains_ready_through_two_real_rotations():
+    """Retain original B1 through both an Early Game violation and later Chop."""
     # Source finesse_responses188 supplied a two-player duty. A real third
     # giver now creates Bob's original B1 through the accepted Blue-to-Cathy clue.
     scenario = _genuine_blue_response_boundary()
     assert scenario.state.hand_card_ids[0, 1].tolist() == [5, 6, 7, 8, 9]
     assert int(scenario.authority.player_hands[0, 1, 4].argmax()) == 20
-    _assert_required_blue_actions(scenario, tuple(range(10)), [False] * 9 + [True])
+    _assert_blue_actions(scenario, tuple(range(10)), [False] * 9 + [True], (9,))
 
-    # The same original9 survives each refused discard. Real Cathy and Alice
+    # The same original9 survives each skipped response. Real Cathy and Alice
     # turns return Bob's opportunity without moving its duty onto either draw.
     for rotation, slot in ((0, 3), (1, 2)):
         refused = scenario.advance(0)
-        assert refused.follows.tolist() == [False]
-        assert refused.violations.tolist() == [True]
+        assert refused.follows.tolist() == [rotation > 0]
+        assert refused.violations.tolist() == [rotation == 0]
         assert refused.capacity_overflow.tolist() == refused.unresolved.tolist() == [False]
         for action in (11, 17):
             update = scenario.advance(action)
@@ -233,17 +237,17 @@ def test_refused_original_finesse_remains_required_through_two_real_rotations():
         assert not bool(scenario.state.literal_positive[0, 15 + rotation])
         assert int(scenario.state.ready.ready_masks[0, 1, 1, 4, 2]) == 0
 
-        # Preserve the original full ten-action first refusal matrix and its
-        # explicit second-refusal pair, including the Finesse-priority reason.
+        # The first discard ends Early Game, allowing the later ordinary Chop.
+        # The original B1 keeps its own reason as its hand slot moves left.
         actions = tuple(range(10)) if rotation == 0 else (7, 8)
-        follows = [False] * 8 + [True, False] if rotation == 0 else [True, False]
-        _assert_required_blue_actions(scenario, actions, follows)
+        follows = [True] + [False] * 7 + [True, False] if rotation == 0 else [True, False]
+        _assert_blue_actions(scenario, actions, follows, (slot + 5,))
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("white_kind", (1, 2), ids=("deferred-prompt", "deferred-finesse"))
 def test_answering_original_blue_finesse_preserves_its_independent_white_response(white_kind):
-    """Return to the same W1 after answering the higher-priority original B1.
+    """Return to the same W1 after answering the independent original B1.
 
     Args:
         white_kind: The archived independent White Prompt or Finesse premise.
@@ -254,7 +258,8 @@ def test_answering_original_blue_finesse_preserves_its_independent_white_respons
     scenario = _independent_white_response_boundary(white_kind)
     assert assertion_support.card_location(scenario.state, 8) == (1, 3)
     assert int(scenario.state.ready.ready_masks[0, 1, 1, 3, white_kind]) == 1 << 15
-    _assert_required_blue_actions(scenario, (8, 9), [False, True])
+    finesse_actions = (8, 9) if white_kind == 2 else (9,)
+    _assert_blue_actions(scenario, (8, 9), [True, True], finesse_actions)
 
     # A true B1 success removes only original9. The unrelated partner turns
     # cannot consume the independent original8 or give its new R2 draw a role.

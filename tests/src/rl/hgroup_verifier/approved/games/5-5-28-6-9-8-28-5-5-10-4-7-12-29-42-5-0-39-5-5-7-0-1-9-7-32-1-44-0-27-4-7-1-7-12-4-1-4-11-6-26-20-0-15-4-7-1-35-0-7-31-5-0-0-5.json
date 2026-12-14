@@ -211125,9 +211125,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": true,
@@ -211137,9 +211137,8 @@
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "R3",
-              "R4"
+            "immediate_play": [
+              "R3"
             ],
             "critical_save": [
               "R4"
@@ -212697,19 +212696,16 @@
           "trash_before_chop": false,
           "direct_route": false,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": true,
+          "play_meaning": false,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": true,
           "minimum_value": true,
           "meaning_identities": {
-            "delayed_play": [
-              "R4"
-            ],
             "critical_save": [
               "R4"
             ]

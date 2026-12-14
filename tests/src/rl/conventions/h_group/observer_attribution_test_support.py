@@ -1,5 +1,6 @@
 """Declare original observation premises without claiming public clue admission."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -75,20 +76,21 @@ def _observation_bank():
         accepted=bank.accepted.at[0, 0, 0].set(True), play_routes=stored)
 
 
-@jax.jit
-def collect_observation(case):
+@partial(jax.jit, static_argnames=("diagnostics",))
+def collect_observation(case, *, diagnostics=False):
     """Run the real visible-source producer on the declared original premises.
 
     Args:
         case: Original accepted group and independently prepared card inputs.
+        diagnostics: Request the inspection profile instead of strict proofs.
 
     Returns:
-        Produced identity, original dependency and physical-reader words.
+        Produced identity words and, by default, strict source-proof provenance.
     """
-    # This is the production certificate used by knowledge preparation, rather
-    # than a diagnostic tensor or a second implementation of the inference law.
+    # Both profiles use the production producer. The fixture supplies original
+    # premises rather than annotations or a second implementation of the rule.
     return observed_sources.collect(case.support, case.dependencies, case.bank,
-                                    0, 0, case.scope)
+                                    0, 0, case.scope, diagnostics=diagnostics)
 
 
 def retain_group(case, routes, *, focus=5, group=0, observer=0, saves=None):

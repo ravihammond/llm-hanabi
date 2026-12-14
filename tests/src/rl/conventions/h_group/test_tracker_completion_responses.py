@@ -1,10 +1,8 @@
 """Resolve an admitted Blue completion through actual original responses."""
 
-import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import discard_rules, hsm_types
-from rl.conventions.h_group.game_topology import Topology
+from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -55,7 +53,7 @@ def _original_blue_completion_response_boundary(side_and_focus):
 @pytest.mark.jax
 @pytest.mark.parametrize("response", ("supply", "refuse", "fallback"))
 def test_actual_completion_response_preserves_its_permitted_original_focus(response):
-    """Keep success, violating refusal and ordinary nonresponse distinct.
+    """Keep success and permitted nonresponse in each receiver's own scope.
 
     Args:
         response: Original B4 play, refusal of B5, or direct-B4 nonresponse.
@@ -67,36 +65,23 @@ def test_actual_completion_response_preserves_its_permitted_original_focus(respo
     action = 9 if response == "supply" else 0
     preview = scenario.evaluate((action,))
     assert preview.capacity_overflow.tolist() == preview.unresolved.tolist() == [[False]]
-    if response != "fallback":
-        assert preview.follows.tolist() == [[response == "supply"]]
-        assert preview.violations.tolist() == [[response == "refuse"]]
-    else:
-        # The real earlier discard ended Early Game. This is a permitted
-        # nonresponse, rather than learning from an unrelated rule violation.
-        assert preview.follows.tolist() == [[True]]
-        assert preview.violations.tolist() == [[False]]
-        facts = discard_rules.prepare_discards(
-            scenario.state, scenario.authority, jnp.asarray([[0]], jnp.int32),
-            jnp.asarray([[True]]), Topology.standard(3))
-        assert facts.required.tolist() == [[False]]
+    # The earlier discard ended Early Game, so this Chop can follow beside B4.
+    assert preview.follows.tolist() == [[True]]
+    assert preview.violations.tolist() == [[False]]
     selected = scenario.advance(action)
     for name in ("follows", "violations", "capacity_overflow", "unresolved"):
         assert getattr(selected, name).tolist() == getattr(preview, name)[:, 0].tolist()
 
     # Cathy now reads her own concealed focus through canonical inspection.
-    # Violating refusal cannot establish its direct lower-rank alternative.
+    # A permitted refusal leaves her direct lower-rank alternative.
     boundary = scenario.inspect_cards()
     notes = boundary.card_note_masks[0, 2, 3]
     play = int(notes[hsm_types.CardNoteKind.PLAY])
     ready = int(scenario.state.ready.ready_masks[0, 2, 2, 3, 0])
     assert int(scenario.state.hand_card_ids[0, 2, 3]) == 13
-    if response == "refuse":
-        assert play & (1 << 24)
-        assert play != 1 << 23
-    else:
-        assert play == ready == 1 << (23 if response == "fallback" else 24)
-        if response == "supply":
-            assert int(boundary.card_note_masks[0, 2, 2, hsm_types.CardNoteKind.GOOD_TOUCH]) == 0
+    assert play == ready == 1 << (24 if response == "supply" else 23)
+    if response == "supply":
+        assert int(boundary.card_note_masks[0, 2, 2, hsm_types.CardNoteKind.GOOD_TOUCH]) == 0
 
 
 @pytest.mark.jax
@@ -122,3 +107,33 @@ def test_completion_preserves_reserved_copy_when_checking_side_evidence(
     proof = int(bank.side_reserved_dependencies[0, 0, group, 2, 0])
     assert proof & ((1 << 13) | (1 << 15)) == (1 << 13) | (1 << 15)
     assert int(bank.focus_masks[0, 0, group]) & (1 << side_and_focus[1])
+
+
+@pytest.mark.jax
+def test_skipped_finesse_survives_for_its_owner_while_the_receiver_reads_refusal():
+    """Keep Bob's original finesse through a rotation while Cathy reads his pass."""
+    # Both the ordinary Chop and Bob's original B4 are permitted choices.
+    scenario = _original_blue_completion_response_boundary((20, 24))
+    preview = scenario.evaluate((0, 9))
+    assert preview.follows.tolist() == [[True, True]]
+    assert preview.violations.tolist() == [[False, False]]
+    selected = scenario.advance(0)
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == selected.unresolved.tolist() == [False]
+
+    # Cathy interprets the unanswered connection using her own information.
+    receiver = scenario.inspect_cards()
+    assert int(receiver.card_note_masks[0, 2, 3, hsm_types.CardNoteKind.PLAY]) == 1 << 23
+    assert int(receiver.ready_masks[0, 2, 3, 0]) == 1 << 23
+
+    # Unrelated partner discards return Bob's turn without removing the focus.
+    for action in (0, 0):
+        update = scenario.advance(action)
+        assert update.capacity_overflow.tolist() == update.unresolved.tolist() == [False]
+    assert int(scenario.authority.cur_player_idx[0].argmax()) == 1
+    assert scenario.state.hand_card_ids[0, 1, 3].item() == 15
+    owner = scenario.inspect_cards()
+    assert int(owner.card_note_masks[0, 1, 3, hsm_types.CardNoteKind.FINESSE]) == 1 << 23
+    assert int(owner.ready_masks[0, 1, 3, 2]) == 1 << 23
+    assert int(owner.card_note_masks[0, 1, 4, hsm_types.CardNoteKind.FINESSE]) == 0
+    assert scenario.evaluate((8,)).follows.tolist() == [[True]]

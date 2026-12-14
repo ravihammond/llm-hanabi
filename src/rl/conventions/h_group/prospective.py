@@ -12,7 +12,7 @@ from . import hsm_types, knowledge, lifecycle, scope_recovery
 
 
 class PreparedClues(NamedTuple):
-    """Keep original priorities beside shared prospective supplier knowledge."""
+    """Keep pre-clue readiness beside shared prospective supplier knowledge."""
 
     state: hsm_types.HSMState
     prepared: knowledge.PreparedContext
@@ -30,10 +30,10 @@ def prepare(state, authority, active, topology, observer_ids=None):
         observer_ids: None for all observers, or actual actor seats [B, 1].
 
     Returns:
-        Passed original records, prepared observer facts, and pre-pass priorities.
+        Passed original records, prepared observer facts, and pre-clue readiness.
     """
-    # Passing a response changes old obligations before any candidate is read.
-    # The original cached facts still decide priority and Two Save readiness.
+    # Passing a response advances old windows before any candidate is read.
+    # Keep the original knowledge and Two Save readiness from before that pass.
     original = state.ready
     games = jnp.arange(state.hand_card_ids.shape[0])[:, None]
 

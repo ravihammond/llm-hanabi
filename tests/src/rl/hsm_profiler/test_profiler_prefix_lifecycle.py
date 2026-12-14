@@ -398,8 +398,10 @@ def test_later_clues_resolve_play_beliefs_without_creating_finesse() -> None:
 
 
 @pytest.mark.jax
-def test_required_finesse_explains_every_competing_legal_action() -> None:
-    """Keep factual Chop and Direct reasons while explaining the final G2 duty."""
+def test_ready_finesse_preserves_independent_verdicts_across_snapshot_consumers() -> None:
+    """Keep ordinary permissions and violations consistent through live projection."""
+    from hanabi_live.profiler_actions import project_action_snapshot
+
     # This original supplemental history diverges from approved seed zero at25.
     # Replay its legal moves without assuming every supplemental setup follows.
     runtime = runtime_for(5)
@@ -414,25 +416,36 @@ def test_required_finesse_explains_every_competing_legal_action() -> None:
     assert actions[1]["chop"] is True
     assert completed.hsm_call_count == 1
 
-    # Each competing card receives the same independent final priority reason.
-    expected = {
-        "heading": "Blocked",
-        "facts": ({"label": "Finesse", "established": True},),
-    }
-    for action_id, action in actions.items():
-        blocked = action_id != 7
-        assert action["finesse_blocked"] is blocked
-        assert action["follows"] is (not blocked)
-        assert action["violations"] is blocked
-        assert action["rule_violations"][int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)] is blocked
+    # White4 and the original G2 have independent play permissions. Every other
+    # action keeps its ordinary verdict without acquiring a Finesse blocker.
+    for action in actions.values():
+        assert action["finesse_blocked"] is False
+        assert action["rule_violations"][int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)] is False
         rows = [row for row in action["explanations"] if row["heading"] == "Blocked"]
-        assert rows == ([expected] if blocked else [])
+        assert rows == []
+    for action_id in (4, 7):
+        assert actions[action_id]["follows"] is True
+        assert actions[action_id]["violations"] is False
+    assert any(action["violations"] for action in actions.values())
 
-    # White4 remains a Direct play fact even though original G2 takes priority.
+    # The Direct reason and rendered verdict describe the same permitted W4.
     meaning = actions[4]["explanations"][0]["facts"]
     assert next(fact for fact in meaning if fact["label"] == "Direct")["established"] is True
-    assert output.count("Blocked: Finesse ✓") == 7
+    assert "Blocked: Finesse" not in output
+    assert "Play card 0 (4)  ✓ FOLLOWS" in output
     assert "Play card 3 (7)  ✓ FOLLOWS" in output
+
+    # Transport the one canonical snapshot before both downstream consumers
+    # read its verdicts. Live coordinates come from the frozen original hands.
+    document = json.loads(json.dumps(report_lib.structured_boundary(completed)))
+    snapshot = document["result"]["snapshot"]
+    assert snapshot == completed.snapshot
+    hands = tuple(tuple(hand) for hand in runtime.state.hand_card_ids[0].tolist())
+    live = project_action_snapshot(document["result"], hands)
+    legal = [row for row in snapshot["actions"] if row["legal"]]
+    for source, native in zip(legal, live["actions"], strict=True):
+        for field in ("follows", "violations"):
+            assert native[field] is actions[source["action_id"]][field] is source[field]
 
 
 @pytest.mark.jax

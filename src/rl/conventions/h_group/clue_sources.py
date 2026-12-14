@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, record_geometry, support_lanes, support_rules
+from . import duplicates, hsm_types, prompt_waits, provenance, record_geometry, support_lanes, support_rules
 
 
 class SourceProofs(NamedTuple):
@@ -142,6 +142,8 @@ def _lane_stage(
     lookup,
     geometry=None,
     active_only=False,
+    *,
+    focus_id,
 ):
     """Calculate one independent original-stage certificate as a scalar packet.
 
@@ -160,13 +162,15 @@ def _lane_stage(
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
         active_only: Require a current useful response duty.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         The selected card position or -1, followed by its scalar source packet.
     """
     # Read immutable stage premises before choosing the one surviving original.
     positions, present = support_lanes.candidate_positions(
-        route, index, cards, jnp.zeros_like(cards, jnp.bool_), lookup, geometry
+        route, index, cards, jnp.zeros_like(cards, jnp.bool_), lookup, geometry,
+        focus_id=focus_id,
     )
     mask = route.stage_identity_masks[index]
     compatible = present & ((domains[positions] & mask) != 0)
@@ -178,7 +182,8 @@ def _lane_stage(
     unique = (
         (route.stage_roles[index] != 0) & ~discharged & (compatible.sum() == 1)
     )
-    remaining = route.candidate_enabled[index] >> route.cursor[index]
+    membership = route.candidate_enabled[index] & hsm_types.CANDIDATE_MEMBERSHIP_MASK
+    remaining = membership >> route.cursor[index]
     unresolved = route.conditional[index] & route.stage_retired[index]
     unique &= ~unresolved | duplicates.singleton(remaining)
     if active_only:
@@ -213,6 +218,8 @@ def _lane(
     lookup=None,
     geometry=None,
     active_only=False,
+    *,
+    focus_id,
 ):
     """Project four independent stage certificates without full-card loop carry.
 
@@ -230,6 +237,7 @@ def _lane(
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
         active_only: Restrict certificates to current useful response duties.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Card-sized source packets with the original last-stage overwrite order.
@@ -238,7 +246,7 @@ def _lane(
     # them.
     if lookup is None and geometry is None:
         lookup = support_lanes.current_positions(cards)
-    stage = partial(_lane_stage, active_only=active_only)
+    stage = partial(_lane_stage, active_only=active_only, focus_id=focus_id)
     indices, sources = jax.vmap(stage, in_axes=(0,) + (None,) * 9)(
         jnp.arange(4),
         route,
@@ -266,6 +274,8 @@ def _sparse_prompt_attempt(
     visible,
     bits,
     compatible,
+    wait_masks=None,
+    wait_sources=0,
 ):
     """Carry only one optional certificate through the ordered attempt prefix.
 
@@ -284,6 +294,8 @@ def _sparse_prompt_attempt(
         bits: Two-word stable-card membership for each current position [C, 2].
         compatible: Eligible original candidates whose reader words fit the
             stage.
+        wait_masks: Original outside predecessors for these Prompt attempts.
+        wait_sources: Current independently established outside identities.
 
     Returns:
         Updated optional packet and ordered prefix state for the next attempt.
@@ -293,7 +305,10 @@ def _sparse_prompt_attempt(
     card = positions[position]
     trying = prompt & pending & valid[position]
     readers |= jnp.where(trying & visible[card], bits[card], 0)
-    safe = original[card] & (available | mask)
+    wait = jnp.uint32(0) if wait_masks is None else wait_masks[position]
+    safe, future, wait_valid = prompt_waits.attempt(
+        original[card], mask, available, wait, wait_sources)
+    safe = jnp.where(wait_valid, safe, jnp.uint32(0))
     proof = evidence | original_proof[card] | bits[card]
     found = (safe & mask) != 0
     certain = trying & found & duplicates.singleton(safe) & (safe == mask)
@@ -306,7 +321,7 @@ def _sparse_prompt_attempt(
     )
     evidence = jnp.where(trying & (safe != 0) & ~found, proof, evidence)
     later = jnp.any(compatible & (jnp.arange(compatible.shape[0]) > position))
-    advanced = support_lanes.advance_prefix_ranks(available, safe)
+    advanced = support_lanes.advance_prefix_ranks(future, safe)
     available = jnp.where(trying & (~found | later), advanced, available)
     pending &= ~(trying & ((safe == 0) | found))
     return selected, sources, evidence, readers, pending, available
@@ -314,7 +329,7 @@ def _sparse_prompt_attempt(
 
 def _sparse_prompt_stage(
     route, index, cards, original, original_proof, visible, focus_reader,
-    current, lookup, geometry=None,
+    current, lookup, geometry=None, *, focus_id,
 ):
     """Return the stage's one possible certificate plus ordered prefix state.
 
@@ -332,6 +347,7 @@ def _sparse_prompt_stage(
             ranks.
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Next-stage carry and this stage's optional position/certificate pair.
@@ -340,7 +356,7 @@ def _sparse_prompt_stage(
     # stage.
     consumed, dependency, playable = current
     positions, valid = support_lanes.candidate_positions(
-        route, index, cards, consumed, lookup, geometry
+        route, index, cards, consumed, lookup, geometry, focus_id=focus_id,
     )
     mask = route.stage_identity_masks[index]
     active = (
@@ -376,6 +392,7 @@ def _sparse_prompt_stage(
         return _sparse_prompt_attempt(
             position, progress, positions, valid, mask, prompt, original,
             original_proof, visible, bits, compatible,
+            *prompt_waits.stage(geometry, index),
         )
 
     selected, sources, dependency, _, _, playable = jax.lax.fori_loop(
@@ -402,6 +419,8 @@ def _prompt_sources(
     playable,
     lookup=None,
     geometry=None,
+    *,
+    focus_id,
 ):
     """Materialize original Prompt certificates once after all four stages.
 
@@ -419,6 +438,7 @@ def _prompt_sources(
         playable: Public identity word for ranks currently available to play.
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Card-sized Prompt certificates with their original prefix dependencies.
@@ -453,6 +473,7 @@ def _prompt_sources(
             current,
             lookup,
             geometry,
+            focus_id=focus_id,
         )
 
     _, (indices, sources) = jax.lax.scan(stage, initial, jnp.arange(4))
@@ -542,14 +563,17 @@ def group_proofs(
     compatible = routes.alive & ((routes.identity_masks & focus_domain) != 0)
     if lookup is None and geometry is None:
         lookup = support_lanes.current_positions(cards)
+    geometry = record_geometry.with_wait_sources(
+        geometry, support, proof, focus, playable)
     route_geometry = None if geometry is None else geometry.routes
-    lane = partial(_lane, active_only=active_only)
+    lane = partial(_lane, active_only=active_only, focus_id=focus)
     results = jax.vmap(lane, in_axes=(0,) + (None,) * 7 + (0,))(
         routes, cards, readers, proof, ~hidden, dependency, visible_reader,
         lookup, route_geometry,
     )
     if not active_only:
-        prefixes = jax.vmap(_prompt_sources, in_axes=(0,) + (None,) * 8 + (0,))(
+        prompt = partial(_prompt_sources, focus_id=focus)
+        prefixes = jax.vmap(prompt, in_axes=(0,) + (None,) * 8 + (0,))(
             routes, cards, raw & ground, original_proof, ~hidden, dependency,
             visible_reader, playable, lookup, route_geometry,
         )

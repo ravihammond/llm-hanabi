@@ -68,7 +68,7 @@ skip-excluded-dirs = true
 [project.scripts]
 hanabi-live = "hanabi_live.entrypoint:main"
 hsm-profiler = "rl.hsm_profiler.command:main"
-verify-hgroup = "rl.hgroup_verifier.command:main"
+verify-hgroup = "rl.cli.verify_hgroup:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true

@@ -1,4 +1,4 @@
-"""Replace focused Saves while keeping the original delayed Play alternatives."""
+"""Retain uncertain Saves until an accepted repeat replaces the focus meaning."""
 
 import pytest
 
@@ -84,7 +84,7 @@ def _assert_focus_meanings(game, focus, play, ready, saved, category):
      ("critical", 1, 2, 8, 4329604, 4224, 4194308, 5),
      ("five", 4, 4, 19, 17318416, 16896, 17301520, 3)),
     ids=("two", "five", "critical", "three-further-equivalent-five-reclues"))
-def test_repeated_rank_retires_only_save_and_preserves_delayed_plays(
+def test_repeated_rank_retires_saves_without_losing_delayed_plays(
         save_class, repeats, rank, focus, play, ready, saved, category):
     """Keep all original admitted Plays after each genuine same-focus reclue.
 
@@ -98,8 +98,8 @@ def test_repeated_rank_retires_only_save_and_preserves_delayed_plays(
         saved: Original independent named Save word before the first repeat.
         category: Original Five, Two or Critical role index.
     """
-    # This fixture preserves three Save families. Its old W2 Play is superseded by
-    # the independently known W2 duplicate rule already retained in this fixture.
+    # Bob's uncertain supplier retains matching Save alternatives in every
+    # observer's account. The old W2 duplicate exclusion stays independent.
     game = _accepted_original_save_boundary(save_class, rank)
     _assert_focus_meanings(game, focus, play, ready, saved, category)
     for repeat in range(repeats):

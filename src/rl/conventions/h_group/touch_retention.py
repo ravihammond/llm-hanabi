@@ -52,12 +52,42 @@ def _alternatives(routes, saves):
     # These ten independent lanes are never multiplied across clue groups.
     identity = jnp.maximum(routes.identities, 0).astype(jnp.uint32)
     words = jnp.uint32(1) << identity
-    prefix = ((jnp.uint32(1) << (identity % 5 + 1)) - 1) << (5 * (identity // 5))
+    # Subtract the color's first bit from the bit just above the focus to
+    # include exactly that color's ranks through the focus.
+    prefix = (words << jnp.uint32(1)) - (jnp.uint32(1) << (5 * (identity // 5)))
     reserved = jnp.where(jnp.any(routes.stage_roles != 0, -1), prefix, words)
     saved = saves.identity_masks
     return (jnp.concatenate((routes.alive, saves.alive), -1),
             jnp.concatenate((reserved, saved), -1),
             jnp.concatenate((words, saved), -1))
+
+
+def common_reservation(routes, saves, possible=None):
+    """Intersect qualified reservations across the surviving original meanings.
+
+    Args:
+        routes: Original admitted Play alternatives and their candidates.
+        saves: Original admitted Save alternatives.
+        possible: Optional current compatibility in Play-then-Save lane order.
+
+    Returns:
+        Identities accounted for by every compatible original interpretation.
+    """
+    active, reserved, _ = _alternatives(routes, saves)
+    if possible is not None:
+        active &= possible
+    # A possible receiver reading can veto unanimity, but its hypothetical
+    # connectors cannot reserve copies against another card's interpretation.
+    eligible = jnp.concatenate((routes.evidence_allowed,
+                                jnp.ones_like(saves.alive)), -1)
+    reserved = jnp.where(eligible, reserved, jnp.uint32(0))
+    full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+    options = jnp.where(active, reserved, full)
+    common = jax.lax.reduce(options, full, jax.lax.bitwise_and,
+                            (options.ndim - 1,))
+    # Each real reservation covers at most one color. Only an empty set leaves
+    # the all-identities sentinel intact, and that set reserves nothing.
+    return jnp.where(common == full, 0, common)
 
 
 def _reservation(routes, saves, focus_ids):
@@ -71,18 +101,9 @@ def _reservation(routes, saves, focus_ids):
     Returns:
         Common reserved identities and original-card dependency words.
     """
-    active, reserved, _ = _alternatives(routes, saves)
-    # A possible receiver reading can veto unanimity, but its hypothetical
-    # connectors cannot reserve copies against another card's interpretation.
-    eligible = jnp.concatenate((routes.evidence_allowed,
-                                jnp.ones_like(saves.alive)), -1)
-    reserved = jnp.where(eligible, reserved, jnp.uint32(0))
-    full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
-    options = jnp.where(active, reserved, full)
-    common = jax.lax.reduce(options, full, jax.lax.bitwise_and,
-                            (options.ndim - 1,))
-    # An empty interpretation set proves no reservation or useful obligation.
-    common = jnp.where(jnp.any(active, -1), common, 0)
+    # Completion certificates keep their original dependencies. Current side
+    # notes can share the identity reduction without constructing these proofs.
+    common = common_reservation(routes, saves)
     candidates = routes.candidate_ids
     member = (routes.alive & routes.evidence_allowed)[..., None, None]
     member &= routes.stage_roles[..., None] != 0
@@ -195,16 +216,17 @@ def _conditional_sides(context, domains, routes, saves, completed, duplicates):
     return conditional
 
 
-def _belief_masks(context, touch, focus_masks, trusted, accepted, is_focus):
-    """Remember an accepted receiver interpretation before classifying usefulness.
+def _belief_masks(context, touch, focus_masks, trusted, interpreted, is_focus, accepted):
+    """Keep independent receiver positivity separate from named focus meanings.
 
     Args:
         context: Original reader scopes and conditioned receiver possibilities.
         touch: Existing fresh-touch and independently clean-touch evidence.
         focus_masks: Admitted local Play and Save focus identities.
         trusted: Whether the giver independently promises a clean touch.
-        accepted: Frozen observer admission flags for this clue.
+        interpreted: Receiver admission independent of factual acceptance.
         is_focus: Original focus positions in the recipient's hand.
+        accepted: Existing factual admission, distinct from receiver admission.
 
     Returns:
         Receiver belief words without physical restrictions or useful promises.
@@ -212,15 +234,19 @@ def _belief_masks(context, touch, focus_masks, trusted, accepted, is_focus):
     # The owner hears the clue without seeing their own side cards. Keep that
     # interpretation before another reader classifies a copy as expendable.
     domains = _target(context.conditioned.support_masks, context.clue)
+    # A rejected promise must not inherit exclusions proved only by trusted
+    # convention assumptions. Its independent sides start from literal counts.
+    if context.conditioned.grounded_masks is not None:
+        grounded = _target(context.conditioned.grounded_masks, context.clue)
+        domains = jnp.where(accepted[..., None], domains, grounded)
     domains &= context.clue.identity_mask[:, None, None]
     independent = (focus_masks == 0) & touch.clean & trusted[:, None]
-    admitted = accepted & ((focus_masks != 0) | independent)
-    focus = jnp.where(independent[..., None], domains & touch.useful,
-                      focus_masks[..., None])
-    beliefs = jnp.where(is_focus, domains & focus, domains)
+    admitted = interpreted & ((focus_masks != 0) | independent | ~accepted)
+    focus = jnp.where(independent[..., None], domains & touch.useful, 0)
+    beliefs = jnp.where(is_focus, focus, domains)
 
-    # Only the first accepted positive touch belongs to this immutable ledger.
-    # Later public knowledge refines its display without replacing its origin.
+    # Independent sides survive a correction. A named focus instead gets its
+    # positivity from the interpretation that still applies at the boundary.
     return jnp.where(touch.new & admitted[..., None], beliefs, 0)
 
 
@@ -265,7 +291,8 @@ def _domains(context, touch, focus_masks, trusted, accepted, routes, saves, comp
     return domains, is_focus, reserved_masks, proof
 
 
-def retain(context, touch, focus_masks, trusted, accepted, routes, saves, completed, duplicates):
+def retain(context, touch, focus_masks, trusted, accepted, routes, saves, completed,
+           duplicates, *, interpreted=None):
     """Retain receiver beliefs alongside independently justified touch evidence.
 
     Args:
@@ -278,6 +305,8 @@ def retain(context, touch, focus_masks, trusted, accepted, routes, saves, comple
         saves: Original admitted Save alternatives.
         completed: Recognized completion identity words.
         duplicates: Original recipient duplicate identity words.
+        interpreted: Optional receiver admission, inheriting accepted for
+            native callers that supply only the original factual contract.
 
     Returns:
         Factual touch restrictions and independently retained receiver beliefs.
@@ -300,7 +329,8 @@ def retain(context, touch, focus_masks, trusted, accepted, routes, saves, comple
 
     # An exceptional side still receives the owner's interpretation even when
     # it cannot safely impose a physical restriction or promise a useful copy.
-    beliefs = _belief_masks(context, touch, focus_masks, trusted, accepted, is_focus)
+    admitted = accepted if interpreted is None else interpreted
+    beliefs = _belief_masks(context, touch, focus_masks, trusted, admitted, is_focus, accepted)
     ids = jnp.maximum(context.clue.recipient_card_ids, 0)
     bits = jnp.left_shift(jnp.uint32(1), (ids % 32).astype(jnp.uint32))
     dependencies = jnp.stack((jnp.where(ids < 32, bits, 0),

@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import authority, card_rules, hsm_types, literal, provenance, workers
+from . import authority, card_rules, hsm_types, literal, provenance, record_geometry, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -54,6 +54,25 @@ class ResponseProgress(NamedTuple):
     candidate_enabled: jax.Array
 
 
+class ResponseExplanations(NamedTuple):
+    """Share frozen response support and its original stage membership."""
+
+    support: jax.Array
+    demonstrated: jax.Array
+    concrete: jax.Array
+    current: jax.Array
+    originals: jax.Array
+
+
+class ResponseSource(NamedTuple):
+    """Name a demonstrated original response without exporting hidden faces."""
+
+    group: jax.Array
+    focus: jax.Array
+    required: jax.Array
+    enabled: jax.Array
+
+
 def _response_lookup(state, before, actors):
     """Index current membership and frozen readiness by stable card ID.
 
@@ -81,10 +100,10 @@ def _response_lookup(state, before, actors):
         jnp.tile(jnp.arange(hand, dtype=jnp.int8), players), mode="drop")
 
     # Each observer keeps their own readiness judgement about every owner.
-    ready = state.ready.ready_masks[..., 2] != 0
-    priority = jnp.max(jnp.where(ready, jnp.arange(hand), -1), axis=-1)
+    ready = state.ready.ready_masks[..., 2]
+    priority = jnp.max(jnp.where(ready != 0, jnp.arange(hand), -1), axis=-1)
     priority = priority[jnp.arange(batch)[:, None], jnp.arange(players), actors[:, None]]
-    stored = jnp.zeros((batch, players, hsm_types.MAX_CARDS), jnp.bool_)
+    stored = jnp.zeros((batch, players, hsm_types.MAX_CARDS), jnp.uint32)
     stored = stored.at[games[:, :, None], jnp.arange(players)[None, :, None],
                         indices[:, None, :]].set(ready.reshape((batch, players, -1)), mode="drop")
 
@@ -92,7 +111,7 @@ def _response_lookup(state, before, actors):
                            card_rules.playable_mask(before))
 
 
-def _remaining_candidates(routes, lookup):
+def _original_candidates(routes, lookup):
     """Read enabled original candidates using only current literal evidence.
 
     Args:
@@ -100,32 +119,69 @@ def _remaining_candidates(routes, lookup):
         lookup: Stable-card membership and frozen observer readiness.
 
     Returns:
-        Compatible original membership after public removals and cursor progress.
+        Compatible original membership after public removals and literal clues.
     """
-    # Cursor and enabled bits change membership, never the stored original IDs.
+    # A passed opportunity does not remove a still-compatible original supplier.
     ids = routes.candidate_ids
     safe = jnp.maximum(ids, 0)
     positions = jnp.arange(hsm_types.MAX_CANDIDATES)
     enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
-    remaining = (ids >= 0) & enabled & (positions >= routes.cursor[..., None])
-    remaining &= (lookup.owners[safe] >= 0)
-    remaining &= (lookup.literal[safe] & routes.stage_identity_masks[..., None]) != 0
-    return remaining
+    original = (ids >= 0) & enabled & (lookup.owners[safe] >= 0)
+    original &= (lookup.literal[safe] & routes.stage_identity_masks[..., None]) != 0
+    return original
 
 
-def _first_candidates(routes, lookup):
-    """Read the first candidate in each ordered original response window.
+def _remaining_candidates(routes, lookup):
+    """Read original candidates whose response opportunities remain.
 
     Args:
         routes: One observer's original group and lane arrays.
         lookup: Stable-card membership and frozen observer readiness.
 
     Returns:
+        Compatible original membership filtered by the response cursor.
+    """
+    # Duties retain their order even when passed originals still support meaning.
+    return record_geometry.response_membership(
+        _original_candidates(routes, lookup), routes.cursor)
+
+
+def _passed_finesse(routes, originals, remaining, event, focus):
+    """Recognize a passed original while its lower focus fallback stays enabled.
+
+    Args:
+        routes: Original alternatives and their conditional response windows.
+        originals: Enabled, present and literally compatible original membership.
+        remaining: The same membership filtered by the response cursor.
+        event: Actual public response under consideration.
+        focus: Original focus IDs for the observer's clue groups.
+
+    Returns:
+        Fallback Finesse stages containing the answering passed original.
+    """
+    # Only the old physical card can answer; its replacement inherits no window.
+    passed = originals & ~remaining & (routes.candidate_ids == event.card_id)
+    retry = record_geometry.has_enabled_focus_fallback(
+        routes.candidate_ids, routes.candidate_enabled, routes.stage_roles,
+        routes.conditional, focus[:, None, None])
+    return retry & jnp.any(passed, -1)
+
+
+def _first_candidates(routes, lookup, remaining=None):
+    """Read the first candidate in each ordered original response window.
+
+    Args:
+        routes: One observer's original group and lane arrays.
+        lookup: Stable-card membership and frozen observer readiness.
+        remaining: Already prepared original membership, or None to read it.
+
+    Returns:
         The first compatible original candidate and remaining count per stage.
     """
     # Keep the original response order after absent or incompatible cards leave.
     ids = routes.candidate_ids
-    remaining = _remaining_candidates(routes, lookup)
+    if remaining is None:
+        remaining = _remaining_candidates(routes, lookup)
     first = jnp.argmax(remaining, axis=-1)
     card = jnp.take_along_axis(ids, first[..., None], axis=-1)[..., 0]
     safe_card = jnp.maximum(card, 0)
@@ -148,17 +204,54 @@ def _missed_finesse(routes, first, current, lookup, event):
     Returns:
         Boolean refutation flags per original stage.
     """
-    # A known obligation survives refusal. A newer required Finesse can also
-    # explain why its owner passed this earlier possible card.
+    # Tentative meanings learn only from an otherwise permitted pass. A newer
+    # required Finesse can explain why its owner passed this earlier card.
     tentative = (routes.stage_roles == 3) & ~routes.conditional & current
     playable = (routes.stage_identity_masks & ~lookup.playable) == 0
     owns = (first.owner == event.actor) & (first.card != event.card_id)
     deferred = lookup.priority > first.slot
 
-    return tentative & playable & owns & ~first.ready & ~deferred
+    return tentative & playable & owns & (first.ready == 0) & ~deferred
 
 
-def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
+def _missed_delayed_finesse(routes, focus, first, current, lookup, event):
+    """Withdraw a required delayed interpretation after its real opportunity.
+
+    Args:
+        routes: Original response stages and their recorded completion.
+        focus: Original focus IDs for these groups.
+        first: First surviving original candidate in every stage.
+        current: Pending stage selected before this event changes completion.
+        lookup: Frozen original membership, readiness and public playability.
+        event: Actual public event whose original verdict remains unchanged.
+
+    Returns:
+        Per-stage refusal flags, before actual-event and evidence gates.
+    """
+    # Every earlier prerequisite must have received its own recorded ordinary
+    # answer. Public retirement or another copy cannot manufacture that history.
+    ordinary = (routes.stage_roles == 1) & ~routes.conditional
+    ordinary &= record_geometry.answered(routes)
+    blocked = (routes.stage_roles != 0) & ~ordinary
+    completed = jnp.cumsum(ordinary, axis=-1) - ordinary
+    earlier_blocked = jnp.cumsum(blocked, axis=-1) - blocked
+    delayed = (completed > 0) & (earlier_blocked == 0)
+
+    # The lower focus's conditional fallback is still an ordinary alternative.
+    # Only a genuine higher interpretation loses its prerequisite response.
+    required = routes.stage_identity_masks
+    delayed &= (required & routes.identity_masks[..., None]) == 0
+    ready = (required != 0) & ((required & ~first.ready) == 0)
+    ready &= (required & ~lookup.playable) == 0
+    present = (focus >= 0) & (lookup.owners[jnp.maximum(focus, 0)] >= 0)
+    owns = (first.owner == event.actor) & (first.card != focus[:, None, None])
+    owns &= first.card != event.card_id
+    deferred = lookup.priority > first.slot
+    return (delayed & current & (routes.stage_roles == 3) & ready & owns
+            & present[:, None, None] & ~deferred)
+
+
+def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refusal):
     """Advance all independent original lanes from the same frozen response.
 
     Args:
@@ -167,6 +260,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
         lookup: Original stable-card and permission facts.
         event: Public response, with no identity for a prospective clue pass.
         allow_nonresponse: Trusted actual action or assumed prospective clue.
+        allow_refusal: Resolved actual-event permission per accepted group.
 
     Returns:
         Changed compatibility and stage progress, retaining original geometry.
@@ -175,7 +269,9 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     # second response opportunity during the same selected action.
     pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
     current = pending & (jnp.arange(hsm_types.MAX_STAGES) == jnp.argmax(pending, axis=-1)[..., None])
-    first = _first_candidates(routes, lookup)
+    originals = _original_candidates(routes, lookup)
+    remaining = record_geometry.response_membership(originals, routes.cursor)
+    first = _first_candidates(routes, lookup, remaining)
     active = pending & routes.alive[..., None] & (first.count > 0) & event.active
     # Only an established prescription can interpret silence as a refusal.
     # Public reveals still refine every route, including receiver hypotheses.
@@ -184,7 +280,20 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
         routes, first, current, lookup, event)
     active &= ~missed
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
-    matches = active & event.successful & ((routes.stage_identity_masks & identity) != 0)
+    # A later matching original still completes its public prerequisite, even
+    # when literal clues have excluded every candidate beyond the cursor.
+    completion = pending & routes.alive[..., None] & event.active
+    completion &= _passed_finesse(routes, originals, remaining, event, focus)
+    matches = (active | completion) & event.successful
+    matches &= (routes.stage_identity_masks & identity) != 0
+
+    # A skipped reply can withdraw another observer's delayed interpretation.
+    # Successful public completion wins, and the original verdict stays frozen.
+    refused = _missed_delayed_finesse(routes, focus, first, current, lookup, event)
+    refused &= allow_refusal[:, None, None] & routes.evidence_allowed[..., None]
+    refused &= active & ~matches
+    missed |= refused
+    active &= ~refused
 
     # A matching public copy fulfills a stage even outside its original window.
     # The answering ID later distinguishes discharge from identity-only evidence.
@@ -194,12 +303,12 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse):
     prefix = prompt & event.successful & (first.count > 1)
     passing = active & response_allowed & ~matches & ~prompt & ~finesse
     passing &= routes.conditional & current
-    passing &= (first.card != focus[:, None, None]) & (first.owner == event.actor) & ~first.ready
+    passing &= (first.card != focus[:, None, None]) & (first.owner == event.actor) & (first.ready == 0)
     cursor = jnp.where(prefix | passing, first.position + 1, routes.cursor).astype(jnp.uint8)
     length = jnp.max(jnp.where(routes.candidate_ids >= 0, jnp.arange(5) + 1, 0), axis=-1)
     refuted = missed | (prompt & ~prefix) | finesse | (passing & (cursor == length))
-    # Another played copy retires a now-dead duty below. It does not disprove
-    # the retained identity of this original, still-held focus.
+    # Public completion alone does not disprove the original identity relation.
+    # The caller separately applies any demonstrated conflicting response.
     return ResponseProgress(routes.alive & ~jnp.any(refuted, axis=-1),
                              cursor, routes.done | matches,
                              jnp.where(matches, event.card_id, routes.fulfilled_by)
@@ -284,9 +393,22 @@ def _independent_play(state, before, game, observer, lookup, event, dead):
     beliefs = bank.touch_belief_masks[game, observer]
     positive |= provenance.union(jnp.where(original, beliefs, 0), (0, 1))
 
+    # A rejected clue can independently explain this play. Its current focus
+    # stays separate from older broad touches; neither supplier roles nor
+    # response-narrowed support may make that explanation look certain.
+    receiver_focus = jnp.uint32(0)
+    if state.ready.receiver is not None:
+        receiver = state.ready.receiver
+        position = game, observer, event.actor, slot
+        positive |= receiver.side_beliefs[position]
+        receiver_focus = receiver.focus_domains[position]
+        receiver_focus &= provenance.union(receiver.focus_roles[position], 0)
+        receiver_focus &= domain & ~dead
+
     # Duplicate alternatives can be ignored only after independent positivity
     # exists; identity knowledge by itself never manufactures that permission.
     known = (domain != 0) & ((domain & ~lookup.playable) == 0)
+    known |= (receiver_focus != 0) & ((receiver_focus & ~lookup.playable) == 0)
     duplicated = state.ready.duplicated_masks[game, observer, event.actor, slot]
     useful = domain & positive & ~(dead | duplicated)
     blockers = useful & ~lookup.playable
@@ -299,29 +421,41 @@ def _independent_play(state, before, game, observer, lookup, event, dead):
                     & ((blockers == 0) | uncertain_counts))
 
 
-def _explaining_lanes(routes, lookup, event):
+def _explaining_lanes(routes, lookup, event, focus=None, source=None):
     """Recognize original current prescriptions before any stage is advanced.
 
     Args:
         routes: Original observer-specific alternatives and response geometry.
         lookup: Frozen literal compatibility and Finesse readiness.
         event: Actual successful response under consideration.
+        focus: Original focus IDs when reading another observer's response.
+        source: Existing actor certificate, or None for strict actor attribution.
 
     Returns:
-        Per-lane prescription support, demonstrated duty and concrete duty.
+        Prescription support, demonstrated duties and shared original geometry.
     """
     # A future stage cannot explain an early answer. An original conditional
     # window can explain its actual matching response without changing provenance.
     pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
     current = pending & (jnp.arange(4) == jnp.argmax(pending, axis=-1)[..., None])
-    first = _first_candidates(routes, lookup)
+    originals = _original_candidates(routes, lookup)
+    remaining = record_geometry.response_membership(originals, routes.cursor)
+    first = _first_candidates(routes, lookup, remaining)
+    late = jnp.zeros_like(pending)
+    if source is not None:
+        # The actor certifies their own current duty. Another observer may have
+        # passed this same original while retaining a lower focus interpretation.
+        group = (jnp.arange(focus.shape[0]) == source.group) & (focus == source.focus)
+        late = _passed_finesse(routes, originals, remaining, event, focus)
+        late &= (source.enabled & group)[:, None, None]
+        late &= routes.stage_identity_masks == source.required
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
-    supports = current & routes.alive[..., None] & (first.count > 0)
+    supports = current & routes.alive[..., None] & ((first.count > 0) | late)
     # Established Plays retain alternative originals, not a first-card duty.
     # Either can explain the reply; ordered Prompts and Finesses still cannot.
-    originals = _remaining_candidates(routes, lookup)
-    member = jnp.any(originals & (routes.candidate_ids == event.card_id), axis=-1)
+    member = jnp.any(remaining & (routes.candidate_ids == event.card_id), axis=-1)
     responds = jnp.where(routes.stage_roles == 1, member, first.card == event.card_id)
+    responds |= late
     supports &= responds & ((routes.stage_identity_masks & identity) != 0)
     named = (routes.stage_roles == 2) | (routes.stage_roles == 3)
     # A hypothetical route remains a competing explanation without proving
@@ -329,7 +463,128 @@ def _explaining_lanes(routes, lookup, event):
     demonstrated = supports & named & routes.evidence_allowed[..., None]
     concrete = demonstrated & ~routes.conditional
 
-    return jnp.any(supports, -1), jnp.any(demonstrated, -1), jnp.any(concrete, -1)
+    return ResponseExplanations(jnp.any(supports, -1), jnp.any(demonstrated, -1),
+                                jnp.any(concrete, -1), current, remaining)
+
+
+def _finesse_source(routes, accepted, focus, lookup, event):
+    """Identify one original clue behind the actor's demonstrated blind reply.
+
+    Args:
+        routes: Acting player's frozen original Play alternatives.
+        accepted: Accepted original clue groups in that same scope.
+        focus: Original focus stable IDs for these groups.
+        lookup: Frozen membership, literal information and response readiness.
+        event: Actual public response before any original stage advances.
+
+    Returns:
+        One original group, focus ID and unanimous required identity word.
+    """
+    # Count ordinary dependencies too: an older Play can explain the same move
+    # without confirming the newer Finesse. Several lanes of one clue are fine.
+    explanations = _explaining_lanes(routes, lookup, event)
+    groups = accepted & jnp.any(explanations.support, -1)
+    stages = explanations.current & (routes.stage_roles == 3)
+    stages &= (accepted[:, None] & explanations.demonstrated)[..., None]
+    group = jnp.argmax(jnp.any(stages, axis=(-1, -2)))
+    required = provenance.union(jnp.where(stages, routes.stage_identity_masks, 0),
+                                axis=(0, 1, 2))
+
+    # Export no focus identity: the observer keeps every admitted focus reading.
+    # Different required words cannot become one certificate through overlap.
+    unanimous = jnp.all(~stages | (routes.stage_identity_masks == required))
+    original_focus = focus[group]
+    present = (original_focus >= 0) & (lookup.owners[jnp.maximum(original_focus, 0)] >= 0)
+    enabled = event.active & event.is_play & event.successful & present
+    enabled &= original_focus != event.card_id
+    enabled &= (jnp.sum(groups) == 1) & jnp.any(stages) & unanimous
+    return ResponseSource(group, original_focus, required, enabled)
+
+
+def _response_sources(state, before, lookup, event, dead):
+    """Prepare the actor's small response certificate once for every game.
+
+    Args:
+        state: Frozen original clue records and current card membership.
+        before: Original public authority for independent action explanations.
+        lookup: Shared public lookups with observer-specific response readiness.
+        event: Batched public responses before original records advance.
+        dead: Original publicly dead identity masks for these games.
+
+    Returns:
+        Batched certificates shared by the existing observer response jobs.
+    """
+    # Each game supplies only its actor bank. This fixed reduction adds neither
+    # observer jobs nor a comparison between independent clue groups.
+    def source(game):
+        """Read one actor's unchanged originals for the public response.
+
+        Args:
+            game: Original game index in this response batch.
+
+        Returns:
+            The original response certificate without hidden identity domains.
+        """
+        # Keep identity domains inside the original inference machinery; only
+        # the named response and its public identity leave this small frame.
+        actor = event.actor[game]
+        routes = jax.tree.map(lambda value: value[game, actor], state.clues.play_routes)
+        facts = ResponseLookup(lookup.owners[game], lookup.slots[game],
+            lookup.literal[game], lookup.ready[game, actor],
+            lookup.priority[game, actor], lookup.playable[game])
+        selected = jax.tree.map(lambda value: value[game], event)
+        certificate = _finesse_source(routes, state.clues.accepted[game, actor],
+            state.clues.focus_card_ids[game, actor], facts, selected)
+        # Private ordinary knowledge can explain the play even when another
+        # observer cannot see that reason. It withholds attribution, never faces.
+        ordinary = _independent_play(
+            state, before, game, actor, facts, selected, dead[game])
+        return certificate._replace(enabled=certificate.enabled & ~ordinary)
+
+    # Large training batches reuse the existing bounded workspace; only the
+    # four scalar certificate fields accumulate across these source tiles.
+    return workers.map_jobs(source, jnp.arange(state.hand_card_ids.shape[0]))
+
+
+def _withdrawn_prompts(routes, accepted, focus, lookup, event, source,
+                       explanations, observer):
+    """Release only the observer's mistaken stage of one explained response.
+
+    Args:
+        routes: Observer's original alternatives before response learning.
+        accepted: Accepted original clue groups in this observer's scope.
+        focus: Original focus stable IDs in the same group order.
+        lookup: Frozen original membership and public literal evidence.
+        event: Actual successful response with its public identity.
+        source: Actor's original response certificate without hidden faces.
+        explanations: Already prepared local support and original membership.
+        observer: Observer whose own Prompt assumption may be corrected.
+
+    Returns:
+        Matching original Prompt stages, before the frozen trust gate applies.
+    """
+    # Another clue may have the same hidden-Prompt disagreement. Count its
+    # matching current prerequisite even when the played card is not a member.
+    originals = explanations.originals
+    current = explanations.current & routes.alive[..., None]
+    matching = current & jnp.any(originals, -1)
+    identity = jnp.uint32(1) << jnp.maximum(event.identity, 0).astype(jnp.uint32)
+    matching &= (routes.stage_identity_masks & identity) != 0
+    alternatives = accepted & (jnp.any(explanations.support, -1)
+                               | jnp.any(matching, axis=(-1, -2)))
+    unique = (jnp.sum(alternatives) == 1) & alternatives[source.group]
+
+    # The certificate changes only this observer's own supplier assumption.
+    # Focus identities and independent stages remain in their original records.
+    owners = lookup.owners[jnp.maximum(routes.candidate_ids, 0)]
+    owned = jnp.any(originals, -1) & jnp.all(~originals | (owners == observer), -1)
+    outside = ~jnp.any(originals & (routes.candidate_ids == event.card_id), -1)
+    group = (jnp.arange(focus.shape[0]) == source.group) & (focus == source.focus)
+    present = (focus >= 0) & (lookup.owners[jnp.maximum(focus, 0)] >= 0)
+    enabled = source.enabled & unique & (observer != event.actor)
+    stage = current & (routes.stage_roles == 2) & owned & outside
+    stage &= routes.stage_identity_masks == source.required
+    return stage & (enabled & group & accepted & present)[:, None, None]
 
 
 def _matching_records(routes, labels, identities):
@@ -389,7 +644,7 @@ def _retain_visible_records(routes, saves, focus, accepted, lookup, physical,
 
 
 def _retain_explanations(state, before, game, observer, routes, saves, lookup,
-                          event, trusted_follow, dead):
+                          event, trusted_follow, dead, source):
     """Retain only evidence enabled by a trusted nonordinary original response.
 
     Args:
@@ -403,18 +658,22 @@ def _retain_explanations(state, before, game, observer, routes, saves, lookup,
         event: Real response whose verdict is already frozen.
         trusted_follow: Independently frozen actor Follow verdict.
         dead: Original publicly dead identity mask.
+        source: Shared actor certificate naming no hidden focus identities.
 
     Returns:
-        Alternatives carrying event-local explanation evidence only.
+        Retained alternatives and independently withdrawn supplier stages.
     """
     # Ordinary safe plays communicate no choice between existing explanations.
     enabled = trusted_follow & event.successful
     enabled &= ~_independent_play(state, before, game, observer, lookup, event, dead)
-    support, demonstrated, concrete = _explaining_lanes(routes, lookup, event)
+    focus = state.clues.focus_card_ids[game, observer]
+    explanations = _explaining_lanes(routes, lookup, event, focus, source)
+    support, demonstrated, concrete = explanations[:3]
     accepted = state.clues.accepted[game, observer]
     explains = accepted & jnp.any(demonstrated, axis=-1)
     original = jnp.any(concrete & accepted[:, None])
-    focus = state.clues.focus_card_ids[game, observer]
+    withdrawn = enabled & _withdrawn_prompts(
+        routes, accepted, focus, lookup, event, source, explanations, observer)
     routes, saves = _retain_visible_records(routes, saves, focus, accepted, lookup,
         before.player_hands[game], observer, event.actor, enabled & original)
 
@@ -430,7 +689,7 @@ def _retain_explanations(state, before, game, observer, routes, saves, lookup,
     retained = support & ~(consumed & survivor[:, None])
 
     return (routes.replace(alive=routes.alive & (~unique[:, None] | retained)),
-            saves.replace(alive=saves.alive & ~unique[:, None]))
+            saves.replace(alive=saves.alive & ~unique[:, None]), withdrawn)
 
 
 def _deferred_readers(state, before, game, observer, lookup):
@@ -573,7 +832,8 @@ def _establish_deferred(state, before, game, observer, routes, lookup,
 # Actual responses and prospective clue passes use the same original bank.
 # A shared trace keeps those callers from rebuilding identical observer loops.
 @jax.jit
-def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False):
+def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False,
+                       actual_complete=False):
     """Run independent observer response jobs in bounded worker tiles.
 
     Args:
@@ -582,6 +842,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         event: Batched actual or prospective responses.
         trusted_follow: Frozen actual actor Follow flags, false for clue passes.
         hypothetical: Assume a candidate clue follows while preparing its context.
+        actual_complete: Frozen resolved verdict flags, false for prospective passes.
 
     Returns:
         State with changed original response progress and unchanged cached facts.
@@ -590,8 +851,10 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     # comparison between every candidate and every card in the game.
     lookup = _response_lookup(state, before, event.actor)
     dead = card_rules.dead_mask(before)
+    sources = _response_sources(state, before, lookup, event, dead)
     batch, players = state.hand_card_ids.shape[:2]
     games, observers = jnp.indices((batch, players))
+    actual_complete = jnp.broadcast_to(actual_complete, (batch,))
 
     def advance(game, observer):
         """Advance one observer with their original readiness and public event.
@@ -610,21 +873,32 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
             lookup.literal[game], lookup.ready[game, observer],
             lookup.priority[game, observer], lookup.playable[game])
         selected = jax.tree.map(lambda value: value[game], event)
+        source = jax.tree.map(lambda value: value[game], sources)
 
         # A Grounded-safe action can Follow without confirming withdrawn
         # conventions in either the actor's SELF view or this observer's model.
         usable = ~state.ready.simplified[game, observer, selected.actor]
         usable &= ~state.ready.simplified[game, selected.actor, selected.actor]
         trusted = trusted_follow[game] & usable
-        routes, saves = _retain_explanations(state, before, game, observer, routes, saves,
-            facts, selected, trusted, dead[game])
+        routes, saves, withdrawn = _retain_explanations(
+            state, before, game, observer, routes, saves, facts, selected,
+            trusted, dead[game], source)
         routes = _establish_deferred(state, before, game, observer, routes, facts,
                                       selected, trusted)
 
-        # Only semantic nonresponse uses this gate. Public matching responses
-        # and original-card departures still advance their recorded progress.
+        # Other observers may read refusal even when the chosen action violates.
+        # The owner keeps their supported response until new evidence changes it.
+        refusal = actual_complete[game] & usable & state.clues.accepted[game, observer]
+        refusal &= observer != selected.actor
         progress = _advance_routes(routes, state.clues.focus_card_ids[game, observer],
-                                    facts, selected, (trusted_follow[game] | hypothetical) & usable)
+            facts, selected, (trusted_follow[game] | hypothetical) & usable, refusal)
+        # Complete the public rank against the original window first. Only then
+        # release its disproved supplier requirement, retaining the real answer.
+        withdrawn &= progress.done & progress.alive[..., None]
+        withdrawn &= progress.fulfilled_by == selected.card_id
+        progress = progress._replace(candidate_enabled=jnp.where(
+            withdrawn, jnp.uint8(hsm_types.SUPPLIER_WITHDRAWN),
+            progress.candidate_enabled))
         return progress, saves.alive
 
     result, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
@@ -683,7 +957,7 @@ def _retire_focus_roles(routes, departed, identity, dead):
 
 
 def advance_public_duties(state, before, after, action_ids, legal, topology,
-                           *, trusted_follow):
+                           *, trusted_follow, response_complete):
     """Retire public duties and condition a departed focus on its real reveal.
 
     Args:
@@ -694,6 +968,7 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         legal: Original authority legality [B].
         topology: Static standard player and hand geometry.
         trusted_follow: Original actor Follow verdict, frozen before learning.
+        response_complete: Whether the frozen actual verdict is operationally resolved.
 
     Returns:
         State with public role retirement retained separately from original
@@ -707,7 +982,8 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
     is_play = event.active & (action_ids >= topology.hand_size)
     response = ResponseEvent(event.actor, event.card_id, event.identity,
                               event.successful, is_play, actual)
-    state = _advance_responses(state, before, response, trusted_follow)
+    state = _advance_responses(state, before, response, trusted_follow,
+                               actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes
     departed = event.active[:, None, None] & (bank.focus_card_ids
                                               == event.card_id[:, None, None])

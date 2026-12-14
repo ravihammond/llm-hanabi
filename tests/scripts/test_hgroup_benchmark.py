@@ -25,19 +25,24 @@ def _summary(rows):
                 min_seconds=min(seconds), max_seconds=max(seconds))
 
 
-def _result(seconds):
-    """Build three explicitly terminated fixture histories totaling 154 turns.
+def _result(seconds, turn_counts=(52, 51, 51)):
+    """Build three explicitly terminated fixture histories of specified lengths.
 
     Args:
         seconds: One positive measured duration per public action.
+        turn_counts: Independent complete-game action counts for seeds zero to two.
 
     Returns:
         Complete timing rows, public game counters and their fixture summaries.
     """
+    # Each declared game keeps its final extension and every earlier timing row.
     rows, games, offset = [], [], 0
-    for seed, turns, extension in ((0, 52, 4), (1, 51, 4), (2, 51, 0)):
-        current = [dict(seed=seed, turn=turn, action=28 if turn < turns - 1 else extension,
-                        protected=turn < turns - 1, seconds=seconds[offset + turn],
+    for seed, (turns, extension) in enumerate(zip(
+            turn_counts, ((4,), (4, 4, 4), (0,)), strict=True)):
+        protected = turns - len(extension)
+        current = [dict(seed=seed, turn=turn,
+                        action=28 if turn < protected else extension[turn - protected],
+                        protected=turn < protected, seconds=seconds[offset + turn],
                         follows=True, violations=False, unresolved=False, capacity_overflow=False)
                    for turn in range(turns)]
         rows.extend(current)
@@ -47,54 +52,95 @@ def _result(seconds):
     return dict(rows=rows, games=games, summary=_summary(rows))
 
 
-def _report(index, seconds, *, after=False):
+def _report(index, seconds, *, after=False, turn_counts=(52, 51, 51)):
     """Create an independent process report with fixed host and workload facts.
 
     Args:
         index: Corresponding pair index.
         seconds: Raw measured complete-turn timings.
         after: Whether this report belongs to the changed canonical source.
+        turn_counts: Complete public action counts for the three fixture games.
 
     Returns:
         A completed report with independent process and source provenance.
     """
-    result = _result(seconds)
+    # Warmup and measurement replay the same complete declared histories.
+    result = _result(seconds, turn_counts)
+    total_turns = sum(turn_counts)
     process = index + (10 if after else 0)
-    histories = [dict(seed=game["seed"], protected=game["turn"] - 1,
+    histories = [dict(seed=game["seed"], protected=game["turn"] - (3 if game["seed"] == 1 else 1),
                       actions=[row["action"] for row in result["rows"] if row["seed"] == game["seed"]])
                  for game in result["games"]]
     return dict(mode="complete", implementation="h_group", completed_phase="complete",
                 run_id=f"fixture-process-{process}", process_created_at=1000.0 + process,
                 machine=dict(host="fixture-host", pid=100 + process, backend="cpu",
                              persistent_compilation_cache_enabled=False, xla_flags="--fixture"),
-                settings=dict(num_players=5, complete_turns=154, warmup_turns=154,
+                settings=dict(num_players=5, complete_turns=total_turns, warmup_turns=total_turns,
                               timing_scope="ready_boundary_to_ready_boundary", compiler_options={}),
                 source_fingerprints={"semantic_model.py": ("b" if after else "a") * 64},
                 benchmark_source_fingerprints={"paired.py": "c" * 64},
-                histories=histories, warmup=_result([0.1] * 154), measured=result,
+                histories=histories, warmup=_result([0.1] * total_turns, turn_counts), measured=result,
                 summary=result["summary"], preparation={}, final_tracker_arrays={},
                 process_peak_rss_bytes=1000)
 
 
-def _files(tmp_path, *, factors=(1.0, 1.02, 1.04, 1.06, 1.08)):
+def _files(tmp_path, *, factors=(1.0, 1.02, 1.04, 1.06, 1.08),
+           turn_counts=(52, 51, 51)):
     """Write five corresponding independent before and after process reports.
 
     Args:
         tmp_path: Test-owned artifact directory.
         factors: Changed-run latency multiplier in corresponding pair order.
+        turn_counts: Complete action counts shared by both sides of every pair.
 
     Returns:
         Separate ordered input path lists accepted by the command interface.
     """
+    # Changing a fixture's length changes both revisions, never just one side.
     before, after = [], []
     for index, factor in enumerate(factors):
         duration = 0.2 + index * 0.05
         for changed, paths in ((False, before), (True, after)):
             path = tmp_path / f"{'after' if changed else 'before'}-{index}.json"
-            seconds = [duration * (factor if changed else 1)] * 154
-            path.write_text(json.dumps(_report(index, seconds, after=changed)))
+            seconds = [duration * (factor if changed else 1)] * sum(turn_counts)
+            path.write_text(json.dumps(_report(
+                index, seconds, after=changed, turn_counts=turn_counts)))
             paths.append(path)
     return before, after
+
+
+def test_complete_history_lengths_come_from_the_identical_public_workload(tmp_path):
+    """Compare complete games after an approved public prefix changes length.
+
+    Args:
+        tmp_path: Test-owned reports from five independent process pairs.
+    """
+    # This independent fixture varies the middle game's length. Every one of
+    # its 153 moves and its complete terminal extension stays on both revisions.
+    before, after = _files(tmp_path, turn_counts=(52, 50, 51))
+    result = paired.run(before, after, tmp_path / "comparison.json")
+
+    assert result["summary"]["turns_per_run"] == 153
+    assert result["summary"]["performance_gate_passed"] is True
+    assert result["summary"]["median_paired_mean_ratio"] == pytest.approx(1.04)
+
+
+def test_complete_comparison_keeps_every_fixed_terminal_extension_move(tmp_path):
+    """Retain three terminal plays after seed one's shorter protected prefix.
+
+    Args:
+        tmp_path: Test-owned complete reports for the current public workload.
+    """
+    # The genuine authority needs three final plays for seed one. These fixed
+    # public inputs extend its 49 protected moves to a 52-turn completed game.
+    before, after = _files(tmp_path, turn_counts=(52, 52, 51))
+    result = paired.run(before, after, tmp_path / "comparison.json")
+    history = result["pairs"][0]["before"]["report"]["histories"][1]
+
+    assert history["protected"] == 49
+    assert history["actions"][49:] == [4, 4, 4]
+    assert result["summary"]["turns_per_run"] == 155
+    assert result["summary"]["performance_gate_passed"] is True
 
 
 def _change(path, operation):

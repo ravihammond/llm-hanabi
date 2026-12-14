@@ -25,6 +25,7 @@ class ProfilerConfig:
     socket: str | None = None
     capture_game: bool = False
     capture_all: bool = False
+    regenerate: bool = False
 
 
 def _non_negative(value: str) -> int:
@@ -105,10 +106,15 @@ def _parser() -> argparse.ArgumentParser:
         help="save a reviewed prefix to approved/games/ by default",
     )
     parser.add_argument(
+        "--regenerate",
+        action="store_true",
+        help="regenerate the matching approved game using its saved actions",
+    )
+    parser.add_argument(
         "--all",
         dest="capture_all",
         action="store_true",
-        help="regenerate every approved game after one confirmation",
+        help="regenerate every approved game after one confirmation (implies --regenerate)",
     )
     parser.add_argument("--socket")
     parser.add_argument("--num-games", type=_positive)
@@ -133,39 +139,39 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate_capture_all(
+def _validate_regeneration(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    """Reject batch options that would override saved game inputs.
+    """Reject regeneration options that would override saved game inputs.
 
     Args:
         parser: Command parser used to report argument errors.
         args: Parsed arguments before ordinary defaults have been restored.
 
     Raises:
-        SystemExit: Batch capture is combined with another mode or selector.
+        SystemExit: Regeneration is combined with another mode or input override.
     """
-    # Absence stays distinct from explicit defaults until batch validation ends.
-    if not args.capture_all:
+    # Explicit defaults must not silently override the saved action history.
+    if not (args.regenerate or args.capture_all):
         return
+    option = "--all" if args.capture_all else "--regenerate"
     if not args.capture_game:
-        parser.error("--all requires --capture-game")
+        parser.error(f"{option} requires --capture-game")
     selectors = (
         "num_games",
-        "num_players",
-        "seed",
-        "game_index",
         "turn",
         "preset_actions",
         "json_output",
     )
+    if args.capture_all:
+        selectors += ("num_players", "seed", "game_index")
     conflicts = [
         "--" + name.replace("_", "-")
         for name in selectors
         if getattr(args, name) is not None
     ]
     if conflicts:
-        parser.error("--all cannot be combined with " + ", ".join(conflicts))
+        parser.error(f"{option} cannot be combined with " + ", ".join(conflicts))
 
 
 def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfig:
@@ -180,7 +186,7 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
     # Reject incomplete requests before the command loads the semantic runtime.
     parser = _parser()
     args = parser.parse_args(argv)
-    _validate_capture_all(parser, args)
+    _validate_regeneration(parser, args)
     actions = args.preset_actions or ()
     turn = args.turn
     if turn is None:
@@ -207,4 +213,5 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
         socket=args.socket,
         capture_game=args.capture_game,
         capture_all=args.capture_all,
+        regenerate=args.regenerate or args.capture_all,
     )

@@ -34,15 +34,15 @@ def test_unclued_finesse_candidate_preserves_two_save(action, two_save):
     blind = action_diagnostics.ACTION_FACT_NAMES.index("finesse_route")
     assert diagnostic.focus_card_ids.tolist() == [[10]]
     assert diagnostic.facts[..., save].tolist() == [two_save]
-    if not two_save:
-        assert diagnostic.facts[..., blind].tolist() == [True]
+    assert diagnostic.facts[..., blind].tolist() == [not two_save]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]
     assert verdict.capacity_overflow.tolist() == [False]
     assert verdict.unresolved.tolist() == [False]
 
     # The selected clue retains that same meaning on original focus ID10.
-    # A recognized connection and a Save remain independent alternatives.
+    # A rank Save excludes the new blind response; the color clue still earns
+    # its original finesse because it supplies no named Save interpretation.
     selected = scenario.advance(action)
     assert selected.follows.tolist() == [True]
     assert selected.violations.tolist() == [False]
@@ -51,6 +51,9 @@ def test_unclued_finesse_candidate_preserves_two_save(action, two_save):
     assert int(scenario.state.hand_card_ids[0, 2, 0]) == 10
     saved = int(scenario.state.ready.role_masks[0, 0, 2, 0, 4])
     assert bool(saved & (1 << 21)) is two_save
+    if two_save:
+        routes = scenario.state.clues.play_routes
+        assert not bool((routes.alive[..., None] & (routes.stage_roles == 3)).any())
     if not two_save:
         routes = scenario.state.clues.play_routes
         blue_two = routes.alive[0, 0, 0] & (routes.identities[0, 0, 0] == 21)
@@ -362,9 +365,13 @@ def test_chop_play_protection_survives_known_trash_and_clean_alternative(action,
     scenario = _playable_chop_boundary()
     verdict, diagnostic = clue_rule_test_support.inspect_clue(scenario, action)
     for name, expected in (("direct_route", True), ("good_touch", clean),
-                           ("save_principle", True), ("two_save_meaning", False)):
+                           ("save_principle", True), ("two_save_meaning", action == 16)):
         index = action_diagnostics.ACTION_FACT_NAMES.index(name)
         assert diagnostic.facts[..., index].tolist() == [expected]
+
+    # R2 stays a Play. Rank Two also permits future W2/B2 Saves despite the Y1.
+    saves = (1 << 16) | (1 << 21) if action == 16 else 0
+    assert diagnostic.meaning_identities[0].tolist() == [1 << 1, 0, 0, saves, 0]
     assert diagnostic.focus_card_ids.tolist() == [[5]]
     assert verdict.follows.tolist() == [True]
     assert verdict.violations.tolist() == [False]
