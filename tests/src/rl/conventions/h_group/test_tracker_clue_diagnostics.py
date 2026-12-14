@@ -45,7 +45,8 @@ def original_diagnostic_context(active):
         jnp.zeros((1, 3, 3, 5, 2), jnp.uint32),
         jnp.asarray(((0, 4, 1),), jnp.int32), jnp.zeros((1,), jnp.uint32),
         jnp.asarray(([3, 2, 2, 2, 1] * 5,), jnp.int32),
-        jnp.asarray(((1, 0, 2),), jnp.int32), ready, ready)
+        jnp.asarray(((1, 0, 2),), jnp.int32), ready, ready,
+        outside_guarantees=jnp.zeros((1, 3), jnp.uint32))
 
 
 def original_diagnostic_routes(mode, poison_column=0, poison_role=3):
