@@ -12,7 +12,7 @@ from rl.training.metric_history import record_metrics
 
 from rl.training.training_types import RunOutputs, TrainingContext
 from rl.evaluation.evaluation_plots import generate_action_plots, plot_xp_matrix
-from rl.evaluation.cross_play import get_cross_play_scores
+from rl.evaluation.cross_play import cross_play_rosters, get_cross_play_scores
 
 
 class DeviceProjection(NamedTuple):
@@ -84,12 +84,26 @@ def _record_action_diagnostics(
     for label_index, label in enumerate(labels):
         for process_id in range(config["NUM_GPUS"]):
             document[f"{process_id}_eval/{label}"] = knowledge[label_index][process_id]
-    for process_id in range(config["NUM_GPUS"]):
-        figure = generate_action_plots(action_matrices[process_id], process_id)
-        record_metrics({f"{process_id}_eval/ActionMatrix/SP_{process_id}": figure})
-        plt.close(figure)
+    pairwise = config.get("TRAIN_PAIRWISE_XP", False)
+    # The action heatmap encodes only two-player clue targets and hand sizes.
+    if not pairwise or config["ENV_KWARGS"]["num_agents"] == 2:
+        for process_id in range(config["NUM_GPUS"]):
+            figure = generate_action_plots(action_matrices[process_id], process_id)
+            record_metrics({f"{process_id}_eval/ActionMatrix/SP_{process_id}": figure})
+            plt.close(figure)
     if len(xp_scores):
         figure = plot_xp_matrix(scores, xp_scores)
+        if pairwise:
+            axis = figure.axes[0]
+            axis.set_ylabel("Focal policy (one seat)")
+            axis.set_xlabel("Partner policy (all remaining seats)")
+            figure.tight_layout()
+            # Preserve the individual learning curves as well as the matrix image.
+            for model, score in enumerate(scores):
+                document[f"SelfPlay/{model}"] = score
+            pairs = cross_play_rosters(len(scores), 2, pairwise=True)
+            for (focal, partner), score in zip(pairs, xp_scores, strict=True):
+                document[f"CrossPlay/{focal}_with_{partner}"] = score
         record_metrics({"All/XP_Matrix": figure})
         plt.close(figure)
 
@@ -110,7 +124,13 @@ def log_policy_scores(config, rng, actor_params, update_steps, document):
     # Score every pairing together so scores and action plots use the same deals.
     rng, evaluation_key = jax.random.split(rng)
     started = time.time()
-    results = get_cross_play_scores(evaluation_key, actor_params, -1, config)
+    results = get_cross_play_scores(
+        evaluation_key,
+        actor_params,
+        -1,
+        config,
+        pairwise=config.get("TRAIN_PAIRWISE_XP", False),
+    )
     scores, xp_scores, knowledge, _, actions, _, _, _, _ = results
     print("All Time for XP:", time.time() - started)
     _record_action_diagnostics(config, scores, xp_scores, knowledge, actions, document)
