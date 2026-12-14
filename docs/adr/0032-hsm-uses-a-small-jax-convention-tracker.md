@@ -784,14 +784,28 @@ for multiple-copy identities and ordinary physical-copy deductions remain intact
 Collective Two Saves reuse the original owned supplier certificate. Possible
 protected contributors must already be playable before the clue; hypothetical
 coverage is insufficient. A terminal Five needs a recognized completion or Save
-meaning before its single-useful exception excuses dead sides. Nonterminal Good
-Touch remains independent of focused-meaning recognition.
+meaning before its single-useful exception excuses dead sides. Ordinary
+nonterminal Good Touch remains independent of focused-meaning recognition.
 
-A focus reservation excuses a fresh side only if that side could already have
-held the reserved focus identity. Prior known Trash and previously gotten sides
-retain their independent handling. First identifying an unrelated dead side
-cannot retroactively make it previously known Trash. Chop protection still
-judges the action independently.
+A stable focus may reserve one useful identity when every conditioned side
+possibility is Trash, independently Duplicated or covered by the reservation.
+Normally each fresh side must have been able to hold that identity before the
+clue. Prior known Trash and previously gotten sides retain their own rules.
+
+Waive only that prior eligibility check when the entire colour or rank has
+exactly the reserved identity left and the focus has a recognized Play or Save
+for it. Start with the whole literal clue and exclude permanent Trash and
+independently guaranteed useful copies. A particular card's exclusions cannot
+remove an otherwise useful identity from this calculation. Reuse existing
+identity words and certificates. Keep all focus, copy, connection safety and
+Chop protection checks.
+
+For example, with Yellow at four, a yellow clue focusing a direct Y5 Play can
+also touch a fresh card already known to be a non-Five. The clue reveals that
+side as Trash because all lower yellows have played. It does not make the card
+previously known Trash. A separate copy can be Duplicated only with independent
+evidence and physical capacity for both copies. The receiver can judge a
+clued side discardable without establishing either fact for every identity.
 
 A newly touched side conflicts with a new blind prerequisite only when the
 existing identity-witness rule establishes the matching identity. A hidden
@@ -895,8 +909,9 @@ Collect SIDE reservations and GROUP guarantees in one chronological walk with
 separate accumulators and the SIDE-first merge afterward. Prepare touch inputs
 once: preliminary connection/Save checks use known-side flags and useful words;
 final copy-count, outside-bad and clean-touch checks run after meaning
-recognition. Original known-Trash masks precede focus reservation; the Five
-waiver is refined only at the final stage.
+recognition. Original known-Trash masks precede focus reservation. Use the
+recognized meanings at the final stage to check terminal Fives and any
+reservation that needs the exception to prior side eligibility.
 
 The actor-only prospective clue profile starts from owner support directly.
 Its sole observer is the giver, whose owner selection already replaces the

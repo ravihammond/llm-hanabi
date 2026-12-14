@@ -15,6 +15,16 @@ _Avoid_: Actual identity
 **Good Touch identity**:
 An identity in the modeled owner's supported receiver beliefs or factual positive evidence that is neither Trash nor Duplicated. Current usefulness can change without rewriting the original interpretation. Good Touch alone does not establish a physical identity or a mandatory useful-copy guarantee.
 
+A [Good Touch clue](docs/h-group/good-touch-principle.md#what-counts-as-trash)
+can reveal expendable side cards when its unambiguous Play or Save focus
+accounts for the last useful identity of the entire colour or rank.
+Already played or permanently blocked identities and independently guaranteed
+copies leave no further useful play. For example, if only G2 remains useful
+among Twos, a Two clue focusing G2 can reveal a dead side already known
+to be non-green. An uncertain B2 promise cannot establish that G2 is last.
+The [side-card rule](docs/adr/0032-hsm-uses-a-small-jax-convention-tracker.md#touch-and-save-rules)
+preserves the distinction between Trash and Duplicated identities.
+
 **Receiver touch belief**:
 The modeled recipient's interpretation of a positive clue, retained separately from factual acceptance, physical restrictions and useful-copy guarantees. A game-legal convention violation can leave a mistaken interpretation. Equivalent side cards with equivalent receiver evidence receive equivalent beliefs, even when an observer sees different actual identities. Independent side beliefs survive a focus correction; named focus beliefs depend on the surviving original meaning. Beliefs contribute to ordinary Good Touch, compact notes and owner action reasoning; they do not enter physical matching or certify hidden suppliers.
 
