@@ -6,6 +6,8 @@ import numpy as np
 from flax.core import freeze, unfreeze
 from flax.traverse_util import unflatten_dict
 
+from rl.envs.evaluation_environment import get_verifier, uses_raw_evaluation
+
 
 def unwrap_state(s):
     """Peel environment wrappers to expose the authority state.
@@ -229,17 +231,14 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
             or pol_cfg.get("config_yaml_path")
             or pol_cfg.get("config_yaml")
         )
-        if train_yaml:
-            train_cfg = load_yaml_dict_resolved(train_yaml)
+        # Pipeline policy files can embed all training fields at the top level.
+        train_cfg = load_yaml_dict_resolved(train_yaml) if train_yaml else pol_cfg
 
     if not isinstance(train_cfg, dict):
         return None
 
-    if "VERIFIER_TYPE" not in train_cfg:
-        return None
-
-    if train_cfg["VERIFIER_TYPE"] == "h-group":
-        return {"VERIFIER_TYPE": "h-group"}
+    if uses_raw_evaluation(train_cfg):
+        return {"VERIFIER_TYPE": train_cfg.get("VERIFIER_TYPE", "none")}
     if "CONVENTIONS" not in train_cfg:
         return None
 
@@ -249,16 +248,49 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
         r_mix = None
 
     return {
-        "VERIFIER_TYPE": train_cfg.get("VERIFIER_TYPE"),
+        "VERIFIER_TYPE": train_cfg.get("VERIFIER_TYPE", "unit"),
         "CONVENTIONS": train_cfg.get("CONVENTIONS"),
         "R_MIX": r_mix,
     }
 
 
+def load_metric_config(config_path, first_policy, second_policy):
+    """Resolve optional proxy metrics from an explicit file or a saved policy.
+
+    Args:
+        config_path: Optional metric or policy configuration supplied by the user.
+        first_policy: Path to the first player's policy settings.
+        second_policy: Path to the second player's policy settings.
+
+    Returns:
+        The selected evaluation settings with reward shaping disabled.
+
+    Raises:
+        ValueError: No checkpoint or explicit configuration specifies a mode.
+    """
+
+    # An explicit file takes precedence, including an explicit plain mode.
+    if config_path:
+        config = load_yaml_dict_resolved(config_path)
+        if "VERIFIER_TYPE" not in config:
+            config = infer_convention_cfg_from_policy_cfg(config_path)
+    else:
+        config = infer_convention_cfg_from_policy_cfg(first_policy)
+        if config is None:
+            config = infer_convention_cfg_from_policy_cfg(second_policy)
+
+    if config is None or (not uses_raw_evaluation(config) and not config.get("CONVENTIONS")):
+        raise ValueError("Specify a verifier and its conventions with --convention_cfg.")
+
+    # Historical metrics observe moves while scores always use the game reward.
+    config.pop("R_MIX", None)
+    return config
+
+
 def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
     """Wrap raw authority when legacy convention metrics are requested.
 
-    Canonical HSM configuration returns the original authority unchanged.
+    Plain and HSM checkpoints use the original authority directly.
     Legacy configuration returns a reward wrapper and labels used to report
     applies, played, broken, and action-taken metrics.
 
@@ -269,15 +301,15 @@ def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
     Returns:
         Environment, wrapper-present flag, and optional verifier labels.
     """
+    # Resolve the saved mode before importing the historical wrapper.
     if not convention_cfg:
         return base_env, False, None
-    if convention_cfg.get("VERIFIER_TYPE") == "h-group":
+    verifier, labels = get_verifier(convention_cfg)
+    if verifier is None:
         return base_env, False, None
 
-    from rl.conventions.base import BaseConventionRewardWrapper  # noqa: WPS433 (initialize policy dependencies lazily)
-    from rl.conventions.utils import get_verifier  # noqa: WPS433
+    from rl.conventions.base import BaseConventionRewardWrapper
 
-    verifier, labels = get_verifier(convention_cfg)
     r_mix = convention_cfg.get("R_MIX")
     if r_mix is False:
         r_mix = None

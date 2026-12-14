@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import importlib
-
 import jax
 import jax.numpy as jnp
 import pytest
@@ -14,10 +12,6 @@ from rl.constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
     update_controller_state,
 )
-
-train = importlib.import_module("rl.training.train")
-ippo_hdr = importlib.import_module("rl.training.hdr.ippo_hdr")
-
 
 def _adaptive_config(**overrides):
     """Build adaptive controller settings with per-scenario overrides.
@@ -268,16 +262,9 @@ def test_ippo_hdr_runner_state_carries_pid_controller_state_without_training() -
     assert bool(final_runner_state[6].has_prev_j)
 
 
-@pytest.mark.parametrize("training_module", [train, ippo_hdr])
-def test_shared_rollout_constraint_update_matches_entry_point_contract(
-    training_module,
-) -> None:
-    """Check shared rollout constraint update matches entry point contract.
-
-    Args:
-        training_module: Prepared training entry point whose shared helper is checked."""
-
-    # Reduce the same rollout metrics, then compare each entry point’s helper and controller outputs.
+def test_rollout_constraint_update_counts_only_acting_decisions() -> None:
+    """Check feedback counts and the resulting multiplier together."""
+    # Include an inactive row so unmasked totals would give a different update.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo",
         CONSTRAINT_OBJECTIVE="global_rate",
@@ -306,10 +293,6 @@ def test_shared_rollout_constraint_update_matches_entry_point_contract(
         config,
     )
 
-    assert (
-        training_module.update_adaptive_constraints_from_rollout
-        is update_adaptive_constraints_from_rollout
-    )
     assert metrics["constraint_T"] == pytest.approx(3.0)
     assert metrics["constraint_O"] == pytest.approx(3.0)
     assert metrics["constraint_V"] == pytest.approx(1.0)

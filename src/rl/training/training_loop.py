@@ -14,7 +14,6 @@ from rl.game.game_seed import keys_from_game_seed_range
 from rl.training.training_setup import initialize_update_state
 from rl.training.training_evaluation import (
     DeviceProjection,
-    log_eval_bm_metrics,
     log_eval_policy_metrics,
     project_devices,
 )
@@ -106,8 +105,6 @@ def _outer_update(
     document: dict[str, Any] = {}
     if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:
         rng = log_eval_policy_metrics(context, rng, projection, document)
-    if context.config["TRAIN_BELIEF_MODEL"] and not context.h_group_route:
-        rng = log_eval_bm_metrics(context, rng, projection)
     _save_checkpoints(context, index, projection)
     elapsed = now - last_call_time
     remaining = (
@@ -146,7 +143,9 @@ def run_training(context: TrainingContext, rng: jax.Array) -> dict[str, Any]:
         game_keys, (context.config["NUM_GPUS"], context.config["NUM_ENVS"])
     )
     update_states = initialize(
-        init_keys, context.actor_critic_params, context.belief_model_params,
+        init_keys,
+        context.actor_critic_params,
+        context.belief_model_params,
         device_game_keys,
     )
     pmapped_update = jax.pmap(partial(update_agents, context), axis_name="devices")

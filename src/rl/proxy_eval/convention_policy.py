@@ -4,6 +4,7 @@ from typing import Optional
 import jax.numpy as jnp
 from flax.core import freeze, unfreeze
 from flax.traverse_util import unflatten_dict
+from rl.envs.evaluation_environment import get_verifier
 from rl.proxy_eval.policy_config import (
     load_yaml_dict_resolved, unwrap_state,
 )
@@ -63,16 +64,9 @@ class RLConvPolicy:
 
         self._validate_environment(config, env)
 
-        # Canonical HSM never changes policy availability. Legacy checkpoints
-        # retain only their explicitly configured reproduction masking.
-        if config.get("VERIFIER_TYPE") == "h-group":
-            self.verifier = None
-            self.mask_type = None
-        else:
-            from rl.conventions.utils import get_verifier  # noqa: WPS433
-
-            self.verifier, _ = get_verifier(config)
-            self.mask_type = config.get("CONV_PI_INJECTION", None)
+        # Apply the saved action filter only to historical convention policies.
+        self.verifier, _ = get_verifier(config)
+        self.mask_type = config.get("CONV_PI_INJECTION") if self.verifier is not None else None
 
         # Load full ActorCritic params (eval.py style).
         flat = st_load_flax(params_path)

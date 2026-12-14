@@ -12,8 +12,7 @@ import jax.numpy as jnp
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper
 from rl.models.agent import Agent
-from rl.conventions.base import BaseConventionRewardWrapper
-from rl.conventions.utils import get_verifier
+from rl.envs.evaluation_environment import build_evaluation_environment
 from rl.models.networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
 from rl.game.game_seed import (
     keys_from_game_seed_range,
@@ -392,9 +391,9 @@ def evaluate_belief_models(
     """
 
     # Construct the original wrappers before binding the unchanged scan and vmap boundaries.
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    env, verifier, raw_scores = build_evaluation_environment(config)
+    if raw_scores:
+        raise ValueError("Belief convention metrics require a historical verifier.")
     env = LogWrapper(env)
     agent = Agent(config, env)
 

@@ -11,6 +11,7 @@ defaults:
 "NUM_RNN_LAYERS": 1
 
 # Convention Parameters
+"VERIFIER_TYPE": "legacy-h-group-flat"
 "CONVENTIONS": [
   "play",
   "prompt"

@@ -21,6 +21,7 @@ from jaxmarl.wrappers.baselines import LogWrapper, load_params
 from omegaconf import OmegaConf
 from rl.models.recurrent import LstmCellWithHiddenStateReset
 from rl.game.game_seed import keys_from_game_seed_range
+from rl.training.configuration import validate_training_config
 from rl.training.hdr.ippo_hdr_recurrent_setup import build_learning_rate_schedule, build_training_loop
 
 
@@ -225,7 +226,8 @@ def make_train(config):
     Returns:
         A callable accepting the network key and training/evaluation game keys.
     """
-    # Derive actor and minibatch counts before wrapping the environment.
+    # Reject unavailable modes before constructing the recurrent trainer's games.
+    validate_training_config(config, plain_only=True)
     env = make("hanabi", num_agents=config.num_players)
     config.num_actors = env.num_agents * config.num_envs
     config.num_updates = config.total_timesteps // config.num_steps // config.num_envs
@@ -250,8 +252,11 @@ def main(config):
     Returns:
         None.
     """
-    # Merge the checkpoint configuration before selecting its seed and starting tracking.
+    # Only plain training is supported by this separate recurrent model.
     OmegaConf.set_struct(config, False)
+    validate_training_config(config, plain_only=True)
+
+    # Merge the checkpoint configuration before selecting its seed and starting tracking.
     network_config = {"network": OmegaConf.load(config.network.config_checkpoint_path)}
     config = OmegaConf.merge(config, network_config)
     config.seed = network_config["network"].seed

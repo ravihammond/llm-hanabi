@@ -16,8 +16,7 @@ from rl.evaluation.belief_evaluation import (
 from rl.models.checkpoint_storage import load_model_parameters
 from rl.models.agent import Agent
 from rl.models.networks import ActorCritic
-from rl.conventions.unit import encode_convention
-from rl.conventions.utils import get_verifier
+from rl.envs.evaluation_environment import get_verifier, uses_raw_evaluation
 import time
 
 
@@ -33,11 +32,7 @@ def _evaluation_environment(config):
 
     # Read convention labels and observation dimensions before applying legacy policy flags.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    if config.get("VERIFIER_TYPE") == "h-group":
-        config["CONVENTIONS_STR"] = ["HSM"]
-    else:
-        _, convention_labels = get_verifier(config)
-        config["CONVENTIONS_STR"] = convention_labels
+    _, config["CONVENTIONS_STR"] = get_verifier(config)
     obs_shape = env.observation_space(env.agents[0]).shape
     if not isinstance(obs_shape, tuple):
         # Ensure we always treat observation as tuple-shaped.
@@ -265,8 +260,8 @@ def _report_policy_metrics(
 def evaluate(config):
     """Run configured policy and optional belief-model evaluation workloads.
 
-    Canonical HSM checkpoints use raw authority legality and publish only score
-    and policy-behavior results; evaluation never constructs the HSM runtime.
+    Plain and HSM checkpoints share raw authority legality and report scores
+    and policy behaviour in one pass.
 
     Args:
         config: Mutable evaluation configuration and checkpoint locations.
@@ -275,7 +270,7 @@ def evaluate(config):
     # Prepare existing model states before splitting evaluation keys and visiting conventions in order.
     env, obs_shape = _evaluation_environment(config)
     rng = jax.random.PRNGKey(config["SEED"])
-    bm_train_state = build_belief_evaluation_state(config, env)
+    raw_scores = uses_raw_evaluation(config)
     actor_critic_params_list, actor_critic_params_stacked = _actor_parameters(
         config, env, obs_shape, rng
     )
@@ -284,7 +279,7 @@ def evaluate(config):
     rng, _rng = jax.random.split(rng)
 
     if config["EVAL_POLICY"]:
-        if config.get("VERIFIER_TYPE") != "h-group":
+        if not raw_scores:
             for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
                 rng, _rng = jax.random.split(rng)
                 _report_policy_metrics(
@@ -294,7 +289,9 @@ def evaluate(config):
         rng, _rng = jax.random.split(rng)
         _report_policy_metrics(_rng, actor_critic_params_list, -1, "All", config)
 
-    if config["EVAL_BELIEF_MODEL"] and config.get("VERIFIER_TYPE") != "h-group":
+    if config["EVAL_BELIEF_MODEL"] and not raw_scores:
+        # Only historical belief metrics require loading the companion model.
+        bm_train_state = build_belief_evaluation_state(config, env)
         for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
             bm_acc, conv_played = evaluate_belief_models(
                 bm_train_state, actor_critic_params_stacked, conv_idx, config

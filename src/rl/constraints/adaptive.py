@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
-from rl.conventions.resolved import ResolvedConventionClassifier
+if TYPE_CHECKING:
+    from rl.conventions.resolved import ResolvedConventionClassifier
 
 ADAPTIVE_CONSTRAINT_MODE = "adaptive_constraint"
 REWARD_SHAPING_MODES = ("r_mix", ADAPTIVE_CONSTRAINT_MODE, "none")
@@ -131,6 +132,8 @@ def build_resolved_classifier_for_config(
 
     if reward_shaping_mode(config) != ADAPTIVE_CONSTRAINT_MODE:
         return None
+    from rl.conventions.resolved import ResolvedConventionClassifier
+
     validate_adaptive_constraint_config(config)
     return ResolvedConventionClassifier(
         conventions=tuple(config.get("CONVENTIONS", ()))
@@ -138,18 +141,18 @@ def build_resolved_classifier_for_config(
 
 
 def reward_shaping_mode(config: Any) -> str:
-    """Return the configured reward shaping mode with the legacy default.
+    """Return the configured reward shaping mode with shaping disabled by default.
 
     Args:
         config: Training configuration with controller and reward settings.
 
     Returns:
-        The configured reward shaping mode with the legacy default.
+        The configured reward shaping mode with shaping disabled by default.
     """
 
-    # Apply the legacy default, then reject modes the training loop cannot interpret.
+    # Use the training default, then reject modes the training loop cannot interpret.
 
-    mode = config.get("REWARD_SHAPING_MODE", "r_mix")
+    mode = config.get("REWARD_SHAPING_MODE", "none")
     if mode not in REWARD_SHAPING_MODES:
         raise ValueError(f"Invalid REWARD_SHAPING_MODE: {mode}")
     return mode
@@ -240,6 +243,16 @@ def validate_adaptive_constraint_config(config: Any) -> None:
             "adaptive_constraint requires CONV_ACTION_MASKING_COEF to be 0"
         )
     _validate_controller_gains(adaptive_config)
+
+
+def validate_controller_config(config: Any) -> None:
+    """Check the shared controller settings for any supported Hanabi topology.
+
+    Args:
+        config: Resolved HSM training configuration.
+    """
+    # The legacy classifier has a two-player restriction specific to that evaluator.
+    _validate_controller_gains(adaptive_constraint_config(config))
 
 
 def _validate_controller_gains(adaptive_config: AdaptiveConstraintConfig) -> None:
@@ -757,7 +770,7 @@ def compute_training_cost_advantages(
     *,
     gamma: float,
     gae_lambda: float,
-) -> jnp.ndarray:
+) -> jnp.ndarray | None:
     """Return actor-loss cost advantages for the configured constraint mode.
 
     Args:
@@ -771,12 +784,14 @@ def compute_training_cost_advantages(
         gae_lambda: GAE-style trace parameter for cost returns.
 
     Returns:
-        Zero cost advantages outside dynamic adaptive controllers, otherwise
+        None for plain training, zero costs for fixed shaping, otherwise
         discounted returns over raw selected-action violation costs.
     """
 
     # Return zero costs for fixed shaping and discounted raw costs for dynamic feedback.
 
+    if reward_shaping_mode(config) == "none":
+        return None
     if not ppo_lagrangian_advantages_enabled(config):
         return jnp.zeros_like(reward_advantages)
 

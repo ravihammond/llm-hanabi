@@ -22,8 +22,6 @@ from rl.constraints.adaptive import (
 )
 from rl.constraints import adaptive as canonical_adaptive
 from rl.conventions.resolved import ResolvedConventionClassifier
-from rl.training.hdr import ippo_hdr_setup
-from rl.training import training_setup
 
 train = importlib.import_module("rl.training.train")
 ippo_hdr = importlib.import_module("rl.training.hdr.ippo_hdr")
@@ -59,52 +57,6 @@ def _adaptive_config(**overrides):
         "INITIAL_LAMBDA": 0.25,
         "MAX_LAMBDA": 100.0,
     }
-    config.update(overrides)
-    return config
-
-
-def _naming_config(**overrides):
-    """Build the minimal configuration used by run-name checks.
-
-    Args:
-        **overrides: Configuration fields changed by the current scenario.
-
-    Returns:
-        Minimal naming configuration with the requested overrides."""
-
-    # Keep naming inputs independent of environment construction.
-    config = {
-        "TRAIN_POLICY": True,
-        "TRAIN_BELIEF_MODEL": False,
-        "OBL": False,
-        "CRITIC_CENTRALIZED": False,
-        "ENV_KWARGS": {"num_agents": 2},
-        "CONVENTIONS": ["play", "chop"],
-        "R_MIX": False,
-    }
-    config.update(overrides)
-    return config
-
-
-def _make_train_config(**overrides):
-    """Build the configuration needed to reach wrapper construction.
-
-    Args:
-        **overrides: Configuration fields changed by the current scenario.
-
-    Returns:
-        Training configuration needed to construct the wrapper."""
-
-    # Extend the naming defaults with the existing environment and convention settings.
-    config = _naming_config(
-        CONVENTIONS=["play", "chop"],
-        R_MIX=False,
-        CONV_ACTION_LOSS_MASKS=False,
-        CONV_PI_INJECTION=False,
-        REWARD_SHAPING_MODE="r_mix",
-        ENV_NAME="hanabi",
-        ENV_KWARGS={"num_agents": 2},
-    )
     config.update(overrides)
     return config
 
@@ -174,99 +126,18 @@ def test_base_config_defines_controller_defaults() -> None:
     assert base_config["PID_KD"] == pytest.approx(0.0)
 
 
-@pytest.mark.parametrize(
-    "r_mix, expected_has_tag",
-    [
-        (False, False),
-        ([0.0, 0.0, 0.0], False),
-        ([0.0, 0.2, 0.0], True),
-        ([(0.0, 0.0, 0.0)], False),
-        ([(0.0, 0.0, 0.0), (0.0, 0.2, 0.0)], True),
-    ],
-)
 @pytest.mark.parametrize("training_module", [train, ippo_hdr])
-def test_training_run_naming_uses_normalized_legacy_reward_mix(
-    training_module,
-    r_mix,
-    expected_has_tag,
-) -> None:
-    """Verify that training run naming uses normalized legacy reward mix.
+@pytest.mark.parametrize("mix", [False, [0.0, 0.2, 0.0], [[0.0, 0.0, 0.0]]])
+def test_trainers_reject_retired_reward_mixes(training_module, mix):
+    """Reject old reward configs before any game or checkpoint is required.
 
     Args:
-        training_module: Existing trainer module whose configuration boundary is checked.
-        r_mix: Legacy reward-mix spelling supplied by the parametrized scenario.
-        expected_has_tag: Whether the normalized mix should add a naming tag.
+        training_module: Main or standard HDR entry point.
+        mix: Historical flat, nested or disabled setting.
     """
-
-    # Generate the run name and tags from each supported reward-mix spelling.
-    run_name, tags = training_module._get_run_name_and_tags(_naming_config(R_MIX=r_mix))
-
-    assert ("_R_MIX" in run_name) is expected_has_tag
-    assert ("R_MIX" in tags) is expected_has_tag
-
-
-@pytest.mark.parametrize(
-    "r_mix, expected",
-    [
-        (False, [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]),
-        ([0.0, 0.2, 0.0], [(0.0, 0.2, 0.0), (0.0, 0.2, 0.0)]),
-        ([(0.0, 0.2, 0.0)], [(0.0, 0.2, 0.0), (0.0, 0.2, 0.0)]),
-        (
-            [(0.0, 0.1, 0.0), (0.0, 0.2, 0.0)],
-            [(0.0, 0.1, 0.0), (0.0, 0.2, 0.0)],
-        ),
-    ],
-)
-@pytest.mark.parametrize("training_module", [train, ippo_hdr])
-def test_training_make_train_passes_normalized_reward_mix_to_wrapper(
-    monkeypatch,
-    training_module,
-    r_mix,
-    expected,
-) -> None:
-    """Verify that training make train passes normalized reward mix to wrapper.
-
-    Args:
-        monkeypatch: Pytest fixture for scoped replacement of external effects.
-        training_module: Existing trainer module whose configuration boundary is checked.
-        r_mix: Legacy reward-mix spelling supplied by the parametrized scenario.
-        expected: Expected normalized reward mix.
-    """
-
-    # Stop at wrapper construction to inspect the normalized mix without running training.
-    captured = {}
-
-    class WrapperConstructed(RuntimeError):
-        pass
-
-    def capture_wrapper(**kwargs):
-        """Record the reward mix and stop before environment execution.
-
-        Args:
-            **kwargs: Arguments forwarded by the observed production call.
-        """
-
-        # Capture the wrapper argument before raising the local construction sentinel.
-        captured["r_mix"] = kwargs["r_mix"]
-        raise WrapperConstructed
-
-    setup_module = training_setup if training_module is train else ippo_hdr_setup
-    monkeypatch.setattr(setup_module.jaxmarl, "make", lambda *args, **kwargs: object())
-    monkeypatch.setattr(
-        setup_module,
-        "get_verifier",
-        lambda config: (object(), ["play", "chop"]),
-    )
-    monkeypatch.setattr(setup_module, "BaseConventionRewardWrapper", capture_wrapper)
-
-    with pytest.raises(WrapperConstructed):
-        training_module.make_train(
-            _make_train_config(R_MIX=r_mix),
-            run_name="test",
-            wandb_run_name="test",
-        )
-
-    assert captured["r_mix"] == expected
+    # Even a zero mix previously activated a verifier in training.
+    with pytest.raises(ValueError, match="R_MIX"):
+        training_module.make_train({"R_MIX": mix}, "test", "test")
 
 
 def test_rejects_unknown_reward_shaping_mode() -> None:
@@ -691,15 +562,15 @@ def test_rejects_legacy_action_loss_masks_alias() -> None:
         build_resolved_classifier_for_config(config)
 
 
-def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
-    """Verify that ippo maxent uses canonical action loss masks key."""
+def test_ippo_maxent_omits_action_loss_masks() -> None:
+    """Verify that ippo maxent omits both legacy loss masks."""
 
-    # Read the committed experiment and check that it uses the supported configuration key.
+    # Read the committed experiment and check that both old spellings are gone.
     ippo_maxent_config = yaml.safe_load(
         (TRAIN_SRC / "config" / "ippo_maxent.yaml").read_text()
     )
 
-    assert "CONV_ACTION_LOSS_MASKS" in ippo_maxent_config
+    assert "CONV_ACTION_LOSS_MASKS" not in ippo_maxent_config
     assert "ACTION_LOSS_MASKS" not in ippo_maxent_config
 
 

@@ -2,11 +2,10 @@ defaults:
   - ippo_maxent
   - _self_
 
-# Count-only adaptive-constraint smoke/config slice for 2-player high-entropy
-# IPPO. This is a runnable experiment config; smoke tests intentionally do not
-# run full training regression.
-
-# Convention Parameters
+# Preserve the historical two-player experiment for independent reproduction.
+# Current training uses ippo_maxent_hsm_rcpo for HSM constraints.
+"VERIFIER_TYPE": "legacy-h-group-flat"
+"CONVENTIONS": ["play", "critical_save", "gtp", "chop", "2save", "5save"]
 "REWARD_SHAPING_MODE": "adaptive_constraint"
 "CONSTRAINT_CONTROLLER": "fixed_lambda"  # override with rcpo, pi, or pid
 "CONSTRAINT_OBJECTIVE": "balanced_max"

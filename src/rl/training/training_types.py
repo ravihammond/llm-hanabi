@@ -10,14 +10,11 @@ class TrainingContext(NamedTuple):
 
     config: Any
     env: Any
-    h_group_route: bool
     h_group_runtime: Any | None
-    verifier: Any
-    shaping_mode: str
     production_step: Callable[..., Any]
+    fictitious_step: Callable[..., Any] | None
     actor_critic_params: Any
     belief_model_params: Any
-    legacy_convention_names: tuple[str, ...]
     run_name: str
     wandb_run_name: str
 
@@ -37,9 +34,8 @@ class TrainingTrajectory(NamedTuple):
     trajectory: Any
     targets: Any
     advantages: Any
-    cost_advantages: Any
+    cost_advantages: Any | None
     belief_metrics: Any
     controller_state: Any
     constraint_metrics: Any
     env_reward: Any
-    convention_reward: Any

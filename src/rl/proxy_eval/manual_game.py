@@ -45,7 +45,7 @@ from rl.proxy_eval.sample_crossplay import (  # noqa: E402
     ActorLstmPolicyOut,
     RLConvPolicy,
     actor_uses_policy_out,
-    infer_convention_cfg_from_policy_cfg,
+    load_metric_config,
     infer_z_required_for_rl_vae,
     load_actor_vars_for_rl,
     load_yaml_dict_resolved,
@@ -415,36 +415,12 @@ def _configure_metrics(args, base_env):
         Environment after optional convention wrapping.
     """
 
-    # Optionally wrap with convention wrapper (metrics only; keep r_mix=0 for score semantics)
-    if args.convention_metrics:
-        conv_cfg = None
-        if args.convention_cfg:
-            raw = load_yaml_dict_resolved(args.convention_cfg)
-            if isinstance(raw, dict) and raw.get("VERIFIER_TYPE") is not None and raw.get("CONVENTIONS") is not None:
-                conv_cfg = {
-                    "VERIFIER_TYPE": raw.get("VERIFIER_TYPE"),
-                    "CONVENTIONS": raw.get("CONVENTIONS"),
-                    "R_MIX": [0.0, 0.0, 0.0],
-                }
-            else:
-                # Allow passing a policy cfg (e.g., eval_configs/conv.yaml) and infer conventions from it.
-                conv_cfg = infer_convention_cfg_from_policy_cfg(args.convention_cfg)
-                if conv_cfg is None:
-                    raise ValueError(
-                        "--convention_cfg must either contain VERIFIER_TYPE+CONVENTIONS, "
-                        "or be a policy cfg from which we can infer them."
-                    )
-                conv_cfg = dict(conv_cfg)
-                conv_cfg["R_MIX"] = [0.0, 0.0, 0.0]
-        else:
-            conv_cfg = infer_convention_cfg_from_policy_cfg(args.player0_cfg) or infer_convention_cfg_from_policy_cfg(args.player1_cfg)
-            if conv_cfg is None:
-                conv_cfg = {"VERIFIER_TYPE": "legacy-h-group-flat", "CONVENTIONS": ["play"], "R_MIX": [0.0, 0.0, 0.0]}
-            else:
-                conv_cfg = dict(conv_cfg)
-                conv_cfg["R_MIX"] = [0.0, 0.0, 0.0]
-        base_env, _ = maybe_wrap_env_with_conventions(base_env, conv_cfg)
-    return base_env
+    # Resolve optional historical metrics exactly as the batched proxy command does.
+    if not args.convention_metrics:
+        return base_env
+    config = load_metric_config(args.convention_cfg, args.player0_cfg, args.player1_cfg)
+    env, _, _ = maybe_wrap_env_with_conventions(base_env, config)
+    return env
 
 
 def _build_controllers(args, env, action_dim):

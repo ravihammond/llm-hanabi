@@ -30,7 +30,7 @@ from rl.game.game_seed import (
     validate_game_seed_range,
 )
 
-from rl.conventions.utils import get_verifier
+from rl.envs.evaluation_environment import get_verifier
 from rl.evaluation.eval_inference import _apply_eval_derived_flags, load_saved_config
 from rl.evaluation.cross_play import get_cross_play_scores
 from rl.evaluation.game_render import format_render_action, render_self_play_game
@@ -552,11 +552,7 @@ def run_folder_eval(
         folder, model_seed, all_models, render
     )
     actor_critic_params = load_actor_critic_params(checkpoint_paths)
-    if config.get("VERIFIER_TYPE") == "h-group":
-        config["CONVENTIONS_STR"] = ["HSM"]
-    else:
-        _, convention_labels = get_verifier(config)
-        config["CONVENTIONS_STR"] = convention_labels
+    _, config["CONVENTIONS_STR"] = get_verifier(config)
 
     return _run_loaded_folder_eval(
         folder,

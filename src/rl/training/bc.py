@@ -24,6 +24,7 @@ from rl.datasets.dataset import HanabiLiveGamesDataset
 from rl.datasets.dataloader import HanabiLiveGamesDataloader
 from rl.datasets.trajectory import make_trajectory_batcher, transform_trajectory_batch
 from rl.evaluation.cross_play import get_cross_play_scores
+from rl.training.configuration import normalized_training_config
 
 
 # ---------------------------------------------------------------------------
@@ -260,17 +261,17 @@ def eval_self_play(rng, train_state, config):
     Returns:
         Mean, median, extrema, and the number of perfect rollout scores.
     """
+    # Evaluate the learned policy on game-legal moves with a single score pass.
     eval_config = {
-        **config,
+        **normalized_training_config(config, plain_only=True),
         "PUBLIC_RNN": False,
         "ACTOR_FF_STREAM": False,
         "CRITIC_FF_STREAM": False,
         "NUM_GPUS": jax.device_count(),
-        "CONV_PI_INJECTION": ["None"],
         "GREEDY_EVAL": True,
     }
     _, _, _, _, _, _, _, _, sp_scores_raw = get_cross_play_scores(
-        rng, [{"params": train_state.params}], conv_idx=0, config=eval_config
+        rng, [{"params": train_state.params}], conv_idx=-1, config=eval_config
     )
     # sp_scores_raw: (1, num_rollouts) — flatten to per-rollout scores
     rollout_scores = sp_scores_raw[0]
@@ -562,6 +563,7 @@ def train(config):
     Returns:
         None.
     """
+    config = normalized_training_config(config, plain_only=True)
     rng = jax.random.PRNGKey(config["SEED"])
 
     # Keep dataset splitting and augmentation ahead of model initialization.
@@ -630,6 +632,7 @@ def tune(default_config):
     """
 
     # Define the existing search space, then submit each sampled configuration to the same trainer.
+    default_config = normalized_training_config(default_config, plain_only=True)
     sweep_config = {
         "name": f"ActorCritic-LSTM-BC-Sweep-{default_config.get('SWEEP_FITNESS', 'best_sp_mean')}",
         "method": "random",
@@ -705,7 +708,7 @@ def main():
 
     with initialize(version_base=None, config_path="../config"):
         cfg = compose(config_name="bc")
-        config = OmegaConf.to_container(cfg, resolve=True)
+        config = normalized_training_config(cfg, plain_only=True)
 
     if config.get("HP_TUNE", False):
         tune(config)

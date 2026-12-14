@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 from functools import partial
 import os
 import re
@@ -16,14 +15,7 @@ from omegaconf import OmegaConf
 import wandb
 import yaml
 
-from rl.constraints.adaptive import (
-    normalize_reward_mix,
-    update_adaptive_constraints_from_rollout,
-)
-from rl.training.training_evaluation import (
-    log_eval_bm_metrics as _log_eval_bm_metrics,
-    log_eval_policy_metrics as _log_eval_policy_metrics,
-)
+from rl.training.configuration import normalized_training_config
 from rl.training.training_loop import run_training
 from rl.training.training_setup import build_training_context
 
@@ -46,41 +38,6 @@ def make_train(config: Any, run_name: str, wandb_run_name: str):
     return partial(run_training, context)
 
 
-def log_eval_policy_metrics(context, rng, projection, document):
-    """Run the policy-evaluation pathway used by the training host.
-
-    Args:
-        context: Shared training dependencies and configuration.
-        rng: Evaluation random key from the host loop.
-        projection: Host projection of the current training state.
-        document: Metric document populated by policy evaluation.
-
-    Returns:
-        Random key after the configured policy evaluations.
-    """
-
-    # Preserve the public forwarding seam until evaluation ownership is migrated.
-
-    return _log_eval_policy_metrics(context, rng, projection, document)
-
-
-def log_eval_bm_metrics(context, rng, projection):
-    """Run the belief-evaluation pathway used by the training host.
-
-    Args:
-        context: Shared training dependencies and configuration.
-        rng: Evaluation random key from the host loop.
-        projection: Host projection of the current training state.
-
-    Returns:
-        Random key after the configured belief evaluations.
-    """
-
-    # Keep the existing belief-evaluation forwarding call without changing its inputs.
-
-    return _log_eval_bm_metrics(context, rng, projection)
-
-
 def _obl_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[str]]:
     """Derive the existing OBL level, name, and ordered tags.
 
@@ -91,7 +48,7 @@ def _obl_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[str]
     Returns:
         The historical run name and its ordered tags.
     """
-    # Read the existing checkpoint level before appending the configured OBL tags.
+    # Read the existing checkpoint level before appending the OBL tags.
     tags: list[str] = []
     if config["BELIEF_MODEL_FOLDER"] is False:
         level = "1"
@@ -106,18 +63,12 @@ def _obl_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[str]
         tags.append(f"L{level}")
     run_name = f"OBL{level}_{num_agents}_L{level}"
     tags += ["OBL", num_agents, f"L{level}"]
-    if config.get("CONV_AWARE_BELIEF_MODEL", False):
-        run_name += "_CONV_AWARE_BM"
-        tags.append("CONV_AWARE_BM_")
     if config["CRITIC_CENTRALIZED"]:
         run_name += "_CENTRAL"
         tags.append("CENTRAL")
     else:
         run_name += "_LOCAL"
         tags.append("LOCAL")
-    if config.get("CONV_BELIEF_INJECTION", False):
-        run_name += "_BELIEF_INJECTION"
-        tags.append("_BELIEF_INJECTION")
     return run_name, tags
 
 
@@ -131,7 +82,7 @@ def _belief_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[s
     Returns:
         The historical run name and its ordered tags.
     """
-    # Keep checkpoint-derived levels and policy-injection labels in their original order.
+    # Keep the checkpoint-derived level in the belief model name.
     tags: list[str] = []
     run_name = f"BM_{num_agents}"
     tags += ["BM", num_agents]
@@ -147,18 +98,6 @@ def _belief_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[s
         level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)))
         run_name += f"_L{level}"
         tags.append(f"L{level}")
-    injection = config.get("CONV_PI_INJECTION", False)
-    injection = [injection] if isinstance(injection, str) else injection
-    active = {
-        value for value in injection if value and str(value).strip().upper() != "NONE"
-    }
-    if len(active) == 1:
-        (mask_type,) = active
-        run_name += f"_{mask_type}_PI_INJECTION"
-        tags.append(f"{mask_type}_PI_INJECTION")
-    elif active:
-        run_name += "_MIXED_PI_INJECTION"
-        tags.append("MIXED_PI_INJECTION")
     return run_name, tags
 
 
@@ -172,7 +111,7 @@ def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
         Run name and ordered tags.
     """
 
-    # Choose the historical workflow label, then append reward-mixing tags in order.
+    # Choose the workflow label from the policy and player settings.
 
     run_name = ""
     tags: list[str] = []
@@ -186,13 +125,6 @@ def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
         else:
             run_name = f"IPPO_{num_agents}"
             tags += [num_agents, "IPPO"]
-        reward_mix = normalize_reward_mix(
-            config.get("R_MIX", False),
-            len(config.get("CONVENTIONS", config.get("CONVENTIONS_STR", ["HSM"]))),
-        )
-        if any(any(float(value) != 0.0 for value in row) for row in reward_mix):
-            run_name += "_R_MIX"
-            tags.append("R_MIX")
     elif config["TRAIN_BELIEF_MODEL"]:
         run_name, tags = _belief_run_name_and_tags(config, num_agents)
     return run_name, tags
@@ -207,6 +139,7 @@ def single_run(config: Any) -> None:
 
     # Resolve one seed and run name before opening the tracking run and training.
 
+    config = normalized_training_config(config)
     seed = config["SEED"] if config["SEED"] is not False else np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
     run_name, tags = _get_run_name_and_tags(config)
@@ -223,66 +156,6 @@ def single_run(config: Any) -> None:
         run.finish()
 
 
-def tune(default_config: Any) -> None:
-    """Run the historical action-masking coefficient sweep.
-
-    Args:
-        default_config: Base configuration copied for each sweep point.
-    """
-
-    # Retain the existing sweep configuration and copy it for every requested point.
-
-    default_config["CHECKPOINTS"] = False
-    default_config["TOTAL_TIMESTEPS"] = 1e9
-    run_name, tags = _get_run_name_and_tags(default_config)
-    wandb_run_name = run_name + default_config["SUFFIX"]
-    print("Default Config:", default_config)
-    default_seed = (
-        default_config["SEED"]
-        if default_config["SEED"] is not False
-        else np.random.randint(10000)
-    )
-
-    def objective() -> None:
-        """Run one sweep point supplied by Weights & Biases."""
-
-        # Read the sweep point into an independent copy before starting its training.
-
-        wandb.init(project="multi-sweeps")
-        config = copy.deepcopy(default_config)
-        config.update(dict(wandb.config))
-        print("running experiment with params:", config)
-        make_train(config, run_name, wandb_run_name)(jax.random.PRNGKey(default_seed))
-
-    sweep_config = {
-        "name": "conv_action_masking_coef_sweep",
-        "method": "grid",
-        "metric": {"name": "Avg SP", "goal": "maximize"},
-        "parameters": {
-            "CONV_ACTION_MASKING_COEF": {
-                "values": [
-                    0.000001,
-                    0.000005,
-                    0.00001,
-                    0.00005,
-                    0.0001,
-                    0.0005,
-                    0.001,
-                    0.005,
-                    0.01,
-                    0.05,
-                    0.1,
-                    0.2,
-                    0.5,
-                ]
-            }
-        },
-    }
-    wandb.login()
-    sweep_id = wandb.sweep(sweep_config, entity="shshnkreddy", project="multi-sweeps")
-    wandb.agent(sweep_id, objective)
-
-
 def parse_args() -> argparse.Namespace:
     """Parse the training configuration source.
 
@@ -297,7 +170,7 @@ def parse_args() -> argparse.Namespace:
         "experiment",
         nargs="?",
         default="ippo",
-        help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
+        help="Experiment config name (e.g. ippo, ippo_maxent, ippo_maxent_hsm_rcpo)",
     )
     parser.add_argument(
         "--config-file",
@@ -311,7 +184,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    """Load a resolved configuration and start training or tuning."""
+    """Load a resolved configuration and start training."""
 
     # Read the selected configuration source before dispatching the existing run mode.
 
@@ -324,10 +197,7 @@ def main() -> None:
             hydra_config = compose(config_name=args.experiment)
             print(OmegaConf.to_yaml(hydra_config))
             config = OmegaConf.to_container(hydra_config, resolve=True)
-    if config.get("HYP_TUNE", False):
-        tune(config)
-    else:
-        single_run(config)
+    single_run(config)
 
 
 if __name__ == "__main__":

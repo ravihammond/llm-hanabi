@@ -40,7 +40,6 @@
 "OBL": False # !!!
 "ACTING_PLAYER_ONLY": True # !!!
 "k": 2 # !!!
-"CONV_BELIEF_INJECTION": False # !!!
 
 # Environment Parameters
 "ENV_NAME": "hanabi"
@@ -58,18 +57,13 @@
 # Saving and Loading Weights
 "SEED": 10
 "TRAIN_POLICY": True
-"CONV_PI_INJECTION": false  # false → ["None"] * len(CONVENTIONS); or set explicitly e.g. ["None", "IF"]
 "TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
-"CONV_AWARE_BELIEF_MODEL": False # just for logging purposes
-
-# Hyperparameter Sweep
-"HYP_TUNE": False
 
 # Convention Parameters
-"R_MIX": False
-"REWARD_SHAPING_MODE": "r_mix"  # "r_mix", "adaptive_constraint", or "none"
+"VERIFIER_TYPE": "none"
+"REWARD_SHAPING_MODE": "none"
 "CONSTRAINT_CONTROLLER": "fixed_lambda"  # "fixed_lambda", "rcpo", "pi", or "pid"
 "CONSTRAINT_OBJECTIVE": "balanced_max"  # "global_rate", "conditional_rate", or "balanced_max"
 "ALPHA_COND": 0.05
@@ -83,12 +77,7 @@
 "PID_KP": 0.05
 "PID_KI": 0.005
 "PID_KD": 0.0
-"CONVENTIONS": [["C", 0, "P", 4]]
-"CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
-"CONV_WEIGHT": 1.0
-"CONV_ACTION_MASKING_COEF": 0.0
-"CONV_ACTION_LOSS_MASKS": False
 
 
 # DEBUG

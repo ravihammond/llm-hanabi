@@ -14,7 +14,6 @@ class CrossPlayContext(NamedTuple):
     agent: Any
     verifier: Any
     config: Any
-    h_group_route: bool
     conv_idx: int
     play_action_range: Any
 
@@ -114,16 +113,14 @@ def _available_actions(context, env_state, ep_step, done):
         Available-action masks indexed by agent.
     """
 
-    # Keep raw HSM-route legality while applying legacy restrictions only on the legacy route.
-    env, agent, verifier, config, h_group_route, conv_idx, play_action_range = context
-    environment_legal_A_ = env.get_legal_moves(env_state.env_state)
-    if h_group_route:
-        avail_actions_A_ = environment_legal_A_
-    else:
+    # Start with game legality, applying checkpoint restrictions only for historical runs.
+    env, verifier, config = context.env, context.verifier, context.config
+    avail_actions_A_ = env.get_legal_moves(env_state.env_state)
+    if verifier is not None:
         avail_actions_A_ = verifier.get_available_actions(
             env.agents,
             env_state.env_state,
-            environment_legal_A_,
+            avail_actions_A_,
             config["CONV_PI_INJECTION"],
         )
 
@@ -135,7 +132,7 @@ def _available_actions(context, env_state, ep_step, done):
             done,
             jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0],
             avail_actions_A_[env.agents[0]].sum(),
-            conv_idx,
+            context.conv_idx,
         )
 
     return avail_actions_A_
@@ -155,7 +152,7 @@ def _policy_actions(context, agents_params, val, avail_actions_A_):
     """
 
     # Split each actor key before recording its action and updating the play counters.
-    env, agent, verifier, config, h_group_route, conv_idx, play_action_range = context
+    env, agent, play_action_range = context.env, context.agent, context.play_action_range
     rng, done, env_state, obs_O_, hidden_states_L1W_ = val[6:11]
     counts = val[11:16]
     actions = {}
@@ -204,7 +201,7 @@ def _convention_totals(context, totals, reward, info):
     """
 
     # Add environment reward before convention diagnostics and the completed-step count.
-    env, agent, verifier, config, h_group_route, conv_idx, play_action_range = context
+    conv_idx = context.conv_idx
     (
         ep_step,
         cum_reward,
@@ -214,7 +211,7 @@ def _convention_totals(context, totals, reward, info):
         cum_convention_action_taken,
     ) = totals
     cum_reward += reward["__all__"]
-    if not h_group_route:
+    if context.verifier is not None:
         if conv_idx > -1:
             info = jax.tree_util.tree_map(lambda x: x[:, conv_idx], info["all_info"])
         cum_convention_applies += info["convention_applies"].mean()
@@ -444,7 +441,7 @@ def _play_game(context, rng, agents_params):
     """
 
     # Reset authority and recurrent state before running the same while-loop carry to completion.
-    env, agent, verifier, config, h_group_route, conv_idx, play_action_range = context
+    env, agent, config = context.env, context.agent, context.config
     game_seed_key = rng
     rng = runtime_key_from_game_seed_key(game_seed_key)
     obs_O_, env_state = env.reset(game_seed_key)

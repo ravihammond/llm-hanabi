@@ -267,12 +267,6 @@ def test_get_cross_play_scores_uses_num_games_with_explicit_game_seed(
         raise StopAfterRolloutSetup
 
     monkeypatch.setattr(evaluation_environment.jaxmarl, "make", lambda *_args, **_kwargs: FakeEnv())
-    monkeypatch.setattr(evaluation_environment, "get_verifier", lambda _cfg: (object(), []))
-    monkeypatch.setattr(
-        evaluation_environment,
-        "BaseConventionRewardWrapper",
-        lambda *, env, verifier, r_mix: env,
-    )
     monkeypatch.setattr(cross_play, "Agent", stop_before_agent_init)
 
     with pytest.raises(StopAfterRolloutSetup):
@@ -283,8 +277,7 @@ def test_get_cross_play_scores_uses_num_games_with_explicit_game_seed(
             {
                 "ENV_NAME": "hanabi",
                 "ENV_KWARGS": {},
-                "CONV_PI_INJECTION": ["None"],
-                "VERIFIER_TYPE": "test",
+                "VERIFIER_TYPE": "none",
                 "EVAL_GAME_SEED": 1300,
                 "EVAL_GAME_INDEX": 2,
                 "EVAL_NUM_GAMES": 17,
@@ -294,7 +287,7 @@ def test_get_cross_play_scores_uses_num_games_with_explicit_game_seed(
     output = capsys.readouterr().out
     assert "[eval] Joint policies" in output
     assert "Models: 1 | policies: 1 (SP 1, XP 0) | games/policy: 17" in output
-    assert "Verifier: test | conv_idx: all" in output
+    assert "Verifier: none | conv_idx: all" in output
     assert "Game seeds: 1302..1318 (base 1300, index 2)" in output
 
 

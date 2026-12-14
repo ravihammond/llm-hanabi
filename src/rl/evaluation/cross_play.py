@@ -335,7 +335,7 @@ def get_cross_play_scores(
 ):
     """Evaluate policy parameters in self-play and ordered cross-play.
 
-    Canonical HSM checkpoints run against raw Hanabi authority. Legacy
+    Plain and HSM checkpoints run against raw Hanabi authority. Legacy
     convention configurations retain their verifier metrics and optional action
     masking.
 
@@ -352,7 +352,7 @@ def get_cross_play_scores(
     """
 
     # Build the existing environment and policy ordering before evaluating and summarizing batches.
-    env, verifier, h_group_route = build_evaluation_environment(config)
+    env, verifier, _ = build_evaluation_environment(config)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
     n = len(all_agents_params)
@@ -381,7 +381,7 @@ def get_cross_play_scores(
     )
     agent = Agent(config, env)
     context = CrossPlayContext(
-        env, agent, verifier, config, h_group_route, conv_idx, play_action_range
+        env, agent, verifier, config, conv_idx, play_action_range
     )
     evaluate_joint_policies_batch = make_joint_policy_evaluator(context)
     outputs = _run_policy_batches(

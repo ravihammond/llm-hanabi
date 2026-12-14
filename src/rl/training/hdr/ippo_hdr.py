@@ -1,78 +1,28 @@
-"""Legacy HDR training command."""
+"""Train an HDR policy against a frozen behavioral-cloning checkpoint."""
 
-import sys
 import argparse
-import yaml
+
 import jax
-import jax.numpy as jnp
 import numpy as np
-import optax
-from typing import NamedTuple, Any
-from flax.training.train_state import TrainState
-import distrax
-import jaxmarl
 import wandb
-from hydra import initialize, compose
-from hydra.core.global_hydra import GlobalHydra
-from omegaconf import OmegaConf, DictConfig
-import os
-import re
-import time
-from rl.models.networks import ActorCritic
-from rl.envs.rollout import batchify, unbatchify
-from rl.models.checkpoint_storage import save_model_checkpoint
-from rl.evaluation.cross_play import get_cross_play_scores
-from rl.evaluation.evaluation_plots import plot_xp_matrix, generate_action_plots
-from rl.training.training_metrics import log_convention_metrics, log_global_metrics
-from safetensors.flax import load_file
-from flax.traverse_util import unflatten_dict
-from rl.conventions.base import BaseConventionRewardWrapper
-from rl.envs.wrappers import ConventionRewardLogWrapper
-from rl.constraints.adaptive import (
-    build_resolved_classifier_for_config,
-    compute_training_cost_advantages,
-    controller_rollout_lambda,
-    init_controller_state,
-    normalize_and_combine_actor_advantages,
-    normalize_reward_mix,
-    update_adaptive_constraints_from_rollout,
-    reward_shaping_mode,
-)
-from rl.conventions.utils import get_verifier
-import copy
-from functools import partial
+import yaml
+from hydra import compose, initialize
+from omegaconf import OmegaConf
+
+from rl.training.configuration import normalized_training_config
+from rl.training.environment import build_environment
+from rl.training.hdr.ippo_hdr_logging import build_training_loop
 from rl.training.hdr.ippo_hdr_setup import (
     build_initial_update_state,
     build_learning_rate_schedule,
-    configure_training,
     load_training_parameters,
 )
 from rl.training.hdr.ippo_hdr_update import build_update_agents
-from rl.training.hdr.ippo_hdr_logging import build_training_loop
-
-
-# Shape suffixes: T=time, E=environments, B=actors, M=minibatch actors,
-# L=recurrent layers, W=hidden width, O=observations, A=actions, Y=flattened hands.
-class Transition(NamedTuple):
-    """Original per-actor rollout fields, including the pre-action recurrent carry."""
-
-    done: jnp.ndarray
-    action: jnp.ndarray
-    prev_action: jnp.ndarray
-    value: jnp.ndarray
-    reward: jnp.ndarray
-    log_prob: jnp.ndarray
-    obs: jnp.ndarray
-    hand: jnp.ndarray
-    info: jnp.ndarray
-    avail_actions: jnp.ndarray
-    env_state: Any
-    hidden_state: Any
-    conv_action_idxs: jnp.ndarray
+from rl.training.training_setup import configure_training_flags
 
 
 def make_train(config, run_name, wandb_run_name):
-    """Build the configured legacy HDR training operation.
+    """Build the HDR policy update and its host loop.
 
     Args:
         config: Mutable training and network configuration.
@@ -82,28 +32,24 @@ def make_train(config, run_name, wandb_run_name):
     Returns:
         The callable that executes training from one JAX PRNG key.
     """
-    # Prepare the environment and checkpoints before binding the existing training phases.
-    env, verifier = configure_training(config)
-    actor_critic_params_stacked, bc_params = load_training_parameters(config)
+    # Select the same game and optional feedback as ordinary policy training.
+    config = normalized_training_config(config)
+    env, runtime = build_environment(config)
+    configure_training_flags(config, env)
+    actor_params, bc_params = load_training_parameters(config)
 
-    # Bind callbacks after setup so all shared configuration mutations are visible.
-    linear_schedule = build_learning_rate_schedule(config)
-    _get_init_update_state = build_initial_update_state(config, env, linear_schedule)
-    update_agents = build_update_agents(Transition, bc_params, config, env, verifier)
-    train = build_training_loop(
-        _get_init_update_state,
-        actor_critic_params_stacked,
-        config,
-        run_name,
-        update_agents,
-        wandb_run_name,
+    # Bind the fixed partner and rollout settings once before compilation.
+    initialize_state = build_initial_update_state(
+        config, env, build_learning_rate_schedule(config), runtime
     )
-
-    return train
+    update_agents = build_update_agents(bc_params, config, env, runtime)
+    return build_training_loop(
+        initialize_state, actor_params, config, run_name, update_agents, wandb_run_name
+    )
 
 
 def _get_run_name_and_tags(config):
-    """Derive the established HDR run name and tracking tags.
+    """Derive the HDR run name and tracking tags.
 
     Args:
         config: Mutable training and network configuration.
@@ -111,30 +57,14 @@ def _get_run_name_and_tags(config):
     Returns:
         The run-name prefix and its tracking tags.
     """
-    # Name the policy family and player count before appending reward-mixing tags.
-    run_name = ""
-    tags = []
-    num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
-
-    if config["CRITIC_CENTRALIZED"]:
-        run_name += "MAPPO"
-        tags += ["MAPPO"]
-    else:
-        run_name += "IPPO_HDR"
-        tags += ["IPPO_HDR"]
-    run_name += "_" + num_agents
-    tags += [num_agents]
-    r_mix = normalize_reward_mix(config["R_MIX"], len(config["CONVENTIONS"]))
-
-    if any((any((float(v) != 0.0 for v in t)) for t in r_mix)):
-        run_name += "_R_MIX"
-        tags += ["R_MIX"]
-
-    return (run_name, tags)
+    # Include the policy family and player count in every recorded run.
+    family = "MAPPO" if config["CRITIC_CENTRALIZED"] else "IPPO_HDR"
+    players = f"{config['ENV_KWARGS']['num_agents']}P"
+    return f"{family}_{players}", [family, players]
 
 
 def single_run(config):
-    """Configure tracking and execute one legacy HDR training run.
+    """Configure tracking and execute one HDR training run.
 
     Args:
         config: Mutable training and network configuration.
@@ -143,7 +73,8 @@ def single_run(config):
         None.
     """
     # Choose the run key before initializing tracking and the training factory.
-    if config["SEED"] != False:
+    config = normalized_training_config(config)
+    if config["SEED"] is not False:
         seed = config["SEED"]
     else:
         seed = np.random.randint(10000)
@@ -160,12 +91,12 @@ def single_run(config):
 
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
-        out = train_jit(rng)
+        train_jit(rng)
         run.finish()
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse the legacy experiment or frozen-configuration selection.
+    """Parse the HDR experiment or frozen-configuration selection.
 
     Returns:
         The parsed command-line namespace.
@@ -175,8 +106,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "experiment",
         nargs="?",
-        default="ippo",
-        help="Experiment config name (e.g. ippo, ippo_maxent)",
+        default="ippo_hdr",
+        help="HDR experiment config name (default: ippo_hdr)",
     )
     parser.add_argument(
         "--config-file",

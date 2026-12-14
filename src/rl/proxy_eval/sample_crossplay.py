@@ -15,6 +15,7 @@ from rl.proxy_eval.policy_config import (
     normalize_policy_type,
     parse_policy_cfg,
     infer_convention_cfg_from_policy_cfg,
+    load_metric_config,
     maybe_wrap_env_with_conventions,
     load_flax_safetensors,
     load_actor_vars_for_rl,
@@ -193,7 +194,7 @@ def _add_evaluation_arguments(parser):
         default=None,
         help=(
             "Optional YAML providing VERIFIER_TYPE / CONVENTIONS / R_MIX for convention metrics. "
-            "If omitted but --convention_metrics is set, defaults to VERIFIER_TYPE='legacy-h-group-flat', CONVENTIONS=['play']."
+            "By default the saved policy configuration determines which metrics apply."
         ),
     )
 
@@ -293,51 +294,14 @@ def _configure_metrics(args, base_env):
         Environment after optional convention wrapping.
     """
 
-    # Convention wrapper for metrics (mirrors `rl.evaluation.eval`).
-    # IMPORTANT: Only wrap the env when the user explicitly requests metrics; otherwise
-    # we avoid changing reward semantics / info keys for standard score evaluation.
-    args.collect_convention_metrics = False
+    # Read optional metrics only when explicitly requested by the caller.
+    config = None
     if args.convention_metrics:
-        # Priority:
-        # - explicit --convention_cfg
-        # - inferred from conv policy cfg (if present)
-        # - default legacy-h-group-flat/play
-        conv_cfg = None
-        if args.convention_cfg:
-            conv_raw = load_yaml_dict_resolved(args.convention_cfg)
-            if conv_raw.get("VERIFIER_TYPE") == "h-group":
-                conv_cfg = {"VERIFIER_TYPE": "h-group"}
-            else:
-                r_mix = conv_raw.get("R_MIX")
-                if r_mix is False:
-                    r_mix = None
-                conv_cfg = {
-                    "VERIFIER_TYPE": conv_raw.get("VERIFIER_TYPE"),
-                    "CONVENTIONS": conv_raw.get("CONVENTIONS"),
-                    "R_MIX": r_mix,
-                }
-                if conv_cfg["VERIFIER_TYPE"] is None or conv_cfg["CONVENTIONS"] is None:
-                    raise ValueError(
-                        "legacy --convention_cfg must contain "
-                        "VERIFIER_TYPE and CONVENTIONS"
-                    )
-        else:
-            conv_cfg = infer_convention_cfg_from_policy_cfg(args.pol1_cfg) or infer_convention_cfg_from_policy_cfg(args.pol2_cfg)
-            if conv_cfg is None:
-                conv_cfg = {"VERIFIER_TYPE": "legacy-h-group-flat", "CONVENTIONS": ["play"], "R_MIX": None}
-
-        # Metrics do not require reward shaping; pass None so wrapper uses [(0,0,0)]*n_verifiers.
-        conv_cfg = dict(conv_cfg)
-        if conv_cfg["VERIFIER_TYPE"] != "h-group":
-            conv_cfg["R_MIX"] = None
-
-        base_env, has_conv_wrapper, convention_strs = maybe_wrap_env_with_conventions(base_env, conv_cfg)
-        args.collect_convention_metrics = bool(has_conv_wrapper)
-        args.convention_strs = convention_strs if convention_strs else []
-        args.num_verifiers = len(args.convention_strs)
-    else:
-        args.convention_strs = []
-        args.num_verifiers = 0
+        config = load_metric_config(args.convention_cfg, args.pol1_cfg, args.pol2_cfg)
+    base_env, enabled, labels = maybe_wrap_env_with_conventions(base_env, config)
+    args.collect_convention_metrics = enabled
+    args.convention_strs = labels or []
+    args.num_verifiers = len(args.convention_strs)
     return base_env
 
 
