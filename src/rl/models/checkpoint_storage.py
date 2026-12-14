@@ -49,7 +49,7 @@ def _hydra_output_directory():
     return None
 
 
-def _checkpoint_directory(config):
+def checkpoint_directory(config):
     """Resolve the explicit, Hydra, or timestamped checkpoint directory.
 
     Args:
@@ -107,7 +107,7 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
     # Resolve and announce the destination before writing parameters and config.
     params = train_state.params
-    save_dir = _checkpoint_directory(config)
+    save_dir = checkpoint_directory(config)
     os.makedirs(save_dir, exist_ok=True)
     print("Save directory:", save_dir)
     _save_parameters_and_source(params, save_dir, run_name, process_id)

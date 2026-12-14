@@ -3,6 +3,10 @@
 import numpy as np
 import wandb
 
+from rl.training.metric_history import record_metrics
+
+__all__ = ["log_global_metrics", "wandb"]
+
 
 def _controller_method_name(method_code):
     """Decode the controller name from its existing numeric code.
@@ -105,4 +109,4 @@ def log_global_metrics(metric, update_steps, env_reward, process_id):
         **metric["loss"],
         **constraint_metric,
     }
-    wandb.log(dict_to_log)
+    record_metrics(dict_to_log, device=process_id)

@@ -98,7 +98,7 @@ def stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> A
 
 
 def build_training_context(
-    config: Any, run_name: str, wandb_run_name: str
+    config: Any, run_name: str, wandb_run_name: str, *, restoring: bool = False
 ) -> TrainingContext:
     """Build the static owner shared by initialization, updates, and host loop.
 
@@ -106,6 +106,7 @@ def build_training_context(
         config: Mutable training configuration normalized during setup.
         run_name: Stable experiment name used for output paths.
         wandb_run_name: Tracking-service run name associated with this context.
+        restoring: Build network templates without reloading warm-start weights.
 
     Returns:
         Static training context shared by initialization, updates, and the host loop.
@@ -128,11 +129,19 @@ def build_training_context(
         fictitious_step = make_production_step(
             env, config, h_group_runtime=None, belief_encode_method=None
         )
-    actor_params = stack_checkpoints(
-        config["ACTOR_CRITIC_FOLDER"], config["NUM_GPUS"], actor=True
+    actor_params = (
+        None
+        if restoring
+        else stack_checkpoints(
+            config["ACTOR_CRITIC_FOLDER"], config["NUM_GPUS"], actor=True
+        )
     )
-    belief_params = stack_checkpoints(
-        config["BELIEF_MODEL_FOLDER"], config["NUM_GPUS"], actor=False
+    belief_params = (
+        None
+        if restoring
+        else stack_checkpoints(
+            config["BELIEF_MODEL_FOLDER"], config["NUM_GPUS"], actor=False
+        )
     )
     return TrainingContext(
         config,
@@ -187,7 +196,7 @@ def initialize_actor(config, env, rng, loaded_params, linear_schedule):
     obs_shape = env.observation_space(env.agents[0]).shape
     obs_shape = obs_shape if isinstance(obs_shape, tuple) else (int(obs_shape),)
     print("Obs shape:", obs_shape)
-    if config["ACTOR_CRITIC_FOLDER"] is False:
+    if loaded_params is None or config["ACTOR_CRITIC_FOLDER"] is False:
         rng, init_key = jax.random.split(rng)
         inputs = (
             jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),
@@ -247,7 +256,7 @@ def _belief_state(
         num_ff_layers_decoder=config["NUM_FF_LAYERS_DECODER"],
         count_based=config["TRAIN_POLICY"] and not config["BELIEF_MODEL_FOLDER"],
     )
-    if config["BELIEF_MODEL_FOLDER"] is False:
+    if loaded_params is None or config["BELIEF_MODEL_FOLDER"] is False:
         shape = env.observation_space(env.agents[0]).shape
         shape = shape if isinstance(shape, tuple) else (int(shape),)
         inputs = (

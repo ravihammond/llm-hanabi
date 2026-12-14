@@ -905,7 +905,7 @@ def _update_step(
 
 
 def update_agents(
-    context: TrainingContext, update_state: Any, process_id: jax.Array
+    context: TrainingContext, update_state: Any, process_id: jax.Array, *, count=None
 ) -> Any:
     """Run the configured number of compiled inner-loop updates.
 
@@ -913,6 +913,7 @@ def update_agents(
         context: Static environment, networks, and training configuration.
         update_state: Network states, rollout tensors, recurrent carries, and RNG carry.
         process_id: Device identifier used by host logging callbacks.
+        count: Optional bounded scan length for a resumable host loop.
 
     Returns:
         Final update state after the configured inner updates.
@@ -924,6 +925,6 @@ def update_agents(
         partial(_update_step, context, process_id),
         update_state,
         None,
-        context.config["NUM_UPDATES_PER_INNER_LOOP"],
+        count or context.config["NUM_UPDATES_PER_INNER_LOOP"],
     )
     return update_state

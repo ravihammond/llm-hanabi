@@ -6,7 +6,9 @@ import time
 from typing import Any, NamedTuple
 
 import jax
-import wandb
+from matplotlib import pyplot as plt
+
+from rl.training.metric_history import record_metrics
 
 from rl.training.training_types import TrainingContext
 from rl.evaluation.evaluation_plots import generate_action_plots, plot_xp_matrix
@@ -75,7 +77,7 @@ def _record_action_diagnostics(
             "Avg SP": scores.mean(),
             "Min SP": scores.min(),
             "Max SP": scores.max(),
-            "Avg XP": xp_scores.mean(),
+            "Avg XP": xp_scores.mean() if len(xp_scores) else None,
         }
     )
     labels = ("Neither", "OnlyColor", "OnlyRank", "Both")
@@ -84,8 +86,12 @@ def _record_action_diagnostics(
             document[f"{process_id}_eval/{label}"] = knowledge[label_index][process_id]
     for process_id in range(config["NUM_GPUS"]):
         figure = generate_action_plots(action_matrices[process_id], process_id)
-        wandb.log({f"{process_id}_eval/ActionMatrix/SP_{process_id}": figure})
-    wandb.log({"All/XP_Matrix": plot_xp_matrix(scores, xp_scores)})
+        record_metrics({f"{process_id}_eval/ActionMatrix/SP_{process_id}": figure})
+        plt.close(figure)
+    if len(xp_scores):
+        figure = plot_xp_matrix(scores, xp_scores)
+        record_metrics({"All/XP_Matrix": figure})
+        plt.close(figure)
 
 
 def log_policy_scores(config, rng, actor_params, update_steps, document):

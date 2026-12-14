@@ -15,9 +15,13 @@ from omegaconf import OmegaConf
 import wandb
 import yaml
 
+from rl.models.checkpoint_storage import checkpoint_directory
+from rl.training.recovery import resume_config, training_session
 from rl.training.configuration import normalized_training_config
 from rl.training.training_loop import run_training
 from rl.training.training_setup import build_training_context
+
+__all__ = ["main", "single_run", "make_train", "parse_args", "wandb"]
 
 
 def make_train(config: Any, run_name: str, wandb_run_name: str):
@@ -130,30 +134,43 @@ def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
     return run_name, tags
 
 
-def single_run(config: Any) -> None:
-    """Run one configured training experiment.
+def single_run(config: Any, *, resume=None) -> dict[str, Any]:
+    """Train a new experiment or continue one from its saved directory.
 
     Args:
-        config: Resolved training configuration.
+        config: Resolved settings for a new run, or None on resume.
+        resume: Optional run directory with its own frozen settings.
+
+    Returns:
+        The allocation's final training state on each device.
     """
-
-    # Resolve one seed and run name before opening the tracking run and training.
-
+    # Freeze the actual seed and names, including those derived from previous levels.
+    if resume:
+        config = resume_config(resume, "train")
     config = normalized_training_config(config)
-    seed = config["SEED"] if config["SEED"] is not False else np.random.randint(10000)
-    rng = jax.random.PRNGKey(seed)
-    run_name, tags = _get_run_name_and_tags(config)
-    wandb_run_name = run_name + config["SUFFIX"]
-    run = wandb.init(
+    if config["SEED"] is False:
+        config["SEED"] = int(np.random.randint(10000))
+    if not resume:
+        config["RUN_NAME"], config["RUN_TAGS"] = _get_run_name_and_tags(config)
+    config["SAVE_PATH"] = os.path.abspath(resume or checkpoint_directory(config))
+    name = config["RUN_NAME"]
+    label = name + config["SUFFIX"]
+    with training_session(
+        "train",
+        config,
+        config["SAVE_PATH"],
+        resume=bool(resume),
         project=config.get("WANDB_PROJECT") or None,
-        name=wandb_run_name,
-        tags=tags,
-        config=config,
+        name=label,
+        tags=config["RUN_TAGS"],
         mode=config["WANDB_MODE"],
-    )
-    with jax.disable_jit(False):
-        make_train(config, run_name, wandb_run_name)(rng)
-        run.finish()
+    ) as session:
+        # Rebuild the static functions once, then restore the live game and optimizer.
+        context = build_training_context(config, name, label, restoring=session.resume)
+        with jax.disable_jit(False):
+            return run_training(
+                context, jax.random.PRNGKey(config["SEED"]), session=session
+            )
 
 
 def parse_args() -> argparse.Namespace:
@@ -169,7 +186,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "experiment",
         nargs="?",
-        default="ippo",
+        default=None,
         help="Experiment config name (e.g. ippo, ippo_maxent, ippo_maxent_hsm_rcpo)",
     )
     parser.add_argument(
@@ -180,7 +197,11 @@ def parse_args() -> argparse.Namespace:
             "Used by pipeline_train.py to run frozen configs."
         ),
     )
-    return parser.parse_args()
+    parser.add_argument("--resume", help="Continue training from a run directory.")
+    args = parser.parse_args()
+    if args.resume and (args.experiment or args.config_file):
+        parser.error("--resume already supplies the original experiment configuration")
+    return args
 
 
 def main() -> None:
@@ -189,12 +210,15 @@ def main() -> None:
     # Read the selected configuration source before dispatching the existing run mode.
 
     args = parse_args()
+    if args.resume:
+        single_run(None, resume=args.resume)
+        return
     if args.config_file is not None:
         with open(args.config_file, encoding="utf-8") as config_file:
             config = yaml.safe_load(config_file)
     else:
         with initialize(version_base=None, config_path="../config"):
-            hydra_config = compose(config_name=args.experiment)
+            hydra_config = compose(config_name=args.experiment or "ippo")
             print(OmegaConf.to_yaml(hydra_config))
             config = OmegaConf.to_container(hydra_config, resolve=True)
     single_run(config)

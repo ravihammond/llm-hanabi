@@ -601,13 +601,13 @@ def build_update_agents(bc_params, config, env, runtime):
     # Bind the real game step before compiling this device's update scan.
     collect_turn = build_environment_step(config, env, runtime)
 
-    @jax.jit
-    def update_agents(update_state, process_id):
+    def update_agents(update_state, process_id, count):
         """Scan the configured inner updates for one device.
 
         Args:
             update_state: Original optimization or inner-loop carry tuple.
             process_id: Device index used for metric names.
+            count: Static number of updates before the host checks for a stop.
 
         Returns:
             The final runner state and update count.
@@ -616,9 +616,7 @@ def build_update_agents(bc_params, config, env, runtime):
         _update_step = build_update_step(
             collect_turn, bc_params, config, env, process_id
         )
-        update_state, _ = jax.lax.scan(
-            _update_step, update_state, None, config["NUM_UPDATES_PER_INNER_LOOP"]
-        )
+        update_state, _ = jax.lax.scan(_update_step, update_state, None, count)
 
         return update_state
 

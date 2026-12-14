@@ -8,7 +8,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-import wandb
+from rl.training.recovery import record_metrics, run_chunks
 
 from rl.game.game_seed import keys_from_game_seed_range
 from rl.training.training_setup import initialize_update_state
@@ -68,39 +68,10 @@ def _save_checkpoints(
             )
 
 
-def _outer_update(
-    context: TrainingContext,
-    index: int,
-    rng: jax.Array,
-    update_states: Any,
-    pmapped_update: Any,
-    last_call_time: float,
-) -> tuple[jax.Array, Any, float]:
-    """Run one host outer update, evaluation, checkpoint, and progress report.
-
-    Args:
-        context: Static training dependencies and normalized configuration.
-        index: Zero-based outer-update index.
-        rng: Random key owned by this operation.
-        update_states: Pmapped runner states and completed update counters.
-        pmapped_update: Existing device-mapped inner update function.
-        last_call_time: Time recorded after the previous outer update.
-
-    Returns:
-        Next random key, updated training states, and completion timestamp.
-    """
-
-    # Finish device updates before projecting state and recording host-side outputs.
-
-    print("\nOuter Update Step:", index + 1)
-    started = time.time()
-    if not context.config["DEBUG"]:
-        update_states = pmapped_update(
-            update_states, jnp.arange(context.config["NUM_GPUS"])
-        )
-    jax.block_until_ready(update_states)
+def _finish_outer_update(context, index, rng, update_states, last_call_time):
+    """Keep the original evaluation and weight export boundaries across restarts."""
+    # Advance the host key exactly once for each scheduled evaluation.
     now = time.time()
-    print("Time for Update:", now - started)
     projection = project_devices(context, update_states)
     document: dict[str, Any] = {}
     if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:
@@ -113,16 +84,19 @@ def _outer_update(
         else 0
     )
     document["Time remaining in hours"] = remaining
-    wandb.log(document)
-    return rng, update_states, time.time()
+    record_metrics(document)
+    return rng, time.time()
 
 
-def run_training(context: TrainingContext, rng: jax.Array) -> dict[str, Any]:
+def run_training(
+    context: TrainingContext, rng: jax.Array, *, session=None
+) -> dict[str, Any]:
     """Initialize and execute the complete pmapped host training loop.
 
     Args:
         context: Static training dependencies and normalized configuration.
         rng: Random key owned by this operation.
+        session: Optional host recovery owner for this run.
 
     Returns:
         Mapping containing the final update states.
@@ -148,20 +122,36 @@ def run_training(context: TrainingContext, rng: jax.Array) -> dict[str, Any]:
         context.belief_model_params,
         device_game_keys,
     )
-    pmapped_update = jax.pmap(partial(update_agents, context), axis_name="devices")
-    if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:
-        wandb.log({"Avg SP": 0, "Min SP": 0, "Max SP": 0, "Avg XP": 0, "UpdateStep": 0})
-    print("Number of GPUs:", context.config["NUM_GPUS"])
-    print("Visible CUDA devices:", jax.devices())
-    print("Number of outer updates:", context.config["NUM_OUTER_UPDATES"])
+    if session is not None:
+        update_states, rng = session.restore((update_states, rng))
+    return _run_updates(context, update_states, rng, session)
+
+
+def _run_updates(context, update_states, rng, session):
+    """Run bounded device scans without changing the original training horizon."""
+    # Compile only the normal chunk size and, when needed, a short tail.
+    config = context.config
+    devices = jnp.arange(config["NUM_GPUS"])
+    outer = config["NUM_OUTER_UPDATES"]
+    inner = config["NUM_UPDATES_PER_INNER_LOOP"]
+    compiled = {}
+    completed = int(update_states[1][0])
+    print(f"Starting at update {completed} on {jax.devices()}", flush=True)
     last_call_time = time.time()
-    for index in range(context.config["NUM_OUTER_UPDATES"]):
-        rng, update_states, last_call_time = _outer_update(
-            context,
-            index,
-            rng,
-            update_states,
-            pmapped_update,
-            last_call_time,
-        )
+    for index, count, end_outer in run_chunks(completed, outer, inner):
+        if not config["DEBUG"]:
+            if count not in compiled:
+                update = partial(update_agents, context, count=count)
+                compiled[count] = jax.pmap(update, axis_name="devices")
+            update_states = compiled[count](update_states, devices)
+        jax.block_until_ready(update_states)
+
+        # An intermediate save must never run an extra evaluation or export.
+        if end_outer:
+            rng, last_call_time = _finish_outer_update(
+                context, index, rng, update_states, last_call_time
+            )
+        final = end_outer and index + 1 == outer
+        if session is not None and session.save((update_states, rng), final=final):
+            break
     return {"update_states": update_states}

@@ -1,22 +1,23 @@
 """Train the retained recurrent behavior-cloning policy from saved games."""
 
-import os
-import copy
 import argparse
+import copy
+from datetime import datetime
+import hashlib
+import os
+from pathlib import Path
+from typing import NamedTuple, TypedDict
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 import wandb
 import flax.training.train_state
-import pprint
-from datetime import datetime
 
-from flax import struct
 from hydra import compose, initialize
 from omegaconf import OmegaConf
 from tqdm import tqdm
-from typing import TypedDict
 
 from jaxmarl.wrappers.baselines import save_params
 from rl.models.networks import ActorCritic
@@ -25,7 +26,7 @@ from rl.datasets.dataloader import HanabiLiveGamesDataloader
 from rl.datasets.trajectory import make_trajectory_batcher, transform_trajectory_batch
 from rl.evaluation.cross_play import get_cross_play_scores
 from rl.training.configuration import normalized_training_config
-
+from rl.training.recovery import record_metrics, resume_config, training_session
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -46,9 +47,9 @@ def _transpose(arr):
 
 
 class TrainState(flax.training.train_state.TrainState):
-    """Optimizer state carrying the existing static dropout key field."""
+    """Optimizer state carrying the initial dropout key."""
 
-    key: jax.Array = struct.field(pytree_node=False)
+    key: jax.Array
 
 
 class Metrics(TypedDict):
@@ -57,6 +58,32 @@ class Metrics(TypedDict):
     loss: float
     accuracy: float
     non_noop_accuracy: float
+
+
+class BatchProgress(NamedTuple):
+    """Completed batches and their metric totals for one split."""
+
+    completed: int
+    totals: Metrics
+
+    def average(self):
+        """Return the mean over batches, including any final short batch."""
+        # Divide only once, after all batches of this split are accounted for.
+        return {name: value / self.completed for name, value in self.totals.items()}
+
+
+class CloningProgress(NamedTuple):
+    """Everything that moves while the fixed dataset and network stay in place."""
+
+    model: TrainState
+    rng: jax.Array
+    shuffle_key: jax.Array
+    color_key: jax.Array | None
+    epoch: int
+    training: BatchProgress
+    validation: BatchProgress
+    best_val_acc: float
+    best_sp_mean: float
 
 
 # ---------------------------------------------------------------------------
@@ -401,23 +428,11 @@ def _initialize_training(config, rng, train_dataset, train_loader):
     return rng, train_state, get_trajectory_batch
 
 
-def _make_save_directory(config):
-    """Create the timestamped checkpoint directory when enabled.
-
-    Args:
-        config: Save-path and seed settings.
-
-    Returns:
-        The checkpoint directory, or None when saving is disabled.
-    """
-    # Set up checkpoint directory: SAVE_PATH/<datetime>_seed<SEED>/
-    save_dir = None
-    if config.get("SAVE_PATH") is not None:
-        now = datetime.now()
-        run_name = now.strftime("%Y-%m-%d_%H-%M-%S") + f"_seed{config['SEED']}"
-        save_dir = os.path.join(config["SAVE_PATH"], run_name)
-        os.makedirs(save_dir, exist_ok=True)
-    return save_dir
+def _empty_batches():
+    """Return empty totals for a fresh training or validation pass."""
+    # Keep the numeric shapes stable between the first batch and a resumed pass.
+    zero = jnp.zeros(())
+    return BatchProgress(0, Metrics(loss=zero, accuracy=zero, non_noop_accuracy=zero))
 
 
 def _prepare_batch(config, traj, game_len_masks):
@@ -445,79 +460,62 @@ def _prepare_batch(config, traj, game_len_masks):
     return obs_T, act_T, legal_T, mask_T, init_hidden
 
 
-def _train_epoch(config, rng, train_state, train_loader, get_trajectory_batch, epoch):
-    """Update parameters over one shuffled dataset pass.
+def _run_batches(config, progress, loader, replay, session, *, training):
+    """Finish one split of the current epoch, allowing stops between batches.
 
     Args:
-        config: Recurrent architecture settings.
-        rng: Key split for trajectory replay and dropout in each batch.
-        train_state: Parameters and optimizer state at the start of the epoch.
-        train_loader: Training game batches in their existing loader order.
-        get_trajectory_batch: Compiled, vmapped game replay function.
-        epoch: Zero-based epoch index used by the progress display.
+        config: Network dimensions used to prepare model inputs.
+        progress: Model, keys and partial epoch statistics.
+        loader: Training or validation examples in their original order.
+        replay: Compiled trajectory replay function.
+        session: Shared checkpoint owner for this experiment.
+        training: Whether the split uses dropout and optimizer updates.
 
     Returns:
-        The remaining key, updated state, and averaged training metrics.
+        Updated progress, or None after a planned stop.
     """
-    epoch_metrics = Metrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
-    n_batches = 0
-
-    for batch in tqdm(train_loader, desc=f"Epoch {epoch+1}"):
-        rng, _rng, dropout_key = jax.random.split(rng, 3)
-        traj = get_trajectory_batch(
-            jax.random.split(_rng, batch.actions.shape[0]), batch.decks, batch.actions
+    # Rebuild the original permutation without loading games already processed.
+    split = progress.training if training else progress.validation
+    completed = int(split.completed)
+    if completed == len(loader):
+        return progress
+    batches = loader.iter_from(completed)
+    if training:
+        batches = tqdm(
+            batches,
+            total=len(loader),
+            initial=completed,
+            desc=f"Epoch {progress.epoch + 1}",
         )
-        obs_T, act_T, legal_T, mask_T, init_hidden = _prepare_batch(
-            config, traj, batch.game_len_masks
-        )
-        train_state, metrics = train_step(train_state, obs_T, act_T, legal_T, mask_T, init_hidden, dropout_key)
 
-        for k in epoch_metrics:
-            epoch_metrics[k] += metrics[k]
-        n_batches += 1
+    for batch in batches:
+        # Preserve the original RNG split for each pass, including dropout.
+        keys = jax.random.split(progress.rng, 3 if training else 2)
+        game_keys = jax.random.split(keys[1], batch.actions.shape[0])
+        trajectory = replay(game_keys, batch.decks, batch.actions)
+        inputs = _prepare_batch(config, trajectory, batch.game_len_masks)
+        if training:
+            model, metrics = train_step(progress.model, *inputs, keys[2])
+        else:
+            metrics = eval_step(progress.model, *inputs)
 
-    # Average batch metrics with the existing equal weight per batch.
-    for k in epoch_metrics:
-        epoch_metrics[k] /= n_batches
-    return rng, train_state, epoch_metrics
-
-
-def _evaluate_epoch(config, rng, train_state, val_loader, get_trajectory_batch):
-    """Average validation metrics in the existing batch order.
-
-    Args:
-        config: Recurrent architecture settings.
-        rng: Key split for validation trajectory replay.
-        train_state: Parameters and model apply function to evaluate.
-        val_loader: Validation game batches in their existing loader order.
-        get_trajectory_batch: Compiled, vmapped game replay function.
-
-    Returns:
-        The remaining key and averaged validation metrics.
-    """
-    # Validation advances replay keys but never draws a dropout key.
-    val_epoch_metrics = Metrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
-    n_val_batches = 0
-
-    for val_batch in val_loader:
-        rng, _rng = jax.random.split(rng)
-        val_traj = get_trajectory_batch(
-            jax.random.split(_rng, val_batch.actions.shape[0]), val_batch.decks, val_batch.actions
-        )
-        val_obs_T, val_act_T, val_legal_T, val_mask_T, val_hidden = _prepare_batch(
-            config, val_traj, val_batch.game_len_masks
-        )
-        batch_val_metrics = eval_step(train_state, val_obs_T, val_act_T, val_legal_T, val_mask_T, val_hidden)
-        for k in val_epoch_metrics:
-            val_epoch_metrics[k] += batch_val_metrics[k]
-        n_val_batches += 1
-
-    # Preserve equal weighting, including any final partial batch.
-    for k in val_epoch_metrics:
-        val_epoch_metrics[k] /= n_val_batches
-
-    val_metrics = val_epoch_metrics
-    return rng, val_metrics
+        # Keep totals until the whole split finishes, even across allocations.
+        totals = {key: value + metrics[key] for key, value in split.totals.items()}
+        completed += 1
+        split = BatchProgress(completed, totals)
+        if training:
+            progress = progress._replace(
+                model=model,
+                rng=keys[0],
+                training=split,
+                shuffle_key=loader.shuffle_key,
+                color_key=loader.dataset.color_shuffle_key,
+            )
+        else:
+            progress = progress._replace(rng=keys[0], validation=split)
+        if session.save(progress):
+            return None
+    return progress
 
 
 def _evaluate_self_play(config, rng, train_state, epoch, save_dir, best_sp_mean, log):
@@ -554,67 +552,156 @@ def _evaluate_self_play(config, rng, train_state, epoch, save_dir, best_sp_mean,
     return rng, best_sp_mean
 
 
-def train(config):
-    """Run the retained dataset-based cloning workflow.
+def _finish_epoch(config, progress):
+    """Publish the validation results and advance the training epoch.
 
     Args:
-        config: Dataset, network, optimizer, evaluation, and logging settings.
+        config: Logging, self-play and model export settings.
+        progress: State after the last validation batch.
 
     Returns:
-        None.
+        State ready for a fresh permutation of the training examples.
     """
-    config = normalized_training_config(config, plain_only=True)
-    rng = jax.random.PRNGKey(config["SEED"])
+    # The original best-model rule uses accuracy excluding no-op examples.
+    save_dir = config["SAVE_PATH"]
+    epoch = int(progress.epoch)
+    validation = progress.validation.average()
+    val_acc = float(validation["non_noop_accuracy"])
+    best_val_acc = float(progress.best_val_acc)
+    if val_acc > best_val_acc:
+        best_val_acc = val_acc
+        save_params(
+            progress.model.params, os.path.join(save_dir, "best_val_acc.safetensors")
+        )
 
-    # Keep dataset splitting and augmentation ahead of model initialization.
-    rng, train_dataset, train_loader, val_loader = _load_datasets(config, rng)
+    # Evaluate before resetting the metric totals so the whole epoch logs together.
+    log = {
+        "train": progress.training.average(),
+        "val": validation,
+        "best_val_acc": best_val_acc,
+        "best_sp_mean": float(progress.best_sp_mean),
+    }
+    rng, best_sp_mean = _evaluate_self_play(
+        config, progress.rng, progress.model, epoch, save_dir, log["best_sp_mean"], log
+    )
+    print(
+        f"Epoch {epoch + 1}: val_acc={validation['accuracy']:.4f} "
+        f"non_noop={val_acc:.4f} best_val={best_val_acc:.4f} best_sp={best_sp_mean:.2f}"
+    )
+    if config.get("CHECKPOINTS", False):
+        save_params(
+            progress.model.params, os.path.join(save_dir, f"epoch_{epoch}.safetensors")
+        )
+    if config["WANDB_MODE"] != "disabled":
+        record_metrics(log)
 
-    rng, train_state, get_trajectory_batch = _initialize_training(
-        config, rng, train_dataset, train_loader
+    return progress._replace(
+        rng=rng,
+        epoch=epoch + 1,
+        training=_empty_batches(),
+        validation=_empty_batches(),
+        best_val_acc=best_val_acc,
+        best_sp_mean=best_sp_mean,
     )
 
-    save_dir = _make_save_directory(config)
 
-    best_val_acc = -float("inf")
-    best_sp_mean = -float("inf")
+def _run_training(config, session):
+    """Recover a cloning run and work through its remaining batches.
 
-    # Train before validation; both passes feed their remaining key forward.
-    for epoch in range(config["NUM_EPOCHS"]):
-        rng, train_state, epoch_metrics = _train_epoch(
-            config, rng, train_state, train_loader, get_trajectory_batch, epoch
+    Args:
+        config: Frozen dataset and training settings.
+        session: Shared checkpoint and logging owner.
+    """
+    # Recreate the same split and model template before restoring dynamic state.
+    rng = jax.random.PRNGKey(config["SEED"])
+    rng, dataset, train_loader, val_loader = _load_datasets(config, rng)
+    rng, model, replay = _initialize_training(config, rng, dataset, train_loader)
+    progress = session.restore(
+        CloningProgress(
+            model,
+            rng,
+            train_loader.shuffle_key,
+            dataset.color_shuffle_key,
+            0,
+            _empty_batches(),
+            _empty_batches(),
+            -float("inf"),
+            -float("inf"),
         )
+    )
 
-        rng, val_metrics = _evaluate_epoch(
-            config, rng, train_state, val_loader, get_trajectory_batch
-        )
-
-        val_acc = float(val_metrics["non_noop_accuracy"])
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            if save_dir is not None:
-                save_params(
-                    train_state.params,
-                    os.path.join(save_dir, "best_val_acc.safetensors"),
-                )
-
-        log = {"train": epoch_metrics, "val": val_metrics, "best_val_acc": best_val_acc, "best_sp_mean": best_sp_mean}
-
-        rng, best_sp_mean = _evaluate_self_play(
-            config, rng, train_state, epoch, save_dir, best_sp_mean, log
-        )
-
-        print(f"Epoch {epoch+1}: val_acc={val_metrics['accuracy']:.4f} non_noop={val_metrics['non_noop_accuracy']:.4f} best_val={best_val_acc:.4f} best_sp={best_sp_mean:.2f}")
-        if config["WANDB_MODE"] != "disabled":
-            wandb.log(log)
-
-        if save_dir is not None and config.get("CHECKPOINTS", False):
-            save_params(
-                train_state.params,
-                os.path.join(save_dir, f"epoch_{epoch}.safetensors"),
+    # Initialization consumed one dummy batch. Resume from the saved keys instead.
+    train_loader.shuffle_key = progress.shuffle_key
+    dataset.color_shuffle_key = progress.color_key
+    while progress.epoch < config["NUM_EPOCHS"]:
+        for loader, training in ((train_loader, True), (val_loader, False)):
+            progress = _run_batches(
+                config, progress, loader, replay, session, training=training
             )
+            if progress is None:
+                return
 
-    if save_dir is not None:
-        print(f"Checkpoints saved at: {save_dir}")
+        progress = _finish_epoch(config, progress)
+        if session.save(progress, final=progress.epoch == config["NUM_EPOCHS"]):
+            return
+    print(f"Checkpoints saved at: {config['SAVE_PATH']}")
+
+
+def _dataset_digests(config):
+    """Resolve paths and identify the exact examples used by a cloning experiment.
+
+    Args:
+        config: One shared dataset path or the training and validation paths.
+
+    Returns:
+        Content digests in the same split order on every allocation.
+    """
+    # A later allocation may have a different working directory.
+    keys = ["DATASET_PATH"]
+    if config.get("DATASET_PATH") is None:
+        keys = ["DATASET_PATH_TRAIN", "DATASET_PATH_VAL"]
+    digests = []
+    for key in keys:
+        config[key] = os.path.abspath(config[key])
+        # Paths alone cannot tell us whether a saved permutation still fits the data.
+        digest = hashlib.sha256()
+        with open(config[key], "rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        digests.append(digest.hexdigest())
+    return digests
+
+
+def train(config, *, resume=None):
+    """Run cloning in a stable directory shared between allocations.
+
+    Args:
+        config: Resolved settings for a fresh run, or None on recovery.
+        resume: Run directory containing the original experiment settings.
+
+    Raises:
+        ValueError: Recorded games changed since the original allocation.
+    """
+    # Check the data before opening the original tracking run.
+    if resume:
+        config = resume_config(resume, "bc")
+    config = normalized_training_config(config, plain_only=True)
+    config["SAVE_PATH"] = os.path.abspath(resume or config["SAVE_PATH"])
+    digests = _dataset_digests(config)
+    if resume and digests != config.get("DATASET_SHA256"):
+        raise ValueError("The cloning dataset changed since training started.")
+    config["DATASET_SHA256"] = digests
+
+    # The recovery session owns the run lock and the persistent W&B identity.
+    with training_session(
+        "bc",
+        config,
+        config["SAVE_PATH"],
+        resume=bool(resume),
+        project=config.get("WANDB_PROJECT") or "llm-hanabi-bc",
+        mode=config["WANDB_MODE"],
+    ) as session:
+        _run_training(config, session)
 
 
 # ---------------------------------------------------------------------------
@@ -658,13 +745,15 @@ def tune(default_config):
 
         # Clear the previous trial state, then copy the sampled settings into a fresh configuration.
         jax.clear_caches()
-        wandb.init()
+        run = wandb.init()
         config = copy.deepcopy(default_config)
         for k, v in dict(wandb.config).items():
             config[k] = v
         config["WANDB_MODE"] = "online"
         config["CHECKPOINTS"] = False
-        config["SAVE_PATH"] = None
+        # A sampled trial has its own directory for standalone recovery.
+        root = config.get("SAVE_PATH") or "outputs/bc_models"
+        config["SAVE_PATH"] = str(Path(root) / run.id)
         train(config)
 
     sweep_id = wandb.sweep(sweep_config, project="llm-hanabi-bc")
@@ -675,8 +764,9 @@ def tune(default_config):
 # Entry point
 # ---------------------------------------------------------------------------
 
+
 def parse_args() -> argparse.Namespace:
-    """Parse the optional GPU selection for this command.
+    """Parse the input or recovery directory and optional GPU selection.
 
     Returns:
         The parsed command-line arguments.
@@ -684,6 +774,9 @@ def parse_args() -> argparse.Namespace:
 
     # Read command options before resolving configuration or starting any work.
     parser = argparse.ArgumentParser()
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--config-file", help="Fully resolved YAML training settings.")
+    source.add_argument("--resume", help="Existing cloning run directory.")
     parser.add_argument(
         "--gpu",
         type=str,
@@ -706,24 +799,25 @@ def main():
     if args.gpu is not None:
         os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
 
-    with initialize(version_base=None, config_path="../config"):
-        cfg = compose(config_name="bc")
-        config = normalized_training_config(cfg, plain_only=True)
+    if args.resume:
+        train(None, resume=args.resume)
+        return
+
+    # Reserve a stable directory for the default CLI, or use the frozen path.
+    if args.config_file:
+        config = OmegaConf.to_container(OmegaConf.load(args.config_file), resolve=True)
+    else:
+        with initialize(version_base=None, config_path="../config"):
+            config = OmegaConf.to_container(compose(config_name="bc"), resolve=True)
+        if not config.get("HP_TUNE"):
+            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            run = f"{stamp}_seed{config['SEED']}"
+            config["SAVE_PATH"] = str(Path(config["SAVE_PATH"]) / run)
 
     if config.get("HP_TUNE", False):
         tune(config)
     else:
-        if config["WANDB_MODE"] != "disabled":
-            wandb.init(
-                project="llm-hanabi-bc",
-                config=config,
-                mode=config["WANDB_MODE"],
-            )
-
         train(config)
-
-        if config["WANDB_MODE"] != "disabled":
-            wandb.finish()
 
 
 if __name__ == "__main__":

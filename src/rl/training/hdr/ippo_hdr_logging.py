@@ -4,153 +4,151 @@ import time
 
 import jax
 import jax.numpy as jnp
-import wandb
 
 from rl.game.game_seed import keys_from_game_seed_range
 from rl.models.checkpoint_storage import save_model_checkpoint
+from rl.training.hdr.ippo_hdr_update import build_update_agents
+from rl.training.metric_history import record_metrics
+from rl.training.recovery import run_chunks
 from rl.training.training_evaluation import log_policy_scores
 
 
-def save_training_checkpoints(config, i, run_name, train_states, wandb_run_name):
-    """Save the configured outer-update checkpoints.
+def _finish_outer(config, index, run_name, wandb_run_name, state, started):
+    """Evaluate and export a policy on the original outer-update schedule.
 
     Args:
-        config: Mutable training and network configuration.
-        i: Zero-based outer-update index.
-        run_name: Checkpoint filename prefix.
-        train_states: Actor train states for each device.
-        wandb_run_name: External run label used for checkpoint integration.
-
-    Returns:
-        None.
+        config: Resolved experiment and logging settings.
+        index: Zero-based outer-update index.
+        run_name: Inference export filename prefix.
+        wandb_run_name: Tracking label associated with the exported model.
+        state: Recovery state containing device updates and the host RNG.
+        started: Time when this allocation started the current outer update.
     """
-    # Keep the final-update checkpoint even when intermediate checkpoints are disabled.
-    if not config["CHECKPOINTS"] and i != config["NUM_OUTER_UPDATES"] - 1:
-        return
-    print("Save ActorCritic Weights")
-    for process_id in range(config["NUM_GPUS"]):
-        state = jax.tree.map(lambda value: value[process_id], train_states)
-        save_model_checkpoint(state, run_name, wandb_run_name, process_id, config)
+    # Only evaluation needs to bring all actors together on one device.
+    runner, updates = state["updates"]
+    actors = runner[0]
+    document = {}
+    if config["XP_LOGGING"]:
+        weights = jax.device_put(actors.params, jax.devices()[0])
+        parameters = [
+            jax.tree.map(lambda value: value[device], weights)
+            for device in range(config["NUM_GPUS"])
+        ]
+        state["rng"] = log_policy_scores(
+            config, state["rng"], parameters, updates[0], document
+        )
+
+    # Inference exports remain independent of the allocation recovery schedule.
+    if config["CHECKPOINTS"] or index == config["NUM_OUTER_UPDATES"] - 1:
+        for device in range(config["NUM_GPUS"]):
+            actor = jax.tree.map(lambda value: value[device], actors)
+            save_model_checkpoint(actor, run_name, wandb_run_name, device, config)
+
+    elapsed = time.time() - started
+    remaining = config["NUM_OUTER_UPDATES"] - index + 1
+    document["Time remaining in hours"] = (
+        elapsed * remaining / 3600 if index >= 2 else 0
+    )
+    record_metrics(document)
 
 
-def run_outer_updates(
-    config, last_call_time, pmapped_update, rng, run_name, update_states, wandb_run_name
-):
-    """Run host-controlled update, evaluation, and checkpoint phases.
+def run_outer_updates(config, run_name, wandb_run_name, state, update, session):
+    """Run bounded update scans while preserving evaluation and export timing.
 
     Args:
-        config: Mutable training and network configuration.
-        last_call_time: Wall-clock time recorded after the previous outer update.
-        pmapped_update: Existing device-mapped inner update callable.
-        rng: JAX random key at the current phase boundary.
-        run_name: Checkpoint filename prefix.
-        update_states: Per-device runner states and update counts.
-        wandb_run_name: External run label used for checkpoint integration.
+        config: Resolved training dimensions and experiment settings.
+        run_name: Inference export filename prefix.
+        wandb_run_name: Tracking label associated with the exported model.
+        state: Initialized or restored recovery state.
+        update: Device-mapped PPO update accepting a static scan length.
+        session: Active recovery session, if requested.
 
     Returns:
-        The final per-device update states.
+        Final per-device states at the allocation boundary.
     """
-    # Synchronize each update before transferring its parameters for host-side reporting.
-
-    # Keep evaluation and checkpoint side effects in the original outer-loop order.
-    for i in range(config["NUM_OUTER_UPDATES"]):
-        print("\n")
-        print("Outer Update Step:", i + 1)
-        before_update = time.time()
+    # Keep both the host evaluation key and device RNGs at the same boundary.
+    outer = config["NUM_OUTER_UPDATES"]
+    completed = int(state["updates"][1][0])
+    devices = jnp.arange(config["NUM_GPUS"])
+    started = time.time()
+    for index, count, end_outer in run_chunks(
+        completed, outer, config["NUM_UPDATES_PER_INNER_LOOP"]
+    ):
         if not config["DEBUG"]:
-            update_states = pmapped_update(
-                update_states, jnp.arange(config["NUM_GPUS"])
-            )
-        jax.block_until_ready(update_states)
-        now = time.time()
-        print("Time for Update:", now - before_update)
-        # Project only policy weights for scoring, keeping game state on each device.
-        train_states = update_states[0][0]
-        dict_to_log = {}
-        if config["XP_LOGGING"]:
-            weights = jax.device_put(train_states.params, jax.devices()[0])
-            actor_params = [
-                jax.tree.map(lambda value: value[index], weights)
-                for index in range(config["NUM_GPUS"])
-            ]
-            rng = log_policy_scores(
-                config, rng, actor_params, update_states[1][0], dict_to_log
-            )
-        save_training_checkpoints(config, i, run_name, train_states, wandb_run_name)
-        elapsed = now - last_call_time
-        if i >= 2:
-            remaining = elapsed * (config["NUM_OUTER_UPDATES"] - i + 1) / 3600
-        else:
-            remaining = 0
-        dict_to_log["Time remaining in hours"] = remaining
-        last_call_time = time.time()
-        wandb.log(dict_to_log)
+            state["updates"] = update(state["updates"], devices, count)
+        jax.block_until_ready(state["updates"])
 
-    return update_states
+        # Inner boundaries can save unfinished work without advancing the host RNG.
+        if end_outer:
+            print("Outer Update Step:", index + 1)
+            _finish_outer(config, index, run_name, wandb_run_name, state, started)
+            started = time.time()
+        final = end_outer and index + 1 == outer
+        if session is not None and session.save(state, final=final):
+            break
+    return {"update_states": state["updates"]}
 
 
 def build_training_loop(
-    _get_init_update_state,
-    actor_critic_params_stacked,
+    initialize,
+    actor_params,
     config,
     run_name,
-    update_agents,
     wandb_run_name,
+    env,
+    runtime,
+    frozen,
+    session,
 ):
-    """Bind initialized parameters and callbacks for the host training loop.
+    """Bind the policy and frozen partner to the host training loop.
 
     Args:
-        _get_init_update_state: Existing per-device initialization callback.
-        actor_critic_params_stacked: Actor parameter trees stacked along the device axis.
-        config: Mutable training and network configuration.
-        run_name: Checkpoint filename prefix.
-        update_agents: Existing JIT-compiled per-device inner update callable.
-        wandb_run_name: External run label used for checkpoint integration.
+        initialize: Per-device initialization callback.
+        actor_params: Initial actor parameters stacked along the device axis.
+        config: Resolved experiment settings.
+        run_name: Inference export filename prefix.
+        wandb_run_name: Tracking label associated with the exported model.
+        env: Logged Hanabi environment.
+        runtime: Optional convention tracker.
+        frozen: Frozen behavioral cloning policy used for KL regularization.
+        session: Active recovery session, if requested.
 
     Returns:
-        The existing RNG-to-training-result callable.
+        The callable running one allocation from its initial key.
     """
 
-    # Retain the original pmap boundaries while moving host orchestration out of the command.
+    # Use the same template for a fresh run and for restoring optimizer functions.
     def train(rng):
-        """Initialize device states and execute the configured outer updates.
+        """Restore the device carry and continue the remaining updates.
 
         Args:
-            rng: JAX random key at the current phase boundary.
+            rng: Network and host initialization key.
 
         Returns:
-            A dictionary containing the final update states.
+            Final per-device states at the allocation boundary.
         """
-        # Split initialization keys before constructing the two original device mappings.
-        rng, _rng = jax.random.split(rng)
-        _rng = jax.random.split(_rng, config["NUM_GPUS"])
-        # Select game identities on the host, outside the compiled initializer.
+        # Select the same dynamic seed batch on every device.
+        rng, init_key = jax.random.split(rng)
+        init_keys = jax.random.split(init_key, config["NUM_GPUS"])
         game_keys = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
-        device_game_keys = jnp.broadcast_to(
-            game_keys, (config["NUM_GPUS"], config["NUM_ENVS"])
-        )
-        update_states = jax.pmap(_get_init_update_state, axis_name="devices")(
-            _rng, actor_critic_params_stacked, device_game_keys
-        )
-        pmapped_update = jax.pmap(update_agents, axis_name="devices")
-        if config["XP_LOGGING"]:
-            wandb.log(
-                {"Avg SP": 0, "Min SP": 0, "Max SP": 0, "Avg XP": 0, "UpdateStep": 0}
-            )
-        last_call_time = time.time()
-        print("Number of GPUs: ", config["NUM_GPUS"])
-        print("Visible CUDA devices:", jax.devices())
-        print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
-        update_states = run_outer_updates(
-            config,
-            last_call_time,
-            pmapped_update,
-            rng,
-            run_name,
-            update_states,
-            wandb_run_name,
-        )
+        games = jnp.broadcast_to(game_keys, (config["NUM_GPUS"], config["NUM_ENVS"]))
+        initialize_devices = jax.pmap(initialize, axis_name="devices")
+        state = {
+            "updates": initialize_devices(init_keys, actor_params, games),
+            "rng": rng,
+            "frozen": frozen,
+        }
+        if session is not None:
+            state = session.restore(state)
 
-        return {"update_states": update_states}
+        # The KL reference is fixed for all updates in this allocation.
+        update = jax.pmap(
+            build_update_agents(state["frozen"], config, env, runtime),
+            axis_name="devices",
+            static_broadcasted_argnums=(2,),
+        )
+        return run_outer_updates(
+            config, run_name, wandb_run_name, state, update, session
+        )
 
     return train

@@ -3,12 +3,13 @@
 import argparse
 
 import jax
+import jax.numpy as jnp
 import numpy as np
-import wandb
 import yaml
 from hydra import compose, initialize
 from omegaconf import OmegaConf
 
+from rl.models.checkpoint_storage import checkpoint_directory
 from rl.training.configuration import normalized_training_config
 from rl.training.environment import build_environment
 from rl.training.hdr.ippo_hdr_logging import build_training_loop
@@ -17,17 +18,18 @@ from rl.training.hdr.ippo_hdr_setup import (
     build_learning_rate_schedule,
     load_training_parameters,
 )
-from rl.training.hdr.ippo_hdr_update import build_update_agents
+from rl.training.recovery import resume_config, training_session
 from rl.training.training_setup import configure_training_flags
 
 
-def make_train(config, run_name, wandb_run_name):
+def make_train(config, run_name, wandb_run_name, *, session=None):
     """Build the HDR policy update and its host loop.
 
     Args:
         config: Mutable training and network configuration.
         run_name: Checkpoint filename prefix.
         wandb_run_name: External run label used for checkpoint integration.
+        session: Recovery session for the current allocation, if requested.
 
     Returns:
         The callable that executes training from one JAX PRNG key.
@@ -36,15 +38,31 @@ def make_train(config, run_name, wandb_run_name):
     config = normalized_training_config(config)
     env, runtime = build_environment(config)
     configure_training_flags(config, env)
-    actor_params, bc_params = load_training_parameters(config)
+
+    # A restored actor only needs the optimizer and network template. Its parameters
+    # and the exact frozen KL reference travel with the recovery checkpoint.
+    initial = config
+    if session is not None and session.resume:
+        initial = dict(config, ACTOR_CRITIC_FOLDER=False)
+        actor_params = jnp.zeros(config["NUM_GPUS"])
+        bc_params = session.read_frozen()
+    else:
+        actor_params, bc_params = load_training_parameters(config)
 
     # Bind the fixed partner and rollout settings once before compilation.
     initialize_state = build_initial_update_state(
-        config, env, build_learning_rate_schedule(config), runtime
+        initial, env, build_learning_rate_schedule(config), runtime
     )
-    update_agents = build_update_agents(bc_params, config, env, runtime)
     return build_training_loop(
-        initialize_state, actor_params, config, run_name, update_agents, wandb_run_name
+        initialize_state,
+        actor_params,
+        config,
+        run_name,
+        wandb_run_name,
+        env,
+        runtime,
+        bc_params,
+        session,
     )
 
 
@@ -63,36 +81,38 @@ def _get_run_name_and_tags(config):
     return f"{family}_{players}", [family, players]
 
 
-def single_run(config):
+def single_run(config, *, resume=None):
     """Configure tracking and execute one HDR training run.
 
     Args:
         config: Mutable training and network configuration.
+        resume: Saved run directory replacing the fresh training configuration.
 
     Returns:
-        None.
+        Final per-device update states for this allocation.
     """
     # Choose the run key before initializing tracking and the training factory.
+    if resume is not None:
+        config = resume_config(resume, "hdr")
     config = normalized_training_config(config)
-    if config["SEED"] is not False:
-        seed = config["SEED"]
-    else:
-        seed = np.random.randint(10000)
-    rng = jax.random.PRNGKey(seed)
+    if config["SEED"] is False:
+        config["SEED"] = int(np.random.randint(10000))
+    rng = jax.random.PRNGKey(config["SEED"])
+    config["SAVE_PATH"] = str(checkpoint_directory(config))
     run_name, tags = _get_run_name_and_tags(config)
     wandb_run_name = run_name + config["SUFFIX"]
-    run = wandb.init(
+    with training_session(
+        "hdr",
+        config,
+        config["SAVE_PATH"],
+        resume=resume is not None,
         project=config.get("WANDB_PROJECT") or None,
         name=wandb_run_name,
         tags=tags,
-        config=config,
         mode=config["WANDB_MODE"],
-    )
-
-    with jax.disable_jit(False):
-        train_jit = make_train(config, run_name, wandb_run_name)
-        train_jit(rng)
-        run.finish()
+    ) as session:
+        with jax.disable_jit(False):
+            return make_train(config, run_name, wandb_run_name, session=session)(rng)
 
 
 def parse_args() -> argparse.Namespace:
@@ -103,13 +123,14 @@ def parse_args() -> argparse.Namespace:
     """
     # Keep the positional experiment and optional frozen YAML route available.
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "experiment",
         nargs="?",
-        default="ippo_hdr",
         help="HDR experiment config name (default: ippo_hdr)",
     )
-    parser.add_argument(
+    source.add_argument("--resume", metavar="DIRECTORY", help="Continue an HDR run.")
+    source.add_argument(
         "--config-file",
         default=None,
         help="Path to a pre-built config YAML (bypasses hydra composition). Used by pipeline_train.py to run frozen configs.",
@@ -122,20 +143,21 @@ def main():
     """Load the selected configuration and dispatch one training run.
 
     Returns:
-        None.
+        Final per-device update states for this allocation.
     """
     # Prefer an explicitly supplied frozen file over Hydra composition.
     args = parse_args()
-
+    if args.resume:
+        return single_run(None, resume=args.resume)
     if args.config_file is not None:
-        with open(args.config_file) as f:
-            cfg_dict = yaml.safe_load(f)
+        with open(args.config_file, encoding="utf-8") as experiment:
+            cfg_dict = yaml.safe_load(experiment)
     else:
         with initialize(version_base=None, config_path="../../config"):
-            cfg = compose(config_name=args.experiment)
+            cfg = compose(config_name=args.experiment or "ippo_hdr")
             print(OmegaConf.to_yaml(cfg))
             cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-    single_run(cfg_dict)
+    return single_run(cfg_dict)
 
 
 if __name__ == "__main__":

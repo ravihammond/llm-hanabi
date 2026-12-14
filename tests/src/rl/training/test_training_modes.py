@@ -95,6 +95,9 @@ def test_plain_policy_update(tmp_path, monkeypatch, capsys):
     metrics = {key for record in records for key in record}
     assert capsys.readouterr().out.count("[eval] Joint policies") == 1
     assert {"0/Env Reward", "Avg SP", "Avg XP"} <= metrics
+    if jax.device_count() == 1:
+        # Only self-play has real scores when the policy has no distinct partner.
+        assert [row["Avg XP"] for row in records if "Avg SP" in row] == [None]
     assert not any("conv" in key.lower() or "hsm" in key.lower() for key in metrics)
 
 

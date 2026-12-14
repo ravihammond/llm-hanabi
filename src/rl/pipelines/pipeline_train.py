@@ -17,6 +17,7 @@ import os
 import sys
 import glob
 import argparse
+from pathlib import Path
 import subprocess
 
 import yaml
@@ -261,6 +262,7 @@ def build_steps(cfg, config_dir):
 # Freeze configs to disk
 # ---------------------------------------------------------------------------
 
+
 def freeze_configs(steps):
     """Write each frozen config beside its eventual checkpoints.
 
@@ -269,19 +271,35 @@ def freeze_configs(steps):
 
     Returns:
         None. Each step receives its written config path.
+
+    Raises:
+        ValueError: Changes conflict with an existing experiment.
     """
 
     # Check every final override before creating the first checkpoint directory.
+    pending = []
     for step in steps:
         validate_training_config(step["frozen_cfg"])
+        directory = Path(step["save_path"])
+        path = directory / "pipeline_config.yaml"
+        step["config_file"] = str(path)
+        if (directory / "recovery/run.json").is_file():
+            if (
+                not path.is_file()
+                or yaml.safe_load(path.read_text()) != step["frozen_cfg"]
+            ):
+                raise ValueError(
+                    f"Frozen settings for {step['name']} differ from this pipeline."
+                )
+        else:
+            pending.append(step)
 
-    # Write each resolved step configuration before any dependent stage is launched.
-    for step in steps:
+    # Started stages keep the exact input file used by their first allocation.
+    for step in pending:
         os.makedirs(step["save_path"], exist_ok=True)
-        config_path = os.path.join(step["save_path"], "pipeline_config.yaml")
+        config_path = step["config_file"]
         with open(config_path, "w") as f:
-            yaml.dump(step["frozen_cfg"], f, default_flow_style=False)
-        step["config_file"] = config_path
+            yaml.safe_dump(step["frozen_cfg"], f)
         print(f"  {step['name']:30s} -> {config_path}")
 
 
@@ -323,17 +341,16 @@ def validate_prerequisites(steps, start_idx):
     Returns:
         None. Exits with status one when prerequisites are missing.
     """
-    # Only a resumed step needs checkpoints from earlier pipeline stages.
+    # External weights remain usable. A managed prerequisite must also be complete.
     if start_idx == 0:
         return
     missing = []
     for key in ("ACTOR_CRITIC_FOLDER", "BELIEF_MODEL_FOLDER"):
         path = steps[start_idx]["frozen_cfg"].get(key)
-        if path and path is not False:
-            if not has_checkpoint(path):
-                missing.append(f"  {key}: {path}")
+        if path and (not has_checkpoint(path) or _stage_action(path, True) == "RESUME"):
+            missing.append(f"  {key}: {path}")
     if missing:
-        print("ERROR: prerequisite directories missing or empty:")
+        print("ERROR: prerequisite training missing or incomplete:")
         for m in missing:
             print(m)
         sys.exit(1)
@@ -357,33 +374,61 @@ def _is_policy_step(name):
     return "OBL" in name or "IPPO" in name
 
 
-def _training_command(step):
+def _stage_action(path, resume):
+    """Decide which training command belongs to a pipeline stage.
+
+    Args:
+        path: Stable run directory of the stage.
+        resume: Whether the pipeline should continue prior work.
+
+    Returns:
+        RUN for a new stage, RESUME after interruption, or SKIP after completion.
+
+    Raises:
+        ValueError: A completed stage lost its exported model.
+    """
+    # Inference weights may appear before the final training update.
+    recovery = Path(path) / "recovery"
+    if not resume or not (recovery / "run.json").is_file():
+        return "RUN"
+    if not (recovery / "complete").is_file():
+        return "RESUME"
+    if not has_checkpoint(path):
+        raise ValueError(f"Completed pipeline stage has no model export at {path}")
+    return "SKIP"
+
+
+def _training_command(step, resume):
     """Build the current training command from a frozen step.
 
     Args:
         step: Pipeline step with frozen config and destination paths.
+        resume: Whether to restore this stage from its run directory.
 
     Returns:
         Argument vector for the training subprocess.
     """
     # Keep the launch target separate so namespace activation changes one prefix.
     entrypoint = ["-m", "rl.training.train"]
+    if resume:
+        return [sys.executable, *entrypoint, "--resume", step["save_path"]]
     return [sys.executable, *entrypoint, "--config-file", step["config_file"]]
 
 
-def run_step(step, gpu, dry_run):
+def run_step(step, gpu, dry_run, *, resume=False):
     """Run one training step with its frozen configuration.
 
     Args:
         step: Pipeline step with frozen config and destination paths.
         gpu: CUDA device selection, or None to inherit the environment.
         dry_run: Whether to print commands without launching them.
+        resume: Whether the stage has a previous interrupted allocation.
 
     Returns:
         None. Exits with the training process status on failure.
     """
     # Keep device selection local to the training subprocess environment.
-    cmd = _training_command(step)
+    cmd = _training_command(step, resume)
     env = dict(os.environ)
     if gpu is not None:
         env["CUDA_VISIBLE_DEVICES"] = gpu
@@ -397,7 +442,7 @@ def run_step(step, gpu, dry_run):
     print(f"{'='*60}")
 
     if dry_run:
-        print("  [dry-run] skipping.")
+        print(f"  [dry-run] {' '.join(cmd)}")
         return
 
     # A failed training stage stops dependent stages from consuming its output.
@@ -527,16 +572,24 @@ def _execute_steps(args, steps_to_run, resume, proxy_eval, proxy_eval_rollouts):
     print(f"\nPipeline: {args.config}")
     print(f"Steps ({len(steps_to_run)} remaining):")
     for step in steps_to_run:
-        skip = resume and has_checkpoint(step["save_path"])
-        suffix = "  [+proxy_eval]" if proxy_eval and _is_policy_step(step["name"]) else ""
-        print(f"  {'SKIP' if skip else 'RUN ':4s}  {step['name']:30s}  {step['save_path']}{suffix}")
+        action = _stage_action(step["save_path"], resume)
+        suffix = (
+            "  [+proxy_eval]" if proxy_eval and _is_policy_step(step["name"]) else ""
+        )
+        print(f"  {action:6s}  {step['name']:30s}  {step['save_path']}{suffix}")
 
     # Recheck checkpoints before launch and evaluate only newly run policy steps.
     for step in steps_to_run:
-        if resume and has_checkpoint(step["save_path"]):
-            print(f"\nSkipping {step['name']} (checkpoint exists).")
+        action = _stage_action(step["save_path"], resume)
+        if action == "SKIP":
+            print(f"\nSkipping {step['name']} (training complete).")
             continue
-        run_step(step, args.gpu, args.dry_run)
+        run_step(step, args.gpu, args.dry_run, resume=action == "RESUME")
+
+        # A planned timeout also exits cleanly. Its exports are still provisional.
+        if not args.dry_run and _stage_action(step["save_path"], True) == "RESUME":
+            print(f"Pipeline paused during {step['name']}.")
+            return
         if proxy_eval and _is_policy_step(step["name"]):
             run_proxy_eval(step, args.gpu, args.dry_run, proxy_eval_rollouts)
 
