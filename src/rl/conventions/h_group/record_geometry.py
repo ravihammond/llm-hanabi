@@ -8,13 +8,17 @@ import jax.numpy as jnp
 from . import hsm_types, prompt_waits, provenance, record_program, workers
 
 
+FOCUS_FALLBACK_FLAG = 1 << 7
+
+
 class RouteGeometry(NamedTuple):
-    """Keep compact positions and five membership plus two completion flags.
+    """Keep compact positions, original membership and stage policy flags.
 
     Attributes:
-        positions: Int8 current positions for each original execution candidate.
-        flags: Uint8 membership in bits 0 through 4, original-answer bit 5,
-            and combined discharge bit 6 for each original stage.
+        positions: Int8 current positions for each original candidate.
+        flags: Uint8 enabled, present original membership in bits 0 through 4,
+            original-answer bit 5, combined discharge bit 6, and enabled focus
+            fallback bit 7 for each stage.
         wait_masks: Optional original outside predecessors per Prompt attempt.
         wait_sources: Current eligible outside identity words per lane.
     """
@@ -86,6 +90,31 @@ def answered(routes):
             -1,
         )
     )
+
+
+def has_enabled_focus_fallback(candidate_ids, candidate_enabled, stage_roles,
+                               conditional, focus_id):
+    """Recognize a conditional finesse with an enabled original focus fallback.
+
+    Args:
+        candidate_ids: Original stable IDs with a final candidate axis.
+        candidate_enabled: Enabled membership bytes for those original stages.
+        stage_roles: Original stage roles, with three denoting Finesse.
+        conditional: Original conditional-response flags for those stages.
+        focus_id: Original focus ID, broadcastable to the stage shape.
+
+    Returns:
+        Stage flags permitting passed originals to retain identity support.
+    """
+    # The original enabled focus distinguishes a lower fallback from a window
+    # containing only other suppliers. Later literal clues do not rewrite it.
+    focus_id = jnp.asarray(focus_id)
+    order = jnp.arange(candidate_ids.shape[-1])
+    enabled = ((candidate_enabled[..., None] >> order) & 1) != 0
+    members = enabled & (candidate_ids >= 0)
+    members &= candidate_ids == focus_id[..., None]
+    return ((focus_id >= 0) & (stage_roles == 3) & conditional
+            & jnp.any(members, axis=-1))
 
 
 def stage_discharged(original, membership, done, responder, retired, required,
@@ -186,12 +215,9 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     positions = jnp.maximum(indexed - 1, 0).astype(jnp.int8)
     order = jnp.arange(original.shape[-1])
     enabled = ((routes.candidate_enabled[..., None] >> order) & 1) != 0
-    valid = (
-        enabled
-        & (order >= routes.cursor[..., None])
-        & (original >= 0)
-        & (indexed > 0)
-    )
+    # Passing an opportunity does not remove an original supplier. Execution
+    # readers apply the cursor when they ask whose response comes next.
+    valid = enabled & (original >= 0) & (indexed > 0)
     membership = jnp.sum(
         valid.astype(jnp.uint8) << order.astype(jnp.uint8), -1, dtype=jnp.uint8
     )
@@ -199,6 +225,11 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     # an original reveal or an explicitly disproved supplier assumption.
     flags = membership | (answered(routes).astype(jnp.uint8) << jnp.uint8(5))
     flags |= discharged(routes, revealed).astype(jnp.uint8) << jnp.uint8(6)
+    # Full original membership determines retries even with compact execution.
+    retry = has_enabled_focus_fallback(
+        routes.candidate_ids, routes.candidate_enabled, routes.stage_roles,
+        routes.conditional, focus)
+    flags |= retry.astype(jnp.uint8) * jnp.uint8(FOCUS_FALLBACK_FLAG)
     focus_position = jnp.where(
         focus >= 0, lookup[jnp.maximum(focus, 0)] - 1, -1
     ).astype(jnp.int8)
@@ -266,6 +297,21 @@ def candidates(route, stage, consumed):
     positions = route.positions[stage].astype(jnp.int32)
     valid = ((route.flags[stage] >> jnp.arange(positions.shape[-1])) & 1) != 0
     return positions, valid & ~consumed[positions]
+
+
+def response_membership(originals, cursor):
+    """Filter original membership by the next response opportunity.
+
+    Args:
+        originals: Eligible original candidates with the candidate axis last.
+        cursor: First original position whose response opportunity remains.
+
+    Returns:
+        Original candidates at or beyond their stage's response cursor.
+    """
+    # Identity readers can retain passed suppliers while duties keep their order.
+    order = jnp.arange(originals.shape[-1])
+    return originals & (order >= cursor[..., None])
 
 
 def focus_mask(group, cards):

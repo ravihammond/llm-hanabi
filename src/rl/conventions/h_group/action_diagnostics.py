@@ -115,7 +115,7 @@ def play(facts, classification, hand_size):
     """
     # Each permitted response keeps its own reason alongside ordinary knowledge.
     shape = facts.active.shape
-    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary | facts.prompt_alternative,
+    follow = {RuleKind.PLAY_RESPONSE: facts.ordinary | facts.focus_alternative,
               RuleKind.PROMPT_RESPONSE: facts.prompt,
               RuleKind.FINESSE_RESPONSE: facts.finesse}
     violation = {RuleKind.PLAY_RESPONSE: ~facts.permission}

@@ -18,9 +18,10 @@ def _yellow_excluded_original_boundary():
     """
     # Bob and Donald hold the two visible R1 copies around Cathy's actual Y1.
     # Emily's third R1 also permits the original Red clue's direct meaning.
+    # Cathy's chop is not Yellow, so Bob's clue focuses her playable Y1.
     scenario = scenario_support.Scenario(5, {
         0: (6, 11, 16, 21), 1: (7, 12, 17, 0),
-        2: (8, 13, 18, 5), 3: (9, 14, 19, 0),
+        2: (13, 8, 18, 5), 3: (9, 14, 19, 0),
         4: (0, 22, 23, 24),
     })
     clue = scenario.advance(23)
@@ -31,6 +32,8 @@ def _yellow_excluded_original_boundary():
     # Bob's real Yellow clue tells every observer that Cathy11 cannot be R1.
     # It changes public literal evidence without removing or replacing any card.
     excluded = scenario.advance(9)
+    assert excluded.follows.tolist() == [True]
+    assert excluded.violations.tolist() == [False]
     assert excluded.capacity_overflow.tolist() == excluded.unresolved.tolist() == [False]
     assert int(scenario.authority.cur_player_idx[0].argmax()) == 2
     assert scenario.state.hand_card_ids[0, 2].tolist() == [8, 9, 10, 11]
@@ -70,7 +73,7 @@ def _original_red_window_readers(state, authority):
 
 @pytest.mark.jax
 def test_later_yellow_clue_skips_the_middle_original_conditional_candidate():
-    """Resolve the same R1 after a later clue excludes its middle responder."""
+    """Permit R1 while retaining R2 after the compatible originals pass."""
     # Source conditional_finesse_lifecycle43 uses actual clues throughout. The
     # current bank keeps original positions and filters Cathy's original11
     # through its reader; the old solver erased that candidate ID from its row.
@@ -86,19 +89,21 @@ def test_later_yellow_clue_skips_the_middle_original_conditional_candidate():
     assert bool(possible[lane])
     assert compatible[lane, 0].tolist() == [False, False, True, False, False]
 
-    # Both remaining real turns pass without an R1 response. Emily retains
-    # original16, whose direct R1 meaning must become ready without a duty.
-    for action in (19, 17):
+    # Cathy saves Donald's Fives, then Donald repeats Cathy's playable Yellow.
+    # Both pass without changing Emily's focus or removing an original supplier.
+    for action in (32, 24):
         update = scenario.advance(action)
+        assert update.follows.tolist() == [True]
+        assert update.violations.tolist() == [False]
         assert update.capacity_overflow.tolist() == update.unresolved.tolist() == [False]
     assert int(scenario.authority.cur_player_idx[0].argmax()) == 4
     assert scenario.state.hand_card_ids[0, 4].tolist() == [16, 17, 18, 19]
     assert int(scenario.state.clues.play_routes.cursor[0, 4, 0, lane, 0]) == 3
     possible, _ = _original_red_window_readers(scenario.state, scenario.authority)
-    assert not bool(possible[lane])
+    assert bool(possible[lane])
     inspection = scenario.inspect_cards()
     assert bool(inspection.complete.card_notes.all())
-    assert int(inspection.card_note_masks[0, 4, 0, CardNoteKind.PLAY]) == 1
+    assert int(inspection.card_note_masks[0, 4, 0, CardNoteKind.PLAY]) == 3
     assert inspection.ready_masks[0, 4, 0].tolist() == [1, 0, 0]
     assert int(inspection.card_note_masks[0, 4, 0, CardNoteKind.FINESSE]) == 0
     conditions = inspection.conditional_finesses

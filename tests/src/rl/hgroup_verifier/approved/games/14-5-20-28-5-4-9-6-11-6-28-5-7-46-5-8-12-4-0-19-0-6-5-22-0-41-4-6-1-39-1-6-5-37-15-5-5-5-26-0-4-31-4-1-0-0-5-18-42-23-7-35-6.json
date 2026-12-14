@@ -6204,7 +6204,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G1",
                   "G2",
                   "G3",
                   "G4",
@@ -6217,7 +6216,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "G1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -6227,7 +6228,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G1",
                 "G2",
                 "G3",
                 "G4",
@@ -7651,8 +7651,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -7686,7 +7686,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -8944,8 +8944,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -8979,7 +8979,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -10849,10 +10849,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G1"
+                  "G1",
+                  "G2"
                 ],
                 "play": [
-                  "G1"
+                  "G1",
+                  "G2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -10872,7 +10874,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G1"
+                "G1",
+                "G2"
               ],
               "literal_candidates": [
                 "G1",
@@ -12078,8 +12081,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -12113,7 +12116,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -13398,8 +13401,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -13433,7 +13436,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -14047,6 +14050,7 @@
             "two_save": [
               "R2",
               "Y2",
+              "G2",
               "W2",
               "B2"
             ]
@@ -14398,6 +14402,7 @@
             ],
             "two_save": [
               "R2",
+              "G2",
               "W2",
               "B2"
             ]
@@ -15337,7 +15342,6 @@
                   "Y1"
                 ],
                 "duplicated": [
-                  "G1",
                   "W1"
                 ]
               },
@@ -15543,11 +15547,13 @@
               "meanings": {
                 "good_touch": [
                   "R1",
+                  "G1",
                   "W1",
                   "B1"
                 ],
                 "play": [
                   "R1",
+                  "G1",
                   "W1",
                   "B1"
                 ],
@@ -15559,13 +15565,12 @@
                 "trash": [
                   "Y1"
                 ],
-                "duplicated": [
-                  "G1"
-                ]
+                "duplicated": []
               },
               "ready": {
                 "play": [
                   "R1",
+                  "G1",
                   "W1",
                   "B1"
                 ],
@@ -15576,6 +15581,7 @@
               "known_trash": false,
               "note_identities": [
                 "R1",
+                "G1",
                 "W1",
                 "B1"
               ],
@@ -15697,10 +15703,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G1"
+                  "G1",
+                  "G2"
                 ],
                 "play": [
-                  "G1"
+                  "G1",
+                  "G2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -15720,7 +15728,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G1"
+                "G1",
+                "G2"
               ],
               "literal_candidates": [
                 "G1",
@@ -16587,7 +16596,7 @@
           "focus": [],
           "focus_bad_touch_cards": [],
           "side_bad_touch_cards": [],
-          "known_playable": true,
+          "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": false,
           "necessary_save_exception": false,
@@ -16598,7 +16607,7 @@
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
-          "good_touch_playable": true,
+          "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
           "five_save_meaning": false,
@@ -17581,8 +17590,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -17635,17 +17644,22 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "G1"
+            ]
+          }
         },
         {
           "action_id": 21,
@@ -18583,7 +18597,6 @@
               "Y2"
             ],
             "delayed_play": [
-              "G2",
               "W2"
             ],
             "two_save": [
@@ -18800,8 +18813,8 @@
           "violations": true,
           "rules": {
             "focused_clue": {
-              "follows": false,
-              "violations": true
+              "follows": true,
+              "violations": false
             },
             "play_response": {
               "follows": false,
@@ -18860,17 +18873,24 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "G1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 39,
@@ -18943,7 +18963,6 @@
               "Y2"
             ],
             "delayed_play": [
-              "G2",
               "W2"
             ],
             "two_save": [
@@ -19210,6 +19229,7 @@
           "meaning_identities": {
             "immediate_play": [
               "R1",
+              "G1",
               "W1",
               "B1"
             ]
@@ -34132,7 +34152,8 @@
                 ],
                 "duplicated": [
                   "G3",
-                  "W1"
+                  "W1",
+                  "W2"
                 ]
               },
               "ready": {
@@ -34208,7 +34229,8 @@
                 ],
                 "duplicated": [
                   "G3",
-                  "W1"
+                  "W1",
+                  "W2"
                 ]
               },
               "ready": {
@@ -34284,7 +34306,8 @@
                 ],
                 "duplicated": [
                   "G3",
-                  "W1"
+                  "W1",
+                  "W2"
                 ]
               },
               "ready": {
@@ -38288,9 +38311,6 @@
             "immediate_play": [
               "G2"
             ],
-            "delayed_play": [
-              "W2"
-            ],
             "two_save": [
               "R2",
               "B2"
@@ -38966,6 +38986,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -39043,6 +39064,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -39120,6 +39142,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -43890,6 +43913,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -43966,6 +43990,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -44042,6 +44067,7 @@
                   "W1"
                 ],
                 "duplicated": [
+                  "W2",
                   "W3"
                 ]
               },
@@ -49609,7 +49635,8 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "G3"
+                  "G3",
+                  "W2"
                 ]
               },
               "ready": {
@@ -49921,7 +49948,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "W2",
                   "W3"
                 ]
               },
@@ -50156,7 +50182,6 @@
                   "Y2"
                 ],
                 "duplicated": [
-                  "W2",
                   "W3"
                 ]
               },
@@ -88051,6 +88076,7 @@
                   "W3"
                 ],
                 "duplicated": [
+                  "Y3",
                   "Y4",
                   "G4",
                   "W4",
@@ -92415,7 +92441,6 @@
                 ],
                 "duplicated": [
                   "R1",
-                  "Y3",
                   "Y4",
                   "G4",
                   "W4",

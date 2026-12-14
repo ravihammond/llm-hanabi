@@ -147,7 +147,7 @@ class PlayRoutes:
         candidate_ids: Int8 original stable IDs [..., L, S, C], with -1 padding.
         candidate_enabled: Five membership bits and supplier-withdrawal bit 5
             [..., L, S]. Withdrawal clears the five membership bits.
-        cursor: First original position still under consideration [..., L, S].
+        cursor: First remaining original response opportunity [..., L, S].
         done: Public fulfillment flags [..., L, S].
         conditional: Original response-window flags [..., L, S].
         stage_retired: Role retirement retaining identity relations [..., L, S].
@@ -378,18 +378,18 @@ class ClueRecords:
 
 
 @struct.dataclass
-class PromptPlayFacts:
+class FocusPlayFacts:
     """Retain one focus meaning's readiness without choosing its identity.
 
     Attributes:
         ready_masks: Focus identities permitted by their original ready readings.
         blocked_masks: Counterexamples from other waiting readings or Saves.
-        waiting_prompt_masks: Identities whose readings await an original Prompt.
+        waiting_masks: Optional Prompt or paired conditional Finesse readings.
     """
 
     ready_masks: jax.Array
     blocked_masks: jax.Array
-    waiting_prompt_masks: jax.Array
+    waiting_masks: jax.Array
 
     def restrict(self, identities):
         """Remove excluded identities from every part of the same meaning.
@@ -414,14 +414,16 @@ class ReceiverOverlay:
         focus_roles: Play, Five, Two, and Critical Save words [B, O, P, H, 4].
         side_beliefs: Independently retained side positivity [B, O, P, H].
         withdrawn: Contradictory focus assumptions withdrawn locally [B, O, P, H].
-        prompt_plays: Ready, blocking, and waiting-Prompt receiver interpretations.
+        focus_plays: Ready, blocking, and optional waiting receiver interpretations.
+        side_exclusions: Reversible current side reservations [B, O, P, H].
     """
 
     focus_domains: jax.Array
     focus_roles: jax.Array
     side_beliefs: jax.Array
     withdrawn: jax.Array
-    prompt_plays: PromptPlayFacts
+    focus_plays: FocusPlayFacts
+    side_exclusions: jax.Array
 
 
 @struct.dataclass
@@ -440,7 +442,7 @@ class ReadyFacts:
         useful_copy_guaranteed: Independent useful-copy promises [B, O, P, H].
         required_masks: Owner's guaranteed useful cohort identities [B, O, P].
         simplified: Scopes using physical knowledge at this boundary [B, O, P].
-        prompt_plays: Accepted focus interpretation words [B, O, P, H].
+        focus_plays: Accepted focus interpretation words [B, O, P, H].
         receiver: Shared receiver overlay, or None for native component inputs.
     """
 
@@ -454,7 +456,7 @@ class ReadyFacts:
     useful_copy_guaranteed: jax.Array
     required_masks: jax.Array
     simplified: jax.Array
-    prompt_plays: PromptPlayFacts
+    focus_plays: FocusPlayFacts
     receiver: ReceiverOverlay | None = None
 
 

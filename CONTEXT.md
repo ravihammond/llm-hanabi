@@ -28,6 +28,13 @@ connecting duties retain their own meanings.
 **Perceived reservation**:
 A useful identity unanimously promised by a surviving receiver focus. It can make an original side card redundant in that owner's decisions without establishing an actual supplier. Literal correction releases the reservation while preserving the independent side belief. Contradictory promises withdraw their dependent reservations; unsupported connections create no speculative duty. Ordinary identity uncertainty remains an identity set rather than an incomplete calculation.
 
+For an accepted clue, every compatible interpretation may account for the same
+identity at different positions: a lower focus or a higher focus's prerequisite.
+That shared reservation excludes the identity from the original side's current
+Good Touch. It neither removes Grounded possibilities nor supplies independent
+duplication evidence. Independent touch history and current named roles survive;
+the exclusion ends when the supporting current obligation disappears.
+
 **Good Touch play**:
 A play justified by a nonempty Good Touch identity set whose members are all immediately playable. Duplicated alternatives and another card's ready Finesse do not veto this permission.
 
@@ -43,6 +50,20 @@ learning and Early Game alternative checks. Permission itself neither removes
 the Prompt interpretation nor identifies the card. The Prompt remains optional,
 and public reveals and original-card departures still update normally.
 Later independent evidence may still resolve that ambiguity and change permission.
+
+**Conditional Finesse fallback**:
+A conditional Finesse retains passed suppliers for identity reasoning only when
+its original window contains the original focus as an enabled candidate. This
+structural fallback survives a later literal clue excluding the lower identity;
+explicitly disabling that original candidate removes the exception. Other
+conditional windows use the response cursor for identity reasoning too.
+A qualifying window can retain the higher focus identity while a passed original
+supplier remains present and compatible. A ready lower focus reading can permit
+its play beside a waiting higher conditional Finesse only when both share the original
+connection geometry, current stage and required identity. Saves and unrelated
+waiting meanings still block this exception. A later trusted response by the same
+original supplier can confirm the higher reading under the existing unique-clue
+and independent-ordinary-play checks. Replacement cards inherit no response.
 
 **Outside Prompt prerequisite**:
 An earlier card in an ordered Prompt may wait for an independently established

@@ -184,7 +184,7 @@ def _stage(
     lookup,
     geometry,
     current,
-    candidate_geometry=None,
+    candidate_geometry=None, *, focus_id,
 ):
     """Apply one original stage without carrying fixed visible domains.
 
@@ -203,6 +203,7 @@ def _stage(
             playable fields.
         candidate_geometry: Optional prepared positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Updated hidden words, compatibility, certificate, consumption and
@@ -217,7 +218,8 @@ def _stage(
     mask = route.stage_identity_masks[stage]
     active = route.stage_roles[stage] != 0
     positions, valid = support_lanes.candidate_positions(
-        route, stage, cards, consumed, lookup, candidate_geometry
+        route, stage, cards, consumed, lookup, candidate_geometry,
+        focus_id=focus_id,
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
@@ -390,6 +392,7 @@ def restrict_words(
             geometry,
             current,
             candidate_geometry,
+            focus_id=focus_id,
         )
 
     words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)
@@ -480,6 +483,7 @@ def restrict(
             geometry,
             current,
             candidate_geometry,
+            focus_id=focus_id,
         )
 
     words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)

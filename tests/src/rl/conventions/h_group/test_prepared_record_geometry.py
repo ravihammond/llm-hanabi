@@ -39,7 +39,7 @@ def _original_routes():
 
 @pytest.mark.jax
 def test_geometry_separates_membership_answers_discharge_and_original_readers():
-    """Retain missing and passed originals as readers, never current cards."""
+    """Keep present originals in membership independently of response progress."""
     from rl.conventions.h_group import record_geometry
 
     # IDs 7 and 3 have departed, while ID49 is still at current position one.
@@ -55,7 +55,9 @@ def test_geometry_separates_membership_answers_discharge_and_original_readers():
     np.testing.assert_array_equal(geometry.routes.positions[0], [
         [1, 1, 0, 0, 2], [0, 0, 0, 0, 0],
         [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]])
-    np.testing.assert_array_equal(geometry.routes.flags[0], [18, 64, 97, 0])
+    # The passed first original is still present. Execution readers apply the
+    # cursor separately, while identity readers can retain that original member.
+    np.testing.assert_array_equal(geometry.routes.flags[0], [19, 64, 97, 0])
     np.testing.assert_array_equal(geometry.reader_bits, [2188, 131072])
     np.testing.assert_array_equal(geometry.supplier_bits, [2180, 131072])
     assert int(geometry.focus_position) == -1

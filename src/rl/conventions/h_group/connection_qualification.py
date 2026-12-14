@@ -9,8 +9,23 @@ import jax.numpy as jnp
 from . import provenance
 
 
+def current_finesse_masks(facts):
+    """Read original Finesse duties available on the actual public stacks.
+
+    Args:
+        facts: Original named roles, public playability and response conditions.
+
+    Returns:
+        Current nondeferred Finesse identity words for each original card.
+    """
+    # Keep the old duty separate from identity evidence. Its caller must still
+    # establish the matching source before reusing or reserving that identity.
+    return jnp.where(facts.conditions, jnp.uint32(0),
+                     facts.roles[:, 2] & facts.playable)
+
+
 def _recipient_promises(facts, lanes):
-    """Read the recipient identities reserved by each original Prompt route.
+    """Reserve recipient identities used by Prompts or reused Finesses.
 
     Args:
         facts: Original card protection and recipient ownership.
@@ -26,8 +41,13 @@ def _recipient_promises(facts, lanes):
     present = (lanes.candidates >= 0) & jnp.any(member, axis=-1)
     recipient = jnp.any(member & older, axis=-1)
     owned = jnp.any(present, axis=-1) & jnp.all(~present | recipient, axis=-1)
-    prompt = (lanes.roles == 2) & ~lanes.conditional & owned
-    return provenance.union(jnp.where(prompt, lanes.masks, 0), axis=-1)
+    # A reused Finesse keeps its reservation, but an ordinary Play introduces
+    # none. Every selected original must carry that same prior Finesse duty.
+    named = (current_finesse_masks(facts) & lanes.masks[..., None, None]) != 0
+    finesse_members = jnp.any(member & named, axis=-1)
+    reused = (lanes.roles == 1) & jnp.all(~present | finesse_members, axis=-1)
+    supplying = ((lanes.roles == 2) | reused) & ~lanes.conditional & owned
+    return provenance.union(jnp.where(supplying, lanes.masks, 0), axis=-1)
 
 
 def _retain(facts, lanes, eligible, promises, reserved, protected):
@@ -182,7 +202,7 @@ def qualify(facts, lanes, saved_masks):
         """Keep the giver and receiver's original single priority pass.
 
         Returns:
-            Routes retained by the unchanged recipient-Prompt priority rule.
+            Routes retained by the shared recipient-supplier priority rule.
         """
         # SELF and giver permissions use their own original information frame.
         retained, _ = _retain(

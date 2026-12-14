@@ -48969,10 +48969,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "R1"
+                  "R1",
+                  "R2"
                 ],
                 "play": [
-                  "R1"
+                  "R1",
+                  "R2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -48992,7 +48994,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "R1"
+                "R1",
+                "R2"
               ],
               "literal_candidates": [
                 "R1",

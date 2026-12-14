@@ -202,6 +202,26 @@ departures continue to update normally. Shared play facts explain the same
 following reason in diagnostics, and the existing canonical snapshot records it
 without a new reporting schema or JSON round-trip.
 
+The same per-interpretation permission masks also cover a conditional Finesse
+fallback after its earlier response opportunities pass. This exception requires
+the original focus to remain an enabled member of that stage's original window.
+Use original IDs and enabled membership, ignoring padding; current literal
+compatibility does not define the fallback. A later negative clue can exclude
+the lower identity without disabling the original focus candidate.
+In these qualifying windows, retain the higher identity while enabled original
+suppliers remain present and compatible, even behind the response cursor.
+Other conditional windows use the cursor for identity support as well as duties.
+Set aside that higher wait only when a qualified, current lower focus reading
+actually permits the stage's required identity and shares the original record
+label and stage. A bounded bitmask reduction over those existing labels
+performs the pairing without comparing every pair of alternatives. Saves,
+unrelated geometry and other waiting readings remain counterexamples.
+
+Reuse the current stage already calculated by role projection. Prepared
+conditional notes also share that visit's original candidate compatibility;
+roles and supplier guarantees retain their separate singleton and active-stage
+filters. These consumers share temporary facts without another inference visit.
+
 Later independent clues can still resolve the receiver's ambiguity. In seed 3,
 the later Yellow clue establishes Alice's Y3, so her original boundary-40 play
 still violates while Y2 waits. Replacing that clue with Donald's discard keeps
@@ -294,7 +314,16 @@ cannot supply this reservation.
 A clue may guarantee a useful identity while its supplier varies across that
 clue's compatible meanings. Reduce those local alternatives and pass only their
 shared guarantee and original dependencies to duplication. Original Prompt
-duties qualify; an unknown Finesse needs independent original qualification.
+duties qualify. An unknown Finesse needs independent original qualification
+to establish a particular supplier. A live higher Finesse with an enabled
+focus fallback can account for its prerequisite collectively, including after
+an original supplier passes. When any reader is visible, export only that
+prerequisite, and only if every compatible reading accounts for it through its
+live focus or a qualifying fallback. Keep the original readers in the proof
+and apply the usual spare-copy check to each outside target. If a qualifying
+original can supply the prerequisite through an existing visible-copy proof
+with no additional readers, that proof already covers the outside targets.
+Reserve hidden capacity only for the remaining claims.
 Retired, removed, stale, focus-dependent or target-dependent evidence cannot
 supply the guarantee. A compatible Save is still a counterexample. A live focus
 alternative cannot guarantee a useful supplier while a compatible retired
@@ -427,8 +456,18 @@ A missing supplier, unmarked deduction or newly required Prompt cannot supply
 this certificate. Reuse candidate membership; do not select suppliers again,
 drop candidates or reorder their windows. Certificates are temporary and can
 adjust prerequisite roles only in the new Finesse and its matching lower reading.
-Ordinary Direct/Prompt classification, Prompt reuse and Save refinement remain
-as in revision `82cd7e0ebb262834c53a2fcae5074fc92da6f691`.
+Ordinary Direct/Prompt classification retains revision
+`82cd7e0ebb262834c53a2fcae5074fc92da6f691`, with one additional reuse rule: an
+existing Finesse with an independently witnessed identity, playable on the actual
+stacks and not deferred, counts as an existing Play even when its owner's support
+remains broader. This changes connection reuse, not permission to play. Prompt
+reuse and Save refinement remain unchanged.
+Prompts and Play stages reusing current original Finesses retain the reservation
+of an older recipient supplier's identity against a fresh lower focus. Every
+selected original in that Play stage must carry the matching current,
+nondeferred Finesse duty. The builder and reservation use the same duty predicate;
+ordinary Play stages keep their previous priority. The original qualification,
+conditional-window and protected-focus checks still apply.
 
 The existing stage traversal keeps one temporary established-prefix flag,
 separate from Save refinement. Only an independently established prefix can
@@ -579,7 +618,7 @@ connector. Admission freezes eligibility; later uniqueness or singleton
 candidates cannot promote it. The prepared program packs eligibility into spare
 lane-word bit 10; temporary admission flags add no retained route fields.
 
-Apply recipient-Prompt priority first to the source explanations, then to the
+Apply recipient-supplier priority first to the source explanations, then to the
 hypotheses. Only eligible evidence contributes priority reservations. A hypothesis
 cannot eliminate its own supporting source.
 Established connections and receiver SELF reasoning keep their existing
@@ -636,6 +675,16 @@ observer's existing response job, retain the separate ordinary-play veto
 and count competing current prerequisites even when their Prompt windows omit
 the played card. Only unique, trusted, successful attribution withdraws the
 observer-owned Prompt stage; no actor focus identity or hidden domain is copied.
+
+That same actor certificate can attribute a late conditional Finesse response
+to an enabled, present, literally compatible original behind the observer's
+cursor only when the stage retains its enabled original focus fallback.
+Require the original group, focus, current stage and prerequisite to match,
+while preserving trusted success, unique-group attribution and the observer's
+ordinary-play veto. For these qualifying windows, public completion records that
+original answer even if no unpassed candidate remains. Ordinary public-play
+completion keeps its existing rules. Current duties and conditional notes
+continue to use cursor-filtered membership; no cursor reset is needed.
 
 Record this correction with bit 5 of the existing candidate-membership byte,
 clearing its five enabled-position bits after ordinary public completion.
@@ -744,6 +793,12 @@ retain their independent handling. First identifying an unrelated dead side
 cannot retroactively make it previously known Trash. Chop protection still
 judges the action independently.
 
+A newly touched side conflicts with a new blind prerequisite only when the
+existing identity-witness rule establishes the matching identity. A hidden
+side's broad possibility set alone cannot reject the higher Finesse reading.
+Keep the separate conservative checks for previously protected cards, repeated
+promises, self-supply and completed-stack exceptions.
+
 A new multiple-touch clue cannot share one fresh copy reservation when its
 canonical focus is an eligible original Finesse candidate in an older local
 alternative. Inspect existing accepted records, supported focus identities,
@@ -775,6 +830,18 @@ new focus reservations or observer-visible identity filtering. Equivalent sides
 with equivalent receiver evidence keep equivalent interpretations. Visible
 evidence can withhold a physical promise without erasing those beliefs or
 narrowing the receiver's stored focus alternatives.
+
+Current side usefulness also reuses the common reservation intersection across
+the compatible original interpretations. An unqualified compatible reading
+vetoes unanimity; an empty set of interpretations reserves nothing. Apply
+this exclusion only while an accepted group has a present, nonretired useful
+focus obligation. Keep each independent clue's allowed side contribution and
+current named roles. The existing final group traversal retains one derived
+owner-card exclusion word, applied after independent Good Touch sources and
+duplication proofs. Original beliefs, physical domains and completed-stack
+supplier certificates remain unchanged. Candidate previews and simplified
+scopes clear the derived exclusion; actual boundaries recompute it in the
+existing projection. This adds no inference rounds or matching jobs.
 
 With no surviving focus alternative, create no reservation or focused duty.
 Preserve an independently justified clean touch; otherwise keep literal and prior

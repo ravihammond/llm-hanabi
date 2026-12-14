@@ -66,7 +66,7 @@ def current_positions(cards):
 
 
 def candidate_positions(
-    route, stage, cards, consumed, lookup=None, geometry=None
+    route, stage, cards, consumed, lookup=None, geometry=None, *, focus_id
 ):
     """Locate surviving original candidates without admitting replacement cards.
 
@@ -81,29 +81,34 @@ def candidate_positions(
             absent.
         geometry: Optional prepared candidate positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
-        Current candidate positions and flags after presence, cursor and
-        consumption checks.
+        Current candidate positions and identity-supporting membership after
+        original presence, response policy and consumption checks.
     """
 
     # Original position, enabled membership and current occupancy all matter.
     if geometry is not None:
-        return record_geometry.candidates(geometry, stage, consumed)
-    original = route.candidate_ids[stage]
-    if lookup is None:
-        lookup = current_positions(cards)
-    indexed = lookup[jnp.maximum(original, 0)]
-    positions = jnp.maximum(indexed - 1, 0)
-    order = jnp.arange(original.shape[0])
-    enabled = ((route.candidate_enabled[stage] >> order) & 1) != 0
-    valid = (
-        enabled
-        & (order >= route.cursor[stage])
-        & (original >= 0)
-        & (indexed > 0)
-    )
-    return positions, valid & ~consumed[positions]
+        positions, valid = record_geometry.candidates(geometry, stage, consumed)
+        retry = (geometry.flags[stage] & record_geometry.FOCUS_FALLBACK_FLAG) != 0
+    else:
+        original = route.candidate_ids[stage]
+        if lookup is None:
+            lookup = current_positions(cards)
+        indexed = lookup[jnp.maximum(original, 0)]
+        positions = jnp.maximum(indexed - 1, 0)
+        order = jnp.arange(original.shape[0])
+        enabled = ((route.candidate_enabled[stage] >> order) & 1) != 0
+        valid = enabled & (original >= 0) & (indexed > 0) & ~consumed[positions]
+        retry = record_geometry.has_enabled_focus_fallback(
+            original, route.candidate_enabled[stage], route.stage_roles[stage],
+            route.conditional[stage], focus_id)
+
+    # Only a lower focus fallback keeps earlier suppliers in identity reasoning.
+    # Other conditional windows still follow their original response cursor.
+    cursor = jnp.where(retry, 0, route.cursor[stage])
+    return positions, record_geometry.response_membership(valid, cursor)
 
 
 def advance_prefix_ranks(playable, safe):
@@ -205,7 +210,8 @@ def _prompt_prefix(domains, positions, valid, mask, playable, enabled,
     return domains & narrowed, result[2], result[3]
 
 
-def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
+def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None,
+           *, focus_id):
     """Meet one original supplier disjunction and retain its ordered progress.
 
     Args:
@@ -220,6 +226,7 @@ def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
             absent.
         geometry: Optional prepared candidate positions and completion flags for
             this route.
+        focus_id: Stable ID of the original clue focus.
 
     Returns:
         Updated domains, compatibility, certificate flag, consumed cards and
@@ -232,7 +239,7 @@ def _stage(route, stage, cards, revealed, current, lookup=None, geometry=None):
     mask = route.stage_identity_masks[stage]
     active = route.stage_roles[stage] != 0
     positions, valid = candidate_positions(
-        route, stage, cards, consumed, lookup, geometry
+        route, stage, cards, consumed, lookup, geometry, focus_id=focus_id
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
@@ -426,7 +433,8 @@ def _play_restrictions(
 
         # Separate stages never form combinations with any other clue's lanes.
         return _stage(
-            route, index, cards, revealed, current, lookup, candidate_geometry
+            route, index, cards, revealed, current, lookup, candidate_geometry,
+            focus_id=focus_id,
         )
 
     domains, possible, certified, _, _ = jax.lax.fori_loop(

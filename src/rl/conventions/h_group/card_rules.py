@@ -25,7 +25,7 @@ class PlayFacts(NamedTuple):
     prompt: jax.Array
     good_playable: jax.Array
     active: jax.Array
-    prompt_alternative: jax.Array
+    focus_alternative: jax.Array
     incomplete: jax.Array | bool = False
 
 
@@ -129,12 +129,12 @@ def _play_permissions(state, authority, games, actors, slots, active):
     finesse = ready[..., 2] != 0
     permission = ordinary | prompt | finesse
     # A qualified alternative follows the clue without choosing its identity.
-    prompt_alternative = decisions.prompt_play_permission[games, slots]
-    permission |= prompt_alternative
+    focus_alternative = decisions.focus_play_permission[games, slots]
+    permission |= focus_alternative
     good_playable = (good != 0) & ((good & ~playable) == 0)
     return PlayFacts(support, known, ordinary, permission,
                      finesse, prompt, good_playable, active,
-                     prompt_alternative, uncertain)
+                     focus_alternative, uncertain)
 
 
 def prepare_plays(state, authority, action_ids, legal_mask, topology):

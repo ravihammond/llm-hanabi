@@ -43996,7 +43996,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "R3",
                   "R4"
                 ],
                 "play": [],
@@ -44009,7 +44008,9 @@
                   "R1",
                   "R2"
                 ],
-                "duplicated": []
+                "duplicated": [
+                  "R3"
+                ]
               },
               "ready": {
                 "play": [],
@@ -44019,7 +44020,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "R3",
                 "R4"
               ],
               "literal_candidates": [
@@ -44049,7 +44049,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "R3",
                   "R4"
                 ],
                 "play": [],
@@ -44062,7 +44061,9 @@
                   "R1",
                   "R2"
                 ],
-                "duplicated": []
+                "duplicated": [
+                  "R3"
+                ]
               },
               "ready": {
                 "play": [],
@@ -44072,7 +44073,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "R3",
                 "R4"
               ],
               "literal_candidates": [
@@ -73040,7 +73040,9 @@
                 "prompt": [],
                 "finesse": [],
                 "five_save": [],
-                "two_save": [],
+                "two_save": [
+                  "B2"
+                ],
                 "critical_save": [],
                 "trash": [],
                 "duplicated": []

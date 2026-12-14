@@ -9938,7 +9938,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y1",
                   "Y2",
                   "Y3",
                   "Y4",
@@ -9951,7 +9950,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "Y1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -9961,7 +9962,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y1",
                 "Y2",
                 "Y3",
                 "Y4",
@@ -14051,8 +14051,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -14086,7 +14086,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -19475,7 +19475,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y1",
                   "Y2",
                   "Y3",
                   "Y4",
@@ -19488,7 +19487,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "Y1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -19498,7 +19499,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "Y1",
                 "Y2",
                 "Y3",
                 "Y4",
@@ -22903,8 +22903,8 @@
               "violations": false
             },
             "good_touch": {
-              "follows": true,
-              "violations": false
+              "follows": false,
+              "violations": true
             },
             "save_principle": {
               "follows": false,
@@ -22938,7 +22938,7 @@
           "direct_route": false,
           "prompt_route": false,
           "finesse_route": false,
-          "good_touch": true,
+          "good_touch": false,
           "good_touch_playable": false,
           "save_principle": false,
           "play_meaning": false,
@@ -72896,10 +72896,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "play": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -72921,7 +72923,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G2"
+                "G2",
+                "G3"
               ],
               "literal_candidates": [
                 "G1",
@@ -77638,10 +77641,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "play": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -77663,7 +77668,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G2"
+                "G2",
+                "G3"
               ],
               "literal_candidates": [
                 "G1",
@@ -96203,10 +96209,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "play": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -96228,7 +96236,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G2"
+                "G2",
+                "G3"
               ],
               "literal_candidates": [
                 "G1",
@@ -100838,10 +100847,12 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "play": [
-                  "G2"
+                  "G2",
+                  "G3"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -100863,7 +100874,8 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "G2"
+                "G2",
+                "G3"
               ],
               "literal_candidates": [
                 "G1",
@@ -147233,10 +147245,12 @@
               "meanings": {
                 "good_touch": [
                   "W1",
+                  "W2",
                   "W3"
                 ],
                 "play": [
-                  "W1"
+                  "W1",
+                  "W2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -147259,6 +147273,7 @@
               "known_trash": false,
               "note_identities": [
                 "W1",
+                "W2",
                 "W3"
               ],
               "literal_candidates": [
@@ -170157,10 +170172,12 @@
               "meanings": {
                 "good_touch": [
                   "W1",
+                  "W2",
                   "W3"
                 ],
                 "play": [
-                  "W1"
+                  "W1",
+                  "W2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -170183,6 +170200,7 @@
               "known_trash": false,
               "note_identities": [
                 "W1",
+                "W2",
                 "W3"
               ],
               "literal_candidates": [
@@ -192715,10 +192733,12 @@
               "meanings": {
                 "good_touch": [
                   "W1",
+                  "W2",
                   "W3"
                 ],
                 "play": [
-                  "W1"
+                  "W1",
+                  "W2"
                 ],
                 "prompt": [],
                 "finesse": [],
@@ -192741,6 +192761,7 @@
               "known_trash": false,
               "note_identities": [
                 "W1",
+                "W2",
                 "W3"
               ],
               "literal_candidates": [

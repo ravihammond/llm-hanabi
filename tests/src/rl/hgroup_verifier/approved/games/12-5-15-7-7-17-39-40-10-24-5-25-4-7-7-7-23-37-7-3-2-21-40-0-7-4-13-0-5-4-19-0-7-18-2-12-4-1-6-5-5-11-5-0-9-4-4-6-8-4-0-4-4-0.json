@@ -19719,7 +19719,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "B1",
                   "B2",
                   "B3",
                   "B4",
@@ -19732,7 +19731,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "B1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -19742,7 +19743,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "B1",
                 "B2",
                 "B3",
                 "B4",
@@ -72077,6 +72077,7 @@
                   "B1"
                 ],
                 "duplicated": [
+                  "R1",
                   "R2",
                   "W2",
                   "B2"
@@ -72158,6 +72159,7 @@
                   "B1"
                 ],
                 "duplicated": [
+                  "R1",
                   "R2",
                   "W2",
                   "B2"
@@ -72239,6 +72241,7 @@
                   "B1"
                 ],
                 "duplicated": [
+                  "R1",
                   "R2",
                   "W2",
                   "B2"
@@ -72487,7 +72490,9 @@
                   "Y1",
                   "B1"
                 ],
-                "duplicated": []
+                "duplicated": [
+                  "R1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -76813,7 +76818,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "R1",
                   "R2",
                   "W2",
                   "B2"
@@ -137481,6 +137485,7 @@
                   "W2"
                 ],
                 "duplicated": [
+                  "Y2",
                   "W3"
                 ]
               },
@@ -137562,6 +137567,7 @@
                   "B1"
                 ],
                 "duplicated": [
+                  "Y2",
                   "W3"
                 ]
               },
@@ -143233,7 +143239,6 @@
                   "B1"
                 ],
                 "duplicated": [
-                  "Y2",
                   "W3"
                 ]
               },

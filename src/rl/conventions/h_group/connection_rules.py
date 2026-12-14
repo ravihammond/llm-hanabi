@@ -413,6 +413,10 @@ def _clued_supplier(facts, identity, established):
     proven |= collective & possible
     count = jnp.sum(proven)
     old_play = eligible & ((established & required) != 0)
+    # A witnessed, currently playable Finesse already supplies this response.
+    # Broader owner possibilities do not turn that existing duty into a Prompt.
+    current_finesse = connection_qualification.current_finesse_masks(facts)
+    old_play |= witnessed & ((current_finesse & required) != 0)
     guaranteed = old_play & witnessed
     preferred = _preferred_owners(proven, collective, eligible, old_play, guaranteed)
     owner = jnp.argmax(preferred)
@@ -865,9 +869,9 @@ def _stage_safe(facts, lane, completed):
     existing = (lane.masks & counted) != 0
     repeated = jnp.sum(new[None, :] & (lane.masks[:, None] == lane.masks[None, :]), axis=-1) > 1
     side = facts.touched & eligible & ~facts.known_side
-    # The incoming literal clue already rules out other ranks on touched sides.
-    # Keep the original reader's possibilities within that public restriction.
-    side_sources = facts.sources & facts.restriction
+    # A newly touched side spends the prerequisite only when independent
+    # evidence identifies it; a hidden possibility alone makes no such promise.
+    side_sources = _witness(facts, facts.restriction)
     side_uses = jnp.any(side[None, :] & ((side_sources[None, :] & lane.masks[:, None]) != 0), axis=-1)
     return jnp.all(~new | self_supply | ~(existing | repeated | (side_uses & ~completed)))
 

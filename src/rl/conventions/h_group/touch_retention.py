@@ -52,12 +52,42 @@ def _alternatives(routes, saves):
     # These ten independent lanes are never multiplied across clue groups.
     identity = jnp.maximum(routes.identities, 0).astype(jnp.uint32)
     words = jnp.uint32(1) << identity
-    prefix = ((jnp.uint32(1) << (identity % 5 + 1)) - 1) << (5 * (identity // 5))
+    # Subtract the color's first bit from the bit just above the focus to
+    # include exactly that color's ranks through the focus.
+    prefix = (words << jnp.uint32(1)) - (jnp.uint32(1) << (5 * (identity // 5)))
     reserved = jnp.where(jnp.any(routes.stage_roles != 0, -1), prefix, words)
     saved = saves.identity_masks
     return (jnp.concatenate((routes.alive, saves.alive), -1),
             jnp.concatenate((reserved, saved), -1),
             jnp.concatenate((words, saved), -1))
+
+
+def common_reservation(routes, saves, possible=None):
+    """Intersect qualified reservations across the surviving original meanings.
+
+    Args:
+        routes: Original admitted Play alternatives and their candidates.
+        saves: Original admitted Save alternatives.
+        possible: Optional current compatibility in Play-then-Save lane order.
+
+    Returns:
+        Identities accounted for by every compatible original interpretation.
+    """
+    active, reserved, _ = _alternatives(routes, saves)
+    if possible is not None:
+        active &= possible
+    # A possible receiver reading can veto unanimity, but its hypothetical
+    # connectors cannot reserve copies against another card's interpretation.
+    eligible = jnp.concatenate((routes.evidence_allowed,
+                                jnp.ones_like(saves.alive)), -1)
+    reserved = jnp.where(eligible, reserved, jnp.uint32(0))
+    full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+    options = jnp.where(active, reserved, full)
+    common = jax.lax.reduce(options, full, jax.lax.bitwise_and,
+                            (options.ndim - 1,))
+    # Each real reservation covers at most one color. Only an empty set leaves
+    # the all-identities sentinel intact, and that set reserves nothing.
+    return jnp.where(common == full, 0, common)
 
 
 def _reservation(routes, saves, focus_ids):
@@ -71,18 +101,9 @@ def _reservation(routes, saves, focus_ids):
     Returns:
         Common reserved identities and original-card dependency words.
     """
-    active, reserved, _ = _alternatives(routes, saves)
-    # A possible receiver reading can veto unanimity, but its hypothetical
-    # connectors cannot reserve copies against another card's interpretation.
-    eligible = jnp.concatenate((routes.evidence_allowed,
-                                jnp.ones_like(saves.alive)), -1)
-    reserved = jnp.where(eligible, reserved, jnp.uint32(0))
-    full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
-    options = jnp.where(active, reserved, full)
-    common = jax.lax.reduce(options, full, jax.lax.bitwise_and,
-                            (options.ndim - 1,))
-    # An empty interpretation set proves no reservation or useful obligation.
-    common = jnp.where(jnp.any(active, -1), common, 0)
+    # Completion certificates keep their original dependencies. Current side
+    # notes can share the identity reduction without constructing these proofs.
+    common = common_reservation(routes, saves)
     candidates = routes.candidate_ids
     member = (routes.alive & routes.evidence_allowed)[..., None, None]
     member &= routes.stage_roles[..., None] != 0

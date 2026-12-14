@@ -1232,6 +1232,7 @@ def _role_jobs(
     include_guarantees=False,
     owner_only=False,
     include_receivers=False,
+    visible_sources=None,
 ):
     """Read original group laws with only the static output profile requested.
 
@@ -1245,6 +1246,8 @@ def _role_jobs(
 
         owner_only: Whether the numerical output needs only each owner hand.
         include_receivers: Append accepted alternative permissions and receiver beliefs.
+        visible_sources: Optional final source words and dependencies used only
+            to qualify shared guarantees against existing visible copies.
 
     Returns:
         Three role fields, optional supplier fields, and optional alternative
@@ -1258,12 +1261,19 @@ def _role_jobs(
         include_guarantees=include_guarantees,
         owner_only=owner_only,
         include_receivers=include_receivers,
+        visible_sources=visible_sources,
     )
+    withheld = scope_recovery.withheld(context)
     factual = projected[:-1] if include_receivers else projected
     factual = jax.tree.map(
-        lambda value: scope_recovery.clear(value, scope_recovery.withheld(context)), factual)
-    # These beliefs read Grounded premises, not a failed semantic conclusion.
-    return factual + projected[-1:] if include_receivers else factual
+        lambda value: scope_recovery.clear(value, withheld), factual)
+    if not include_receivers:
+        return factual
+    # Rejected beliefs read Grounded, but accepted side reservations depend on
+    # the current semantic calculation and leave with its other conclusions.
+    receiver = projected[-1].replace(
+        side_exclusions=scope_recovery.clear(projected[-1].side_exclusions, withheld))
+    return factual + (receiver,)
 
 
 def project_diagnostics(context, bank):
@@ -1281,6 +1291,25 @@ def project_diagnostics(context, bank):
     # here; inspection borrows the boundary's cached card facts for those
     # fields.
     return _role_jobs(context, bank, diagnostics=True)
+
+
+def _visible_sources(context, sources):
+    """Share final source evidence beside physically visible accepted touches.
+
+    Args:
+        context: Prepared owner scopes with original accepted touch history.
+        sources: Final observed source words and their existing dependencies.
+
+    Returns:
+        Source words and dependencies for visible-copy guarantee qualification.
+    """
+    # The duplicate consumer already recognizes a visible marked card's face.
+    # Its own original ID is the only reader needed for that physical witness.
+    marked = ~context.inputs.hidden & (context.base.belief[:, :, None] != 0)
+    masks = jnp.where(marked, context.inputs.ground, sources.masks)
+    dependencies = jnp.where(
+        marked[..., None], context.inputs.bits, sources.dependencies)
+    return masks, dependencies
 
 
 # Prospective and next-boundary projection share this compilation boundary.
@@ -1302,8 +1331,9 @@ def project_ready(context, bank, topology):
     context = scope_recovery.repair(context, ~cohorts.feasible)
     cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
-    roles, ready, conditions, reserved_mask, reserved_dependencies, prompt_plays, receiver = _role_jobs(
-        context, bank, include_guarantees=True, owner_only=True, include_receivers=True)
+    roles, ready, conditions, reserved_mask, reserved_dependencies, focus_plays, receiver = _role_jobs(
+        context, bank, include_guarantees=True, owner_only=True, include_receivers=True,
+        visible_sources=_visible_sources(context, sources))
     duplicate = _source_projections(context, cohorts, sources,
                                     reserved_mask, reserved_dependencies)
     support = _owner_hands(context.support, topology.hand_size)
@@ -1338,7 +1368,7 @@ def project_ready(context, bank, topology):
     required = jnp.where(permitted, required, 0)
     facts = hsm_types.ReadyFacts(context.physical.grounded_masks, *selected[:3],
                                 role_words, ready_words, selected[3], guaranteed, required,
-                                context.simplified, prompt_plays, receiver=receiver)
+                                context.simplified, focus_plays, receiver=receiver)
     failed = jnp.any(~context.physical.feasible, -1)
     return KnowledgeResult(facts, failed)
 

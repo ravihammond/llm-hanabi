@@ -1,9 +1,9 @@
-"""Project rejected clue beliefs without adding a deduction or source engine."""
+"""Project current receiver beliefs without changing independent evidence."""
 
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, provenance
+from . import hsm_types, provenance, touch_retention
 
 
 def empty(shape):
@@ -19,7 +19,8 @@ def empty(shape):
     words = jnp.zeros(shape, jnp.uint32)
     return hsm_types.ReceiverOverlay(
         words, jnp.zeros(shape + (4,), jnp.uint32), words,
-        jnp.zeros(shape, jnp.bool_), hsm_types.PromptPlayFacts(words, words, words))
+        jnp.zeros(shape, jnp.bool_), hsm_types.FocusPlayFacts(words, words, words),
+        words)
 
 
 def condition(receiver, grounded):
@@ -34,12 +35,15 @@ def condition(receiver, grounded):
     """
     # Literals only remove possibilities. Independent side words stay separate
     # from reservations, so the decision reader can release a corrected focus.
+    # A candidate does not revisit every original group. Release its derived
+    # side exclusions until the selected boundary computes current meanings.
     domains = receiver.focus_domains & grounded
     return receiver.replace(
         focus_domains=domains,
         focus_roles=receiver.focus_roles & grounded[..., None],
-        prompt_plays=receiver.prompt_plays.restrict(grounded),
-        side_beliefs=receiver.side_beliefs & grounded)
+        focus_plays=receiver.focus_plays.restrict(grounded),
+        side_beliefs=receiver.side_beliefs & grounded,
+        side_exclusions=jnp.zeros_like(receiver.side_exclusions))
 
 
 def _focus_words(bank, index, possible):
@@ -51,7 +55,7 @@ def _focus_words(bank, index, possible):
         possible: Current compatibility from the existing Play-then-Save lanes.
 
     Returns:
-        Compatible identity words and four active focus roles.
+        Compatible identities, four active focus roles, and common reservations.
     """
     # Waiting remains a valid interpretation, but a disproved connection does
     # not. Reuse factual meanings' compatibility check without requiring the
@@ -67,35 +71,53 @@ def _focus_words(bank, index, possible):
     save_roles = provenance.union(jnp.where(
         active_save[:, None] & (save.kinds[:, None] == jnp.arange(3, 6)),
         save.identity_masks[:, None], 0), 0)
-    return play_words | save_words, jnp.concatenate((active_play[None], save_roles))
+    return (play_words | save_words, jnp.concatenate((active_play[None], save_roles)),
+            touch_retention.common_reservation(play, save, possible))
 
 
-def _side_words(current, bank, index, scope, targets, admitted):
+def _side_words(current, allowed, bank, index, scope, targets, reservation):
     """Keep independent side positivity after its original focus is corrected.
 
     Args:
         current: Overlay accumulated from earlier original clue groups.
+        allowed: Positive contributions allowed by earlier original clues.
         bank: Immutable original clue records.
         index: Shared game, observer, and original group coordinates.
         scope: Masked Grounded words and current Stable Card IDs.
         targets: Current owner-card positions requested by this projection.
-        admitted: Whether this rejected clue has a receiver interpretation.
+        reservation: Identities shared by this group's current focus meanings.
 
     Returns:
-        Independent side words with replacements and literal exclusions removed.
+        Independent beliefs, proposed exclusions, and allowed contributions.
     """
     # Stable IDs preserve the original side while keeping its replacement out.
     game, _, group = index
     touched = bank.touched_card_ids[game, group]
     here = (scope.cards[targets, None] == touched[None]) & (touched[None] >= 0)
-    here &= scope.owned[targets, None] & admitted
-    words = provenance.union(jnp.where(here, bank.touch_belief_masks[index][None], 0), -1)
-    return current.side_beliefs | (words & scope.ground[targets])
+    here &= scope.owned[targets, None]
+    accepted, interpreted = bank.accepted[index], bank.interpreted[index]
+    beliefs = bank.touch_belief_masks[index]
+
+    # Every clue keeps its own contribution. A reservation from another clue
+    # cannot erase an independently retained positive interpretation.
+    positive = jnp.where(accepted | interpreted, beliefs, 0)
+    positive |= jnp.where(accepted & (bank.touch_strength[index] != 0),
+                          bank.touch_masks[index], 0)
+    # All matching touches name the same card, so map its positivity once
+    # before splitting the shared reservation from independently allowed words.
+    positive = provenance.union(jnp.where(here, positive[None], 0), -1)
+    # Rejected clues have no factual touch contribution. Their same mapped
+    # words therefore retain exactly the original independent side belief.
+    sides = current.side_beliefs | jnp.where(
+        interpreted & ~accepted, positive & scope.ground[targets], 0)
+    reserved = jnp.where(scope.cards[targets] != bank.focus_card_ids[index], reservation, 0)
+    excluded, permitted = positive & reserved, positive & ~reserved
+    return sides, current.side_exclusions | excluded, allowed | permitted
 
 
 def add_group(current, bank, game, observer, group, scope, targets, possible,
-              prompt_plays):
-    """Add one rejected clue's unary receiver interpretation to owner output.
+              focus_plays, allowed):
+    """Add current focus meanings and reversible sides in the existing visit.
 
     Args:
         current: Overlay accumulated in the existing chronological projection.
@@ -106,20 +128,21 @@ def add_group(current, bank, game, observer, group, scope, targets, possible,
         scope: Already-masked Grounded and public premises for this owner.
         targets: Current positions of the owner cards requested by the caller.
         possible: Current compatibility from the existing Play-then-Save lanes.
-        prompt_plays: Focus readiness and blockers from the same local lane rows.
+        focus_plays: Focus readiness and blockers from the same local lane rows.
+        allowed: Positive contributions allowed by earlier original clues.
 
     Returns:
-        Updated overlay without changing factual domains or supplier evidence.
+        Updated overlay and allowed contributions, without factual changes.
     """
-    # Factual projection keeps accepted groups. This small packet adds only
-    # rejected interpretations, using no intermediate semantic conclusions.
+    # Rejected focus meanings remain separate from factual projection. Accepted
+    # groups contribute only reversible side exclusions to this decision packet.
     index = game, observer, group
     admitted = bank.interpreted[index] & ~bank.accepted[index]
     live = admitted & ~bank.belief_retired[index]
     focus = bank.focus_card_ids[index]
     present = (scope.cards == focus) & (focus >= 0)
     ground = provenance.union(jnp.where(present, scope.ground, 0), 0)
-    words, roles = _focus_words(bank, index, possible)
+    words, roles, reservation = _focus_words(bank, index, possible)
     words &= ground
     roles &= ground & ~scope.dead
     here = present[targets] & scope.owned[targets] & live & (words != 0)
@@ -130,9 +153,13 @@ def add_group(current, bank, game, observer, group, scope, targets, possible,
     domains = jnp.where(withdrawn, 0, jnp.where(here, joined, previous))
     focus_roles = current.focus_roles | jnp.where(here[:, None], roles[None], 0)
     focus_roles &= domains[:, None]
-    sides = _side_words(current, bank, index, scope, targets, admitted)
+    reservation = jnp.where(
+        bank.accepted[index] & jnp.any(present) & jnp.any(roles != 0), reservation, 0)
+    sides, exclusions, allowed = _side_words(
+        current, allowed, bank, index, scope, targets, reservation)
     # A current receiver meaning keeps its own readiness and counterexamples.
     selected = jax.tree.map(lambda previous, added: jnp.where(here, added, previous),
-                            current.prompt_plays, prompt_plays)
-    return hsm_types.ReceiverOverlay(
-        domains, focus_roles, sides, withdrawn, selected.restrict(domains))
+                            current.focus_plays, focus_plays)
+    receiver = hsm_types.ReceiverOverlay(
+        domains, focus_roles, sides, withdrawn, selected.restrict(domains), exclusions)
+    return receiver, allowed

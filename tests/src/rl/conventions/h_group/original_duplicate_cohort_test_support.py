@@ -72,27 +72,33 @@ def append_supplier_group(state, candidates, *, masks=(1,), role=2):
     return state.replace(clues=bank)
 
 
-def project_original_groups(state, scope, observer=0):
+def project_original_groups(state, scope, observer=0, *, geometry=None,
+                            initial_support=None):
     """Pass original group answers through the actual shared duplicate consumer.
 
     Args:
         state: Native original records supplied as independent component inputs.
         scope: Original unary knowledge, physical counts and source provenance.
         observer: Actual original observer whose accepted group is being read.
+        geometry: Optional prepared positions for the same original records.
+        initial_support: Optional scoped words after permitted visible grounding.
 
     Returns:
         Current local meanings, useful guarantees and published duplicates.
     """
     # Every original group is read in chronology. The production reducer keeps
     # local alternatives together without selecting cross-clue interpretations.
+    support = scope.raw if initial_support is None else initial_support
     support, proof, sources = scope_records.advance(
-        scope.raw, scope.original_dependencies, state.clues, 0, observer, scope)
+        support, scope.original_dependencies, state.clues, 0, observer, scope,
+        geometry=geometry)
     concealed = scope.hidden & (scope.cards >= 0)
     physical = FIND_SUPPORT(support, concealed, scope.capacity)
     assert bool(physical.feasible)
     physical_support = jnp.where(concealed, physical.masks, support)
     roles, _, _, guaranteed, evidence = PROJECT_CLUES(
-        support, proof, sources, state.clues, 0, observer, scope, include_guarantees=True)
+        support, proof, sources, state.clues, 0, observer, scope,
+        include_guarantees=True, geometry=geometry)
     # The production qualifier keeps dead originals in physical support while
     # admitting only entirely live mandatory cards to the useful minimum.
     cohort = COHORT_SCOPE(physical_support, proof,

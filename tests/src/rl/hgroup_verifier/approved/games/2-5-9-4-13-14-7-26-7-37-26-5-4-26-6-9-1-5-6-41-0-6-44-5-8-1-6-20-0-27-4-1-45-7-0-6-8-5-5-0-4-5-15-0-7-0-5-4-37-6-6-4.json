@@ -29572,6 +29572,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -29657,6 +29658,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -29742,6 +29744,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -29929,6 +29932,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -30013,6 +30017,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -30097,6 +30102,7 @@
                 ],
                 "duplicated": [
                   "Y2",
+                  "W1",
                   "W2"
                 ]
               },
@@ -131704,7 +131710,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "B1",
                   "B2",
                   "B3"
                 ],
@@ -131715,7 +131720,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "B1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -131725,7 +131732,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "B1",
                 "B2",
                 "B3"
               ],
@@ -136042,7 +136048,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "B1",
                   "B2",
                   "B3",
                   "B5"
@@ -136054,7 +136059,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "B1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -136064,7 +136071,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "B1",
                 "B2",
                 "B3",
                 "B5"
@@ -140424,7 +140430,6 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "B1",
                   "B2",
                   "B3"
                 ],
@@ -140435,7 +140440,9 @@
                 "two_save": [],
                 "critical_save": [],
                 "trash": [],
-                "duplicated": []
+                "duplicated": [
+                  "B1"
+                ]
               },
               "ready": {
                 "play": [],
@@ -140445,7 +140452,6 @@
               "conditions": [],
               "known_trash": false,
               "note_identities": [
-                "B1",
                 "B2",
                 "B3"
               ],

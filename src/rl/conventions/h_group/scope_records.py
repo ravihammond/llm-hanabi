@@ -629,26 +629,27 @@ def _project_group(
     extra_conditions = condition_operation(
         routes, saves, focus, scope.cards, support, local.domains, possible,
         windows, scope.dead, **({} if diagnostics else {
-            "target_indices": target_indices, "geometry": group_geometry}))
+            "target_indices": target_indices, "geometry": group_geometry,
+            "candidate_rows": rows[2]}))
     result = _merge_group_roles(current, (extra_roles, extra_ready, extra_conditions),
                                 scope.cards[targets] == focus)
     result = result + certificates if include_guarantees else result
     if include_receivers:
-        prompt_plays = role_projection.prompt_play_facts(
+        focus_plays = role_projection.focus_play_facts(
             routes, saves, rows[1], scope.cards[targets] == focus,
-            local.domains[:, targets], local.possible, scope.playable)
-        result += _receiver_permissions(current, prompt_plays, local.possible,
+            local.domains[:, targets], local.possible, scope.playable, rows[3])
+        result += _receiver_permissions(current, focus_plays, local.possible,
             bank, (game, observer, index), scope, targets, accepted)
     return result
 
 
-def _receiver_permissions(current, prompt_plays, possible, bank, index, scope,
+def _receiver_permissions(current, focus_plays, possible, bank, index, scope,
                           targets, accepted):
     """Keep each focus group's play facts beside its own evidence source.
 
     Args:
-        current: Existing projection carry ending in permission and receiver facts.
-        prompt_plays: Focus facts from the shared original interpretation rows.
+        current: Carry ending in allowed side words, permissions and receiver facts.
+        focus_plays: Focus facts from the shared original interpretation rows.
         possible: Existing compatibility for this group's original meanings.
         bank: Original observer clue records.
         index: Game, observer and chronological group coordinates.
@@ -657,22 +658,23 @@ def _receiver_permissions(current, prompt_plays, possible, bank, index, scope,
         accepted: Whether this observer accepted the original clue as evidence.
 
     Returns:
-        Accepted focus facts and the separately filtered receiver overlay.
+        Allowed side words, accepted focus facts, and the receiver overlay.
     """
     # Source retirement leaves one current group per focus in each channel.
     # Keep the channels separate so a replacement cannot borrow an old reason.
     factual = jax.tree.map(
         lambda previous, added: previous | jnp.where(accepted, added, 0),
-        current[-2], prompt_plays)
-    receiver = receiver_projection.add_group(
-        current[-1], bank, *index, scope, targets, possible, prompt_plays)
-    return factual, receiver
+        current[-2], focus_plays)
+    receiver, allowed = receiver_projection.add_group(
+        current[-1], bank, *index, scope, targets, possible, focus_plays, current[-3])
+    return allowed, factual, receiver
 
 
 def project_clues(support, proof, sources, bank, game, observer, scope, *,
                   diagnostics=False, include_guarantees=False,
                   target_indices=None,
-                  closure_indices=None, geometry=None, include_receivers=False):
+                  closure_indices=None, geometry=None, include_receivers=False,
+                  visible_sources=None):
     """Reduce original groups to semantic permissions or requested diagnostics.
 
     Args:
@@ -697,6 +699,8 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
             metadata.
         include_receivers: Append alternative permissions and rejected beliefs
             without another visit.
+        visible_sources: Optional final source words and dependencies used only
+            to qualify guarantees against independently visible copies.
 
     Returns:
         Roles, responses and conditions, the optional private guarantee packet,
@@ -717,14 +721,15 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
     qualified = ()
     if include_guarantees:
         qualified = role_projection._group_supplier_inputs(
-            proof, sources, scope)
+            proof, sources, scope, visible_sources=visible_sources)
         empty_packet = (jnp.uint32(0), jnp.zeros((25, 2), jnp.uint32))
         # Keep GROUP and SIDE reductions separate throughout this one visit.
         # Their final merge below retains the original global SIDE-first order.
         initial += empty_packet + empty_packet
     if include_receivers:
         empty_words = jnp.zeros(output_shape, jnp.uint32)
-        initial += (hsm_types.PromptPlayFacts(empty_words, empty_words, empty_words),
+        initial += (empty_words,
+                    hsm_types.FocusPlayFacts(empty_words, empty_words, empty_words),
                     receiver_projection.empty(output_shape))
     original = window_readers(support, sources, scope)
     lookup = (support_lanes.current_positions(scope.cards)
@@ -753,6 +758,12 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
 
     result = jax.lax.fori_loop(
         0, jnp.minimum(bank.count[game], 64), project, initial)
+    if include_receivers:
+        # Retain one compact exclusion word after every independent clue has
+        # had its chance to preserve an identity on the same original card.
+        receiver = result[-1].replace(
+            side_exclusions=result[-1].side_exclusions & ~result[-3])
+        result = result[:-3] + (result[-2], receiver)
     if not include_guarantees:
         return result
     # Finish every SIDE proof before merging GROUP proofs, so chronological

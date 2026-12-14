@@ -315,7 +315,7 @@ def test_rejected_focus_permission_disappears_with_its_literal_alternative():
     verdict = game.evaluate((9,))
     assert verdict.follows.tolist() == [[True]]
     assert verdict.violations.tolist() == [[False]]
-    assert not bool(game.state.ready.prompt_plays.ready_masks.any())
+    assert not bool(game.state.ready.focus_plays.ready_masks.any())
 
     # Prospective clue conditioning consumes already-computed Grounded words.
     # A literal correction excluding Y1 must also remove its cached permission.
@@ -334,7 +334,7 @@ def test_scope_simplification_removes_accepted_alternative_permission():
     """Withdraw the Prompt exception with its contradicted factual scope."""
     game = lower_focus_boundary()
     facts = game.state.ready
-    assert int(facts.prompt_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
+    assert int(facts.focus_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
 
     # The existing recovery interface replaces semantic claims with Grounded.
     # It must clear this permission along with the original named responses.
@@ -357,8 +357,8 @@ def test_foreign_ready_reading_does_not_grant_the_actor_permission():
         retired=bank.play_routes.retired.at[0, 1, 0, 0].set(False))
     game.state = game.state.replace(clues=bank.replace(play_routes=routes))
     retained_clue_test_support.refresh(game)
-    assert int(game.state.ready.prompt_plays.ready_masks[0, 1, 0, 4]) == 1 << 5
-    assert int(game.state.ready.prompt_plays.ready_masks[0, 0, 0, 4]) == 0
+    assert int(game.state.ready.focus_plays.ready_masks[0, 1, 0, 4]) == 1 << 5
+    assert int(game.state.ready.focus_plays.ready_masks[0, 0, 0, 4]) == 0
     verdict = game.evaluate((9,))
     assert verdict.follows.tolist() == [[False]]
     assert verdict.violations.tolist() == [[True]]
@@ -411,9 +411,9 @@ def test_receiver_save_precedes_accepted_prompt_facts_until_its_retirement(retir
     # belief exposes the accepted Prompt packet that was retained separately.
     game = rejected_save_boundary(retired)
     receiver = game.state.ready.receiver
-    assert int(game.state.ready.prompt_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
+    assert int(game.state.ready.focus_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
     assert int(receiver.focus_domains[0, 0, 0, 4]) == (0 if retired else (1 << 5) | (1 << 6))
-    assert int(receiver.prompt_plays.blocked_masks[0, 0, 0, 4]) == (0 if retired else 1 << 6)
+    assert int(receiver.focus_plays.blocked_masks[0, 0, 0, 4]) == (0 if retired else 1 << 6)
     verdict = game.evaluate((9,))
     assert verdict.follows.tolist() == [[retired]]
     assert verdict.violations.tolist() == [[not retired]]
@@ -454,7 +454,7 @@ def test_batched_permissions_follow_their_games_and_clear_on_reset():
     assert result.violations.tolist() == [False, True]
     assert result.unresolved.tolist() == [False, False]
     assert int(result.next_state.clues.count[0]) == 0
-    for packet in (result.next_state.ready.prompt_plays, result.next_state.ready.receiver.prompt_plays):
+    for packet in (result.next_state.ready.focus_plays, result.next_state.ready.receiver.focus_plays):
         assert not any(bool(words[0].any()) for words in jax.tree.leaves(packet))
 
 
@@ -652,7 +652,7 @@ def test_supplied_red_three_yellow_three_allows_play_without_selecting_yellow(im
     assert int(before.ready.support_masks[0, receiver, receiver, 1]) == word
     assert int(before.ready.role_masks[0, receiver, receiver, 1, 0]) == word
     assert int(before.ready.ready_masks[0, receiver, receiver, 1, 0]) == 0
-    assert int(before.ready.prompt_plays.ready_masks[0, receiver, receiver, 1]) == (
+    assert int(before.ready.focus_plays.ready_masks[0, receiver, receiver, 1]) == (
         (1 << 7) if immediate else 0)
     verdict = game.evaluate((6,))
     assert verdict.capacity_overflow.tolist() == [[False]]
@@ -781,8 +781,8 @@ def test_accounted_receiver_meanings_withdraw_their_prompt_permission():
     before = game.state
     receiver = before.ready.receiver
     assert int(receiver.focus_domains[0, 0, 0, 4]) == (1 << 5) | (1 << 6)
-    assert int(receiver.prompt_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
-    assert int(receiver.prompt_plays.waiting_prompt_masks[0, 0, 0, 4]) == 1 << 6
+    assert int(receiver.focus_plays.ready_masks[0, 0, 0, 4]) == 1 << 5
+    assert int(receiver.focus_plays.waiting_masks[0, 0, 0, 4]) == 1 << 6
     assert before.ready.good_touch_masks[0, 0, 0, :2].tolist() == [1 << 5, 1 << 6]
 
     # Alice can play her independently known One. Her rejected focus falls back
@@ -834,9 +834,9 @@ def test_save_still_blocks_beside_ready_play_and_waiting_prompt():
     # One original rank clue retains three different meanings. Ignoring the
     # Blue Prompt wait must leave the independent Green Save as a counterexample.
     game = prompt_alternative_test_support.prompt_and_save_boundary()
-    facts = game.state.ready.prompt_plays
+    facts = game.state.ready.focus_plays
     assert int(facts.ready_masks[0, 2, 2, 0]) == 1 << 6
-    assert int(facts.waiting_prompt_masks[0, 2, 2, 0]) == 1 << 21
+    assert int(facts.waiting_masks[0, 2, 2, 0]) == 1 << 21
     assert int(facts.blocked_masks[0, 2, 2, 0]) == 1 << 11
     verdict = game.evaluate((5,))
     assert verdict.follows.tolist() == [[False]]

@@ -21,6 +21,9 @@ class ObserverFacts(NamedTuple):
     focus: object
     visible: object
     gotten: object
+    roles: object
+    playable: object
+    conditions: object
 
 
 def _observer_facts(actual_identity):
@@ -36,8 +39,11 @@ def _observer_facts(actual_identity):
     # recipient occupy separate seats, and no recipient card reserves a rank.
     cards = jnp.arange(9, dtype=jnp.int32)
     visible = jnp.zeros(9, jnp.uint32).at[6].set(jnp.uint32(1 << actual_identity))
+    # These original premises name no Finesse duty that could reserve a rank.
     return ObserverFacts(cards, cards // 3, jnp.int32(0), jnp.int32(1),
-                         jnp.int32(2), jnp.int32(6), visible, cards < 3)
+                         jnp.int32(2), jnp.int32(6), visible, cards < 3,
+                         jnp.zeros((9, 6), jnp.uint32), jnp.uint32(0),
+                         jnp.zeros(9, jnp.bool_))
 
 
 def _original_lanes(rows):

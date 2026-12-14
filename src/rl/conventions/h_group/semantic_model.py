@@ -159,7 +159,7 @@ class HSM:
             jnp.zeros(masks.shape, jnp.bool_),
             jnp.zeros(masks.shape[:-1], jnp.uint32),
             jnp.zeros(masks.shape[:-1], jnp.bool_),
-            hsm_types.PromptPlayFacts(masks, masks, masks),
+            hsm_types.FocusPlayFacts(masks, masks, masks),
             receiver_projection.empty(masks.shape))
         # A fresh game has no accepted clues, duties or positive sources. Only
         # physical matching is needed; convention passes begin after real moves.
