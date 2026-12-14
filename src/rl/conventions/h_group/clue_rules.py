@@ -44,7 +44,6 @@ class ClueContext(NamedTuple):
     observer_ids: jax.Array
     ready: hsm_types.ReadyFacts
     original_ready: hsm_types.ReadyFacts
-    outside_guarantees: jax.Array
     decisions: receiver_decisions.DecisionFacts | None = None
 
 
@@ -71,7 +70,6 @@ class TouchInputs(NamedTuple):
     reserved: jax.Array
     side: jax.Array
     redundant: jax.Array
-    last_useful: jax.Array
     source_valid: jax.Array
 
 
@@ -253,29 +251,6 @@ def _candidate_facts(state, conditioned, original_ready):
     return state.replace(ready=ready), original, conditioned
 
 
-def _outside_guarantees(clue, gotten, witnesses, required):
-    """Collect independent useful copies before interpreting the new clue.
-
-    Args:
-        clue: Public giver and recipient seats.
-        gotten: Cards already clued or carrying an established role.
-        witnesses: Original identities established in each observer's scope.
-        required: Original useful identities guaranteed by each owner's cohort.
-
-    Returns:
-        One packed identity word per game and observer.
-    """
-    # The recipient cannot see their own hand. Let their existing duplicate
-    # and copy checks handle it instead of using the giver's view of a side.
-    owners = jnp.arange(gotten.shape[2])[None, None, :, None]
-    independent = gotten & (owners != clue.target[:, None, None, None])
-    supplied = provenance.union(jnp.where(independent, witnesses, 0), axis=(2, 3))
-
-    # The giver may also know a copy exists without knowing which card it is.
-    cohort = jnp.take_along_axis(required, clue.giver[:, None, None], axis=2)
-    return supplied | cohort[..., 0]
-
-
 def _context(state, authority, clue, topology, prepared, original_ready):
     """Prepare a narrow conditioned frame without manufacturing permissions.
 
@@ -306,12 +281,11 @@ def _context(state, authority, clue, topology, prepared, original_ready):
     sources, witnesses = _sources(state, authority, clue, dead,
                                   conditioned.original_supplier_readers,
                                   state.ready.support_masks, prepared.observer_ids)
-    guarantees = _outside_guarantees(clue, gotten, witnesses, conditioned.original_required_masks)
 
     return ClueContext(clue, conditioned, gotten, trash, sources, witnesses,
                        _focus_slots(state, clue, gotten), dead,
                        card_rules.remaining_copies(authority), prepared.observer_ids,
-                       state.ready, original_ready, guarantees, decisions)
+                       state.ready, original_ready, decisions)
 
 
 def _existing_counts(context):
@@ -466,22 +440,17 @@ def _prepare_touch_inputs(state, context):
                          | _target(state.ready.duplicated_masks, clue))
     redundant = (duplicate_rules.singleton(reserved) & ((source & reserved) != 0)
                  & jnp.any(side, axis=-1) & jnp.all(~side | covered, axis=-1))
+    # Reserving the focus can excuse another possible copy of that identity.
+    # It cannot turn unrelated Trash first learned from this clue into old Trash.
+    eligible = (_target(state.ready.support_masks, clue) & reserved[..., None]) != 0
+    redundant &= jnp.all(~side | ~new | known | eligible, axis=-1)
     # An optional old duty can make this original already gotten in one local
     # meaning, changing the focus. Such a clue has no shared fresh reservation.
     changing_focus = (new.sum(-1) >= 2) & _focus_has_pending_finesse(state, context)
     redundant &= ~changing_focus
-
-    # Usually a fresh side must have been able to hold the reserved identity.
-    # If the entire colour or rank has only that identity left, a recognized
-    # focus can also explain a side that the clue itself reveals as Trash.
-    eligible = (_target(state.ready.support_masks, clue) & reserved[..., None]) != 0
-    prior = jnp.all(~side | ~new | known | eligible, axis=-1)
-    remaining = (clue.identity_mask & ~context.dead)[:, None] & ~context.outside_guarantees
-    last_useful = redundant & (remaining == reserved)
     source_valid = jnp.all(~clue.touched[:, None, :]
                            | (_target(context.sources, clue) != 0), axis=-1)
-    return TouchInputs(known, new, useful, reserved, side, redundant & prior,
-                       last_useful, source_valid)
+    return TouchInputs(known, new, useful, reserved, side, redundant, source_valid)
 
 
 def _touch_sides(prepared, recognized=None):
@@ -494,14 +463,12 @@ def _touch_sides(prepared, recognized=None):
     Returns:
         Known or excused side flags and the remaining useful recipient words.
     """
-    # Keep the original side checks while building connections. A new Play
-    # or Save must earn its meaning before it can excuse a newly revealed side.
+    # A final Five needs its completion or Save meaning before excusing a dead
+    # side. Other unique useful touches keep their independent Good Touch rule.
     redundant = prepared.redundant
     if recognized is not None:
         final_five = (prepared.reserved & jnp.uint32(support_lanes.FIVES)) != 0
-        established = _contained(prepared.reserved, recognized)
-        redundant &= ~final_five | established
-        redundant |= prepared.last_useful & established
+        redundant &= ~final_five | _contained(prepared.reserved, recognized)
     known_side = prepared.known | (prepared.side & redundant[..., None])
     return known_side, jnp.where(known_side, 0, prepared.useful)
 
@@ -557,8 +524,21 @@ def _direct_masks(state, authority, context):
     domain &= clue.identity_mask[:, None] & ~context.dead[:, None]
     duplicates = jnp.take_along_axis(_target(state.ready.duplicated_masks, clue),
                                      focus, axis=-1)[..., 0]
+    ids = state.hand_card_ids[:, None, :, :]
+    focus_ids = jnp.take_along_axis(clue.recipient_card_ids[:, None, :], focus, axis=-1)
+    independent = context.gotten & (ids != focus_ids[..., None])
+    # Other cards in the recipient's hand stay hidden when interpreting their
+    # new focus. Scoped duplicates and conditioned counts already exclude
+    # proved copies; an outside viewer's physical witness cannot choose which
+    # of the recipient's ambiguous cards holds an identity.
+    owners = jnp.arange(ids.shape[2])[None, None, :, None]
+    independent &= owners != clue.target[:, None, None, None]
+    guarantees = provenance.union(jnp.where(independent, context.witnesses, 0), axis=(2, 3))
+    games = jnp.arange(domain.shape[0])[:, None]
+    observers = jnp.arange(domain.shape[1])[None, :]
+    guarantees |= context.conditioned.original_required_masks[games, observers, clue.giver[:, None]]
     gotten = jnp.take_along_axis(_target(context.gotten, clue), focus, axis=-1)[..., 0]
-    domain &= ~jnp.where(gotten, 0, duplicates | context.outside_guarantees)
+    domain &= ~jnp.where(gotten, 0, duplicates | guarantees)
     playable = card_rules.playable_mask(authority)[:, None]
 
     return domain & playable, domain & ~playable
