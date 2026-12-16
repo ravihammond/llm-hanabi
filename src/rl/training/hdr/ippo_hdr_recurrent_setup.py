@@ -1,16 +1,19 @@
-"""Legacy recurrent HDR configuration and initialization."""
+"""Recurrent HDR configuration, initialization and allocation boundaries."""
+
+import time
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax.training.train_state import TrainState
 from jaxmarl.wrappers.baselines import load_params
+
 from rl.game.game_seed import runtime_key_from_game_seed_key
-from rl.training.hdr.ippo_hdr_recurrent_rollout import collect_greedy_returns
+from rl.training.hdr.ippo_hdr_recurrent_logging import record_update
 from rl.training.hdr.ippo_hdr_recurrent_update import build_update_step
 
 
-def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng):
+def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng, frozen):
     """Load the actor and initialize the trainable and frozen networks.
 
     Args:
@@ -19,12 +22,12 @@ def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng):
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
         rng: JAX random key at the current phase boundary.
+        frozen: Complete reference model from a previous allocation, if available.
 
     Returns:
-        Network, resulting keys, trainable parameters, and frozen cloning parameters.
+        Network and the original parameters shared by the two policies at startup.
     """
-    # Keep both network initializations on the same split key and load cloning weights twice.
-    actor_params = load_params(config.network.weights_checkpoint_path)
+    # Rebuild the policy functions before binding the optimizer to the saved weights.
     actor_module = ActorLstm(
         preprocessing_features=config.network.preprocessing_features,
         lstm_features=config.network.lstm_features,
@@ -33,7 +36,14 @@ def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng):
         dropout_rate=config.network.dropout,
         activation_fn_name=config.network.act_fn,
     )
-    network = ActorCriticRNN(actor=actor_module, critic_features=config.network.critic_features)
+    network = ActorCriticRNN(
+        actor=actor_module, critic_features=config.network.critic_features
+    )
+    if frozen is not None:
+        return network, jax.tree.map(jnp.asarray, frozen)
+
+    # The actor and its KL reference start with exactly the same parameters.
+    actor_params = load_params(config.network.weights_checkpoint_path)
     obs_shape = env.observation_space(env.agents[0]).shape
 
     if not isinstance(obs_shape, tuple):
@@ -44,16 +54,10 @@ def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng):
         jnp.zeros((1, config.num_envs, env.action_space(env.agents[0]).n)),
     )
     init_hstate = network.initialize_carry(batch_size=config.num_envs)
-    rng, _rng = jax.random.split(rng)
-    network_params = network.init(_rng, init_hstate, init_x)
+    _, init_key = jax.random.split(rng)
+    network_params = jax.jit(network.init)(init_key, init_hstate, init_x)
     network_params["params"]["actor"] = actor_params
-    # Reinitialize with the same key before reloading the frozen actor checkpoint.
-    behavioral_cloning_params = network.init(_rng, init_hstate, init_x)
-    behavioral_cloning_params["params"]["actor"] = load_params(
-        config.network.weights_checkpoint_path
-    )
-
-    return (network, rng, _rng, network_params, behavioral_cloning_params)
+    return network, network_params
 
 
 def create_train_state(config, linear_schedule, network, network_params):
@@ -71,9 +75,12 @@ def create_train_state(config, linear_schedule, network, network_params):
     # Select the existing fixed or scheduled learning rate before constructing Adam.
     lr = config.lr if not config.lr_linear_schedule else linear_schedule
     tx = optax.chain(
-        optax.clip_by_global_norm(config.max_grad_norm), optax.adam(learning_rate=lr, eps=1e-05)
+        optax.clip_by_global_norm(config.max_grad_norm),
+        optax.adam(learning_rate=lr, eps=1e-05),
     )
-    train_state = TrainState.create(apply_fn=network.apply, params=network_params, tx=tx)
+    train_state = TrainState.create(
+        apply_fn=network.apply, params=network_params, tx=tx
+    )
 
     return train_state
 
@@ -119,102 +126,122 @@ def build_learning_rate_schedule(config):
             The scaled learning rate.
         """
         # Convert minibatch counts to completed updates before applying linear decay.
-        frac = 1.0 - count // (config.num_minibatches * config.update_epochs) / config.num_updates
+        frac = (
+            1.0
+            - count
+            // (config.num_minibatches * config.update_epochs)
+            / config.num_updates
+        )
 
         return config.lr * frac
 
     return linear_schedule
 
 
-def build_training_loop(
-    ActorCriticRNN, ActorLstm, Transition, batchify, config, env, linear_schedule, unbatchify
-):
-    """Bind dependencies for the original recurrent training loop.
+def _run_updates(config, state, update, session):
+    """Save the post-optimizer state after every scheduled evaluation boundary.
 
     Args:
-        ActorCriticRNN: The unchanged actor-critic Flax class.
-        ActorLstm: The unchanged recurrent actor Flax class.
-        Transition: The original rollout record class.
-        batchify: The original agent-dictionary stacking function.
-        config: Mutable training and network configuration.
-        env: Wrapped batched-training environment.
-        linear_schedule: The original optimizer-count learning-rate callback.
-        unbatchify: The original actor-array unpacking function.
+        config: Recurrent training settings.
+        state: Complete initial or restored state.
+        update: Compiled rollout, evaluation and optimization.
+        session: Allocation recovery owner, if requested.
 
     Returns:
-        A callable accepting the network key and training/evaluation game keys.
+        Final runner, completed update count and best greedy score.
+    """
+    # Account only for time spent in active allocations.
+    started = time.monotonic()
+    prior = float(state["elapsed"])
+    completed = int(state["updates"][1][0])
+    for index in range(completed, config.num_updates):
+        previous = state["updates"]
+        updates, metrics = update(previous, state["frozen"], *state["evaluation"])
+        jax.block_until_ready(updates)
+
+        # Greedy scores describe the incoming policy. Recovery continues with
+        # the outgoing one, including its updated optimizer and recurrent memory.
+        elapsed = prior + time.monotonic() - started
+        record_update(config, previous, metrics, index, elapsed)
+        state["elapsed"] = elapsed
+        state["updates"] = updates
+        final = index + 1 == config.num_updates
+        if session is not None and session.save(state, final=final):
+            break
+
+    runner, (steps, best) = state["updates"]
+    return {"runner_state": runner, "update_steps": steps, "best_greedy_score": best}
+
+
+def build_training_loop(
+    ActorCriticRNN,
+    ActorLstm,
+    Transition,
+    batchify,
+    config,
+    env,
+    linear_schedule,
+    unbatchify,
+    session,
+):
+    """Bind the recurrent policy, training environment and allocation boundary.
+
+    Args:
+        ActorCriticRNN: Actor-critic network class.
+        ActorLstm: Recurrent actor class.
+        Transition: Rollout record class.
+        batchify: Agent dictionary stacking function.
+        config: Resolved experiment settings.
+        env: Logged game environment.
+        linear_schedule: Learning-rate schedule for the full run.
+        unbatchify: Actor array unpacking function.
+        session: Allocation recovery owner, if requested.
+
+    Returns:
+        A callable accepting network, training game and evaluation game keys.
     """
 
-    # Keep network construction inside the original training function boundary.
+    # Both policies start from the frozen model. Only one receives PPO updates.
     def train(rng, game_seed_keys, evaluation_game_seed_keys):
-        """Initialize recurrent training and scan the configured updates.
+        """Initialize or restore this allocation and run its remaining updates.
 
         Args:
-            rng: JAX random key at the current phase boundary.
-            game_seed_keys: Dynamic keys selecting the initial training games.
-            evaluation_game_seed_keys: Dynamic keys selecting greedy evaluation games.
+            rng: Network initialization key.
+            game_seed_keys: Initial training deals.
+            evaluation_game_seed_keys: Fixed evaluation deals.
 
         Returns:
-            The original dictionary containing the initial runner state.
+            The completed runner state and greedy evaluation record.
         """
-        # The greedy wrapper must read the final reassignment of _rng from this closure.
-        train_start_time = [None]
-        network, rng, _rng, network_params, behavioral_cloning_params = initialize_network(
-            ActorCriticRNN, ActorLstm, config, env, rng
+        # The original greedy evaluator always used the first runtime split.
+        frozen = (
+            session.read_frozen() if session is not None and session.resume else None
         )
-        train_state = create_train_state(config, linear_schedule, network, network_params)
-        rng, obsv, env_state, init_hstate = initialize_environment(
+        network, params = initialize_network(
+            ActorCriticRNN, ActorLstm, config, env, rng, frozen
+        )
+        actor = create_train_state(config, linear_schedule, network, params)
+        rng, observations, games, hidden = initialize_environment(
             config, env, network, game_seed_keys
         )
+        _, first_key = jax.random.split(rng)
+        dones = jnp.zeros(config.num_actors, dtype=bool)
+        runner = (actor, games, observations, dones, hidden, first_key)
+        state = {
+            "updates": (runner, (jnp.int32(0), jnp.float32(0))),
+            "evaluation": (first_key, evaluation_game_seed_keys),
+            "frozen": params,
+            "elapsed": 0.0,
+        }
+        if session is not None:
+            state = session.restore(state)
 
-        def get_greedy_metrics(rng, train_state):
-            """Evaluate and summarize the original greedy rollout.
+        # Release the template's large game and optimizer arrays before the first
+        # rollout. Only the active state needs to stay on the accelerator.
+        del actor, runner, observations, games, hidden, params, frozen
 
-            Args:
-                rng: JAX random key at the current phase boundary.
-                train_state: Current parameters, optimizer state, and apply function.
-
-            Returns:
-                Mean, extrema, spread, perfect-game count, and zero-score count.
-            """
-            # Preserve the established runtime stream while passing evaluation deals as inputs.
-            del rng
-            first_returns = collect_greedy_returns(
-                _rng, batchify, config, env, network,
-                evaluation_game_seed_keys, train_state, unbatchify,
-            )
-
-            return {
-                "mean": jnp.nanmean(first_returns),
-                "max": jnp.nanmax(first_returns),
-                "min": jnp.nanmin(first_returns),
-                "std": jnp.nanstd(first_returns),
-                "perfect": jnp.nansum(first_returns == 25),
-                "zero": jnp.nansum(first_returns == 0),
-            }
-
-        _update_step = build_update_step(
-            Transition,
-            batchify,
-            behavioral_cloning_params,
-            config,
-            env,
-            get_greedy_metrics,
-            network,
-            train_start_time,
-            unbatchify,
-        )
-        rng, _rng = jax.random.split(rng)
-        runner_state = (
-            train_state,
-            env_state,
-            obsv,
-            jnp.zeros(config.num_actors, dtype=bool),
-            init_hstate,
-            _rng,
-        )
-        jax.lax.scan(_update_step, (runner_state, (0, 0.0)), None, config.num_updates)
-
-        return {"runner_state": runner_state}
+        # One compiled update ends at the existing greedy evaluation interval.
+        step = build_update_step(Transition, batchify, config, env, network, unbatchify)
+        return _run_updates(config, state, jax.jit(step), session)
 
     return train

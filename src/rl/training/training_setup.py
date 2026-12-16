@@ -3,100 +3,26 @@
 from __future__ import annotations
 
 import os
-from functools import partial
 from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
-import jaxmarl
 import optax
 from flax.training.train_state import TrainState
 from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
 from rl.game.game_seed import runtime_key_from_game_seed_key
-from rl.game.authority_state import normalize_authority
 
-from rl.constraints.adaptive import (
-    build_resolved_classifier_for_config,
-    controller_rollout_lambda,
-    init_controller_state,
-    normalize_reward_mix,
-    reward_shaping_mode,
-)
-from rl.conventions.base import BaseConventionRewardWrapper
-from rl.conventions.utils import get_verifier
+from rl.constraints.adaptive import init_controller_state
+from rl.training.configuration import normalized_training_config
+from rl.training.environment import build_environment, reset_environment
 from rl.models.networks import ActorCritic, BeliefModel, LSTMEncoder
 from rl.training.production_step import make_production_step
 from rl.training.training_types import TrainingContext
-from rl.envs.wrappers import ConventionRewardLogWrapper
 
 
-def _configure_environment(
-    config: Any,
-) -> tuple[Any, bool, Any, Any, str, tuple[str, ...]]:
-    """Create one raw or legacy-wrapped environment and its semantic owner.
-
-    Args:
-        config: Mutable training configuration normalized during setup.
-
-    Returns:
-        Environment, HSM route and runtime, verifier, shaping mode, and legacy
-        convention names.
-    """
-
-    # Choose the semantic owner before wrapping environment rewards and logging.
-
-    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
-    shaping_mode = reward_shaping_mode(config)
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    if h_group_route:
-        from rl.conventions.h_group import HGroupRuntime
-
-        runtime = HGroupRuntime.from_environment(env)
-        verifier = None
-        config["CONVENTIONS_STR"] = list(runtime.labels)
-    else:
-        runtime = None
-        count = len(config["CONVENTIONS"])
-        config["R_MIX"] = normalize_reward_mix(config["R_MIX"], count)
-        _expand_legacy_masks(config, count)
-        classifier = build_resolved_classifier_for_config(config)
-        verifier, labels = get_verifier(config)
-        config["CONVENTIONS_STR"] = labels
-        env = BaseConventionRewardWrapper(
-            env=env,
-            verifier=verifier,
-            r_mix=config["R_MIX"],
-            reward_shaping_mode=shaping_mode,
-            resolved_classifier=classifier,
-        )
-    legacy_names = () if h_group_route else tuple(config["CONVENTIONS_STR"])
-    env = ConventionRewardLogWrapper(
-        env, forward_adaptive_constraint_lambda=not h_group_route
-    )
-    return env, h_group_route, runtime, verifier, shaping_mode, legacy_names
-
-
-def _expand_legacy_masks(config: Any, count: int) -> None:
-    """Normalize scalar legacy action-mask configuration to convention width.
-
-    Args:
-        config: Mutable training configuration normalized during setup.
-        count: Number of configured convention providers.
-    """
-
-    # Expand disabled or shared settings to match the configured convention count.
-
-    for field in ("CONV_ACTION_LOSS_MASKS", "CONV_PI_INJECTION"):
-        value = config[field]
-        if value is False:
-            config[field] = ["None"] * count
-        elif isinstance(value, list) and len(value) == 1 and count > 1:
-            config[field] = value * count
-
-
-def _configure_training_flags(config: Any, env: Any) -> None:
+def configure_training_flags(config: Any, env: Any) -> None:
     """Resolve model-mode flags and derived static training dimensions.
 
     Args:
@@ -140,7 +66,7 @@ def _configure_training_flags(config: Any, env: Any) -> None:
     config["NUM_GPUS"] = jax.device_count()
 
 
-def _stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> Any:
+def stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> Any:
     """Load and stack one model checkpoint per device, or return dummy zeros.
 
     Args:
@@ -172,7 +98,7 @@ def _stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> 
 
 
 def build_training_context(
-    config: Any, run_name: str, wandb_run_name: str
+    config: Any, run_name: str, wandb_run_name: str, *, restoring: bool = False
 ) -> TrainingContext:
     """Build the static owner shared by initialization, updates, and host loop.
 
@@ -180,6 +106,7 @@ def build_training_context(
         config: Mutable training configuration normalized during setup.
         run_name: Stable experiment name used for output paths.
         wandb_run_name: Tracking-service run name associated with this context.
+        restoring: Build network templates without reloading warm-start weights.
 
     Returns:
         Static training context shared by initialization, updates, and the host loop.
@@ -187,65 +114,77 @@ def build_training_context(
 
     # Configure the environment before binding its production step and checkpoint inputs.
 
-    env, route, runtime, verifier, shaping, legacy = _configure_environment(config)
-    _configure_training_flags(config, env)
+    config = normalized_training_config(config)
+    env, runtime = build_environment(config)
+    configure_training_flags(config, env)
     production_step = make_production_step(
         env,
         config,
         h_group_runtime=runtime,
-        verifier=verifier,
         belief_encode_method=BeliefModel.encode,
-        rollout_lambda_fn=partial(controller_rollout_lambda, config=config),
     )
-    actor_params = _stack_checkpoints(
-        config["ACTOR_CRITIC_FOLDER"], config["NUM_GPUS"], actor=True
+    # Only real games own trackers. OBL replays the chosen move on sampled hands.
+    fictitious_step = None
+    if config["TRAIN_POLICY"] and config["OBL"]:
+        fictitious_step = make_production_step(
+            env, config, h_group_runtime=None, belief_encode_method=None
+        )
+    actor_params = (
+        None
+        if restoring
+        else stack_checkpoints(
+            config["ACTOR_CRITIC_FOLDER"], config["NUM_GPUS"], actor=True
+        )
     )
-    belief_params = _stack_checkpoints(
-        config["BELIEF_MODEL_FOLDER"], config["NUM_GPUS"], actor=False
+    belief_params = (
+        None
+        if restoring
+        else stack_checkpoints(
+            config["BELIEF_MODEL_FOLDER"], config["NUM_GPUS"], actor=False
+        )
     )
     return TrainingContext(
         config,
         env,
-        route,
         runtime,
-        verifier,
-        shaping,
         production_step,
+        fictitious_step,
         actor_params,
         belief_params,
-        legacy,
         run_name,
         wandb_run_name,
     )
 
 
-def _linear_schedule(context: TrainingContext, count: jax.Array) -> jax.Array:
-    """Return the configured linearly decayed learning rate.
+def build_learning_rate_schedule(config):
+    """Bind a learning rate schedule to the experiment's update counts.
 
     Args:
-        context: Static environment, networks, and normalized training configuration.
-        count: Number of optimizer steps completed.
+        config: Resolved optimizer settings and training dimensions.
 
     Returns:
-        Linearly decayed learning rate at the requested optimizer count.
+        A function mapping optimizer steps to the current learning rate.
     """
-
-    # Convert optimizer steps to completed epochs before applying linear decay.
-
-    config = context.config
+    # Every minibatch advances the optimizer, while decay follows whole updates.
     steps = config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"]
-    return config["LR"] * (1.0 - (count // steps) / config["NUM_UPDATES"])
+
+    def schedule(count):
+        """Return the learning rate after the completed optimizer steps."""
+        # Hold the rate constant through each collection of training epochs.
+        return config["LR"] * (1.0 - (count // steps) / config["NUM_UPDATES"])
+
+    return schedule
 
 
-def _actor_state(
-    context: TrainingContext, rng: jax.Array, loaded_params: Any
-) -> tuple[TrainState, jax.Array]:
+def initialize_actor(config, env, rng, loaded_params, linear_schedule):
     """Initialize one actor-critic network and optimizer.
 
     Args:
-        context: Static environment, networks, and normalized training configuration.
+        config: Training settings and derived dimensions.
+        env: The logged environment.
         rng: Random key used for network initialization.
         loaded_params: Checkpoint parameters for this device when loading is enabled.
+        linear_schedule: Decay function for the configured learning rate.
 
     Returns:
         Initialized actor-critic training state and next random key.
@@ -253,12 +192,11 @@ def _actor_state(
 
     # Build the policy, initialize or load parameters, then attach its optimizer.
 
-    config, env = context.config, context.env
     network = ActorCritic(env.action_space(env.agents[0]).n, config=config)
     obs_shape = env.observation_space(env.agents[0]).shape
     obs_shape = obs_shape if isinstance(obs_shape, tuple) else (int(obs_shape),)
     print("Obs shape:", obs_shape)
-    if config["ACTOR_CRITIC_FOLDER"] is False:
+    if loaded_params is None or config["ACTOR_CRITIC_FOLDER"] is False:
         rng, init_key = jax.random.split(rng)
         inputs = (
             jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),
@@ -283,7 +221,7 @@ def _actor_state(
         params = loaded_params
     learning_rate: float | Callable[..., Any] = config["LR"]
     if config["ANNEAL_LR"]:
-        learning_rate = partial(_linear_schedule, context)
+        learning_rate = linear_schedule
     optimizer = optax.chain(
         optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
         optax.adam(learning_rate=learning_rate, eps=1e-5),
@@ -318,7 +256,7 @@ def _belief_state(
         num_ff_layers_decoder=config["NUM_FF_LAYERS_DECODER"],
         count_based=config["TRAIN_POLICY"] and not config["BELIEF_MODEL_FOLDER"],
     )
-    if config["BELIEF_MODEL_FOLDER"] is False:
+    if loaded_params is None or config["BELIEF_MODEL_FOLDER"] is False:
         shape = env.observation_space(env.agents[0]).shape
         shape = shape if isinstance(shape, tuple) else (int(shape),)
         inputs = (
@@ -345,7 +283,7 @@ def _belief_state(
         params = loaded_params
     learning_rate: float | Callable[..., Any] = config["BM_LR"]
     if config["ANNEAL_LR"]:
-        learning_rate = partial(_linear_schedule, context)
+        learning_rate = build_learning_rate_schedule(config)
     optimizer = optax.chain(
         optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
         optax.adam(learning_rate=learning_rate, eps=1e-5),
@@ -377,21 +315,15 @@ def initialize_update_state(
     # Initialize networks before seeded authority reset and the recurrent runner carry.
 
     config, env = context.config, context.env
-    train_state, rng = _actor_state(context, rng, actor_critic_params)
+    train_state, rng = initialize_actor(
+        config, env, rng, actor_critic_params, build_learning_rate_schedule(config)
+    )
     belief_state, _ = _belief_state(context, rng, belief_model_params)
     # Both the initial deals and the later runtime stream depend on input keys.
     rng = runtime_key_from_game_seed_key(game_seed_keys[0])
-    observations, env_state = jax.vmap(env.reset)(game_seed_keys)
-    if context.h_group_route:
-        from rl.conventions.h_group import HGroupTrainingState
-
-        # Store the strong reset signature before either HSM initialization or
-        # the compiled rollout receives this logging state's raw authority.
-        env_state = env_state.replace(env_state=normalize_authority(env_state.env_state))
-        env_state = HGroupTrainingState(
-            env_state=env_state,
-            hsm_state=context.h_group_runtime.initialize(env_state.env_state),
-        )
+    observations, env_state = reset_environment(
+        env, context.h_group_runtime, game_seed_keys
+    )
     actor_hidden = ActorCritic.initialize_hidden_state(
         config["RNN"],
         config["NUM_RNN_LAYERS"],

@@ -198,8 +198,8 @@ OBL_LOG_DIR = /home/$(USER)/runs/results/obl
 OBL_CONV_LOG_DIR = /home/$(USER)/runs/results/obl_conv
 BOT_SP_LOG_DIR = /home/$(USER)/runs/results/bot_sp
 
-PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
-PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
+PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
+PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
 PROXY_EVAL_ARGS_OBL_CONV := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_CONV_DIR) #--pol2_cfg $(OBL_CONV_DIR)
 
 proxy-eval-ippo:
@@ -230,7 +230,7 @@ proxy-eval-obl-conv:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u -m rl.proxy_eval.sample_crossplay $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(WILLFLAME_L1_CFG) > $(OBL_CONV_LOG_DIR)/willflame_l1.log 2>&1"
 
 
-PROXY_EVAL_ARGS_BOT_SP := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR)
+PROXY_EVAL_ARGS_BOT_SP := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy
 
 # Full XP matrix across all proxy bots (diagonal SP + upper-triangle XP = 21 runs)
 proxy-eval-bot-sp-xp:

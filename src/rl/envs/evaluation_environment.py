@@ -1,29 +1,59 @@
-"""Construct the existing raw or legacy-convention evaluation environment."""
+"""Evaluate current checkpoints on Hanabi and reproduce historical policies."""
 
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper
 
-from rl.conventions.base import BaseConventionRewardWrapper
-from rl.conventions.utils import get_verifier
+
+def uses_raw_evaluation(config):
+    """Return whether the policy should use ordinary Hanabi legality and scores.
+
+    Args:
+        config: Saved policy settings or a standalone evaluation configuration.
+
+    Returns:
+        True for plain and HSM checkpoints, including plain configs without a mode.
+    """
+
+    # Older unit checkpoints selected their verifier with a convention list alone.
+    mode = config.get("VERIFIER_TYPE", "unit" if config.get("CONVENTIONS") else "none")
+    return mode in ("none", "h-group")
+
+
+def get_verifier(config):
+    """Resolve the optional historical evaluator and checkpoint display labels.
+
+    Args:
+        config: Checkpoint or evaluation settings.
+
+    Returns:
+        A historical verifier or None, followed by the checkpoint labels.
+    """
+
+    # Only historical policies require imports from the legacy implementation.
+    if uses_raw_evaluation(config):
+        return None, ["HSM"] if config.get("VERIFIER_TYPE") == "h-group" else []
+
+    from rl.conventions.utils import get_verifier as legacy_verifier
+
+    return legacy_verifier(config)
 
 
 def build_evaluation_environment(config):
-    """Return the environment, legacy verifier, and raw HSM-route flag.
+    """Build the environment used for both scoring and rendered games.
 
     Args:
         config: Evaluation configuration selecting authority and convention route.
 
     Returns:
-        Wrapped environment, legacy verifier or None, and H-Group route flag.
+        Wrapped environment, optional historical verifier, and raw scoring flag.
     """
 
-    # HSM checkpoints use raw scores; legacy configurations retain their wrapper.
+    # Both current modes use the same single logging layer over the game state.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
-    if h_group_route:
-        verifier = None
-        env = LogWrapper(env)
-    else:
-        verifier, _ = get_verifier(config)
-        env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
-    return env, verifier, h_group_route
+    verifier, _ = get_verifier(config)
+    if verifier is None:
+        return LogWrapper(env), None, True
+
+    from rl.conventions.base import BaseConventionRewardWrapper
+
+    return BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None), verifier, False

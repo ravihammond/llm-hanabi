@@ -6,9 +6,9 @@ Hanabi research.
 Run supported training from the repository root:
 
 ```bash
-uv run python -m rl.training.train ippo
-uv run python -m rl.training.train ippo_maxent
-uv run python -m rl.training.train ippo_maxent_hsm_rcpo
+uv run train ippo
+uv run train ippo_maxent
+uv run train ippo_maxent_hsm_rcpo
 ```
 
 Production configuration lives in `src/rl/config/`. Pipeline, transfer, and

@@ -330,12 +330,33 @@ def _summarize_results(outputs, sp_len, config):
     return result
 
 
+def cross_play_rosters(num_policies: int, players: int, *, pairwise: bool = False):
+    """Assign policies to roster slots before the environment shuffles seats.
+
+    Args:
+        num_policies: Number of independent policies available for evaluation.
+        players: Number of players in a game.
+        pairwise: Use one focal policy and one shared partner policy.
+
+    Returns:
+        Mixed rosters in score order, excluding the self-play diagonal.
+    """
+    if not pairwise:
+        return list(itertools.permutations(range(num_policies), players))
+
+    # Match the row-major off-diagonal order used by the training score matrix.
+    return [
+        (focal,) + (partner,) * (players - 1)
+        for focal, partner in itertools.permutations(range(num_policies), 2)
+    ]
+
+
 def get_cross_play_scores(
-    rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1
+    rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1, *, pairwise=False
 ):
     """Evaluate policy parameters in self-play and ordered cross-play.
 
-    Canonical HSM checkpoints run against raw Hanabi authority. Legacy
+    Plain and HSM checkpoints run against raw Hanabi authority. Legacy
     convention configurations retain their verifier metrics and optional action
     masking.
 
@@ -345,6 +366,7 @@ def get_cross_play_scores(
         conv_idx: Legacy convention index, or -1 for aggregate raw scoring.
         config: Evaluation and policy configuration.
         joint_policy_batch_size: Number of joint policies per compiled batch.
+        pairwise: Fill all partner seats with copies of the same policy.
 
     Returns:
         Aggregate self-play/cross-play scores, policy-behavior metrics, and any
@@ -352,16 +374,12 @@ def get_cross_play_scores(
     """
 
     # Build the existing environment and policy ordering before evaluating and summarizing batches.
-    env, verifier, h_group_route = build_evaluation_environment(config)
+    env, verifier, _ = build_evaluation_environment(config)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
     n = len(all_agents_params)
-    sp_joint_policy_index_tuples = [
-        tuple([i for _ in range(env.num_agents)]) for i in range(n)
-    ]
-    xp_joint_policy_index_tuples = list(
-        itertools.permutations(range(n), env.num_agents)
-    )
+    sp_joint_policy_index_tuples = [(i,) * env.num_agents for i in range(n)]
+    xp_joint_policy_index_tuples = cross_play_rosters(n, env.num_agents, pairwise=pairwise)
     joint_policy_index_tuples = (
         sp_joint_policy_index_tuples + xp_joint_policy_index_tuples
     )
@@ -381,7 +399,7 @@ def get_cross_play_scores(
     )
     agent = Agent(config, env)
     context = CrossPlayContext(
-        env, agent, verifier, config, h_group_route, conv_idx, play_action_range
+        env, agent, verifier, config, conv_idx, play_action_range
     )
     evaluate_joint_policies_batch = make_joint_policy_evaluator(context)
     outputs = _run_policy_batches(

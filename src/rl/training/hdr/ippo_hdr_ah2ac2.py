@@ -1,27 +1,27 @@
-"""Legacy recurrent HDR training command."""
+"""Recurrent HDR training against a frozen AH2AC2 policy."""
+
+import argparse
+from typing import List, NamedTuple
 
 import distrax
+import flax.linen as nn
 import hydra
 import jax
-import flax.linen as nn
 import jax.numpy as jnp
 import ml_collections
-import optax
-import wandb
-import numpy as np
-import os
-import glob
-import time
-from jaxmarl.wrappers.baselines import save_params
-from typing import List, NamedTuple
 from flax.linen.initializers import constant, orthogonal
-from flax.training.train_state import TrainState
 from jaxmarl import make
-from jaxmarl.wrappers.baselines import LogWrapper, load_params
+from jaxmarl.wrappers.baselines import LogWrapper
 from omegaconf import OmegaConf
-from rl.models.recurrent import LstmCellWithHiddenStateReset
+
 from rl.game.game_seed import keys_from_game_seed_range
-from rl.training.hdr.ippo_hdr_recurrent_setup import build_learning_rate_schedule, build_training_loop
+from rl.models.recurrent import LstmCellWithHiddenStateReset
+from rl.training.configuration import validate_training_config
+from rl.training.hdr.ippo_hdr_recurrent_setup import (
+    build_learning_rate_schedule,
+    build_training_loop,
+)
+from rl.training.recovery import resume_config, run_directory, training_session
 
 
 class ActorLstm(nn.Module):
@@ -115,7 +115,9 @@ class ActorLstm(nn.Module):
 
         for feature_size in self.lstm_features:
             layer = nn.OptimizedLSTMCell(feature_size)
-            c, h = layer.initialize_carry(jax.random.PRNGKey(0), (batch_size, in_features))
+            c, h = layer.initialize_carry(
+                jax.random.PRNGKey(0), (batch_size, in_features)
+            )
             carry_cs.append(c)
             carry_hs.append(h)
             in_features = feature_size
@@ -145,11 +147,13 @@ class ActorCriticRNN(nn.Module):
         hidden, actor_mean, embedding = self.actor(hidden, (obs, dones))
         action_logits = actor_mean - (1 - avail_actions) * 10000000000.0
         pi = distrax.Categorical(logits=action_logits)
-        critic = nn.Dense(self.critic_features, kernel_init=orthogonal(2), bias_init=constant(0.0))(
-            embedding
-        )
+        critic = nn.Dense(
+            self.critic_features, kernel_init=orthogonal(2), bias_init=constant(0.0)
+        )(embedding)
         critic = nn.relu(critic)
-        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(critic)
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
+            critic
+        )
 
         return (hidden, pi, jnp.squeeze(critic, axis=-1))
 
@@ -216,59 +220,118 @@ def unbatchify(x: jnp.ndarray, agent_list, num_envs, num_actors):
     return {a: x[i] for i, a in enumerate(agent_list)}
 
 
-def make_train(config):
+def make_train(config, *, session=None):
     """Build the retained recurrent HDR training operation.
 
     Args:
         config: Mutable training and network configuration.
+        session: Recovery session for the current allocation, if requested.
 
     Returns:
         A callable accepting the network key and training/evaluation game keys.
     """
-    # Derive actor and minibatch counts before wrapping the environment.
+    # Reject unavailable modes before constructing the recurrent trainer's games.
+    validate_training_config(config, plain_only=True)
     env = make("hanabi", num_agents=config.num_players)
     config.num_actors = env.num_agents * config.num_envs
-    config.num_updates = config.total_timesteps // config.num_steps // config.num_envs
-    config.minibatch_size = config.num_actors * config.num_steps // config.num_minibatches
+    config.num_updates = (
+        int(config.total_timesteps) // config.num_steps // config.num_envs
+    )
+    config.minibatch_size = (
+        config.num_actors * config.num_steps // config.num_minibatches
+    )
     config.num_test_actors = env.num_agents * config.num_test_envs
     env = LogWrapper(env)
     linear_schedule = build_learning_rate_schedule(config)
-    train = build_training_loop(
-        ActorCriticRNN, ActorLstm, Transition, batchify, config, env, linear_schedule, unbatchify
+    return build_training_loop(
+        ActorCriticRNN,
+        ActorLstm,
+        Transition,
+        batchify,
+        config,
+        env,
+        linear_schedule,
+        unbatchify,
+        session,
     )
 
-    return train
 
-
-@hydra.main(version_base=None, config_path="../../config", config_name="ippo_hdr_ah2ac2.yaml")
-def main(config):
-    """Load the recurrent actor configuration and launch the legacy command.
+def single_run(config, *, resume=None):
+    """Start or recover a recurrent HDR experiment.
 
     Args:
-        config: Mutable training and network configuration.
+        config: Original Hydra configuration for a fresh run.
+        resume: Saved directory replacing the fresh configuration.
 
     Returns:
-        None.
+        Last completed runner state and greedy evaluation record.
     """
-    # Merge the checkpoint configuration before selecting its seed and starting tracking.
-    OmegaConf.set_struct(config, False)
-    network_config = {"network": OmegaConf.load(config.network.config_checkpoint_path)}
-    config = OmegaConf.merge(config, network_config)
-    config.seed = network_config["network"].seed
-    config = OmegaConf.to_container(config)
-    config = ml_collections.ConfigDict(config)
-    wandb.init(
+    # Resolve the BC architecture only once so recovery needs no external files.
+    if resume is None:
+        validate_training_config(config, plain_only=True)
+        network = OmegaConf.load(config.network.config_checkpoint_path)
+        # Hydra locks the preset before the BC model supplies its own fields.
+        combined = OmegaConf.merge(OmegaConf.to_container(config), {"network": network})
+        settings = OmegaConf.to_container(combined, resolve=True)
+        settings["seed"] = network.seed
+    else:
+        settings = resume_config(resume, "hdr-recurrent")
+    validate_training_config(settings, plain_only=True)
+    directory = run_directory(settings, resume, key="save_path")
+    config = ml_collections.ConfigDict(settings)
+    with training_session(
+        "hdr-recurrent",
+        settings,
+        directory,
+        resume=resume is not None,
         name=f"seed{config.seed}_{config.wandb_name}",
         project=config.wandb_project,
-        config=config.to_dict(),
         mode=config.wandb_mode,
-    )
-    rng = jax.random.PRNGKey(config.seed)
-    train_jit = jax.jit(make_train(config))
-    # Select both game sets outside JIT, keeping their identities out of compiled code.
-    game_keys = keys_from_game_seed_range(config.seed, config.num_envs)
-    evaluation_game_keys = keys_from_game_seed_range(config.seed, config.num_test_envs)
-    _ = train_jit(rng, game_keys, evaluation_game_keys)
+    ) as session:
+        # Keep game identities as inputs to the compiled training and evaluation.
+        train = make_train(config, session=session)
+        games = keys_from_game_seed_range(config.seed, config.num_envs)
+        evaluation = keys_from_game_seed_range(config.seed, config.num_test_envs)
+        return train(jax.random.PRNGKey(config.seed), games, evaluation)
+
+
+@hydra.main(
+    version_base=None, config_path="../../config", config_name="ippo_hdr_ah2ac2"
+)
+def _hydra_run(config):
+    """Run a fresh experiment with the original Hydra overrides.
+
+    Args:
+        config: Recurrent preset with the user's overrides.
+    """
+    # Preserve the original Hydra command when no saved directory is supplied.
+    single_run(config)
+
+
+def main(config=None):
+    """Run an explicit experiment, a saved allocation or the Hydra command.
+
+    Args:
+        config: Recurrent settings supplied by a Python caller.
+
+    Returns:
+        Completed allocation state when invoked directly or with a saved run.
+    """
+    # Let Hydra own all command-line options except the frozen run selectors.
+    if config is not None:
+        return single_run(config)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--resume", metavar="DIRECTORY")
+    source.add_argument("--config-file", metavar="FILE")
+    args, remaining = parser.parse_known_args()
+    if not (args.resume or args.config_file):
+        return _hydra_run()
+    if remaining:
+        parser.error("Cannot combine frozen settings with Hydra overrides.")
+    if args.resume:
+        return single_run(None, resume=args.resume)
+    return single_run(OmegaConf.load(args.config_file))
 
 
 if __name__ == "__main__":

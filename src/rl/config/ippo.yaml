@@ -10,10 +10,5 @@ defaults:
 "WANDB_MODE": "online"
 "CHECKPOINTS": False
 
-# Convention Parameters
-"CONVENTIONS": ["play"]
-"VERIFIER_TYPE": "legacy-h-group-flat"
-"R_MIX": [0.0, 0.0, -0.5]
-
 # DEBUG
 "DEBUG": False

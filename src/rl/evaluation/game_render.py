@@ -23,7 +23,6 @@ class _RenderContext:
     env: Any
     agent: Any
     verifier: Any
-    h_group_route: bool
     config: dict[str, Any]
     theme: Any
     print_fn: Any
@@ -149,14 +148,13 @@ def _render_actions(
 
     # Apply the existing legal masks before splitting one policy key per agent in order.
     env, agent, verifier = context.env, context.agent, context.verifier
-    h_group_route, config = context.h_group_route, context.config
     avail_actions_A_ = env.get_legal_moves(raw_state)
-    if not h_group_route:
+    if verifier is not None:
         avail_actions_A_ = verifier.get_available_actions(
             env.agents,
             raw_state,
             avail_actions_A_,
-            config["CONV_PI_INJECTION"],
+            context.config["CONV_PI_INJECTION"],
         )
 
     actions = {}
@@ -245,7 +243,7 @@ def render_self_play_game(
     """
 
     # Build the existing reward route before carrying the game through its displayed turns.
-    env, verifier, h_group_route = build_evaluation_environment(config)
+    env, verifier, _ = build_evaluation_environment(config)
     agent = Agent(config, env)
 
     resolved_game_seed, agents_params, carry = _render_initial_state(
@@ -253,7 +251,7 @@ def render_self_play_game(
     )
     theme = _render_theme(config, print_fn)
     context = _RenderContext(
-        env, agent, verifier, h_group_route, config, theme, print_fn
+        env, agent, verifier, config, theme, print_fn
     )
     _print_render_header(context, checkpoint_path, model_seed, resolved_game_seed)
     while not carry[4]:

@@ -11,16 +11,21 @@ import jax.numpy as jnp
 import optax
 
 from rl.constraints.adaptive import (
-    ADAPTIVE_CONSTRAINT_MODE,
     compute_training_cost_advantages,
     normalize_and_combine_actor_advantages,
     update_adaptive_constraints_from_rollout,
 )
 from rl.models.networks import sample_hand_from_belief_learned
+from rl.training.recovery import advance_updates
 from rl.training.production_step import ProductionStepControl
 from rl.envs.rollout import batchify, unbatchify
-from rl.training.training_types import CollectedTrajectory, TrainingContext, TrainingTrajectory
-from rl.training.training_metrics import log_convention_metrics, log_global_metrics
+from rl.training.training_types import (
+    CollectedTrajectory,
+    TrainingContext,
+    TrainingTrajectory,
+)
+from rl.training.training_metrics import log_global_metrics
+from rl.training.environment import fixed_penalty, logged_state
 
 
 def _env_step(
@@ -72,13 +77,11 @@ def _collect_trajectory(
     return CollectedTrajectory(runner_state, trajectory, actor_hidden, belief_hidden)
 
 
-def _gae_step(
-    context: TrainingContext, carry: Any, transition: Any
-) -> tuple[Any, jax.Array]:
+def _gae_step(config: Any, carry: Any, transition: Any) -> tuple[Any, jax.Array]:
     """Accumulate one reverse generalized-advantage step.
 
     Args:
-        context: Static environment, networks, and training configuration.
+        config: Discount and rollout settings.
         carry: Accumulated advantage, next value, and next done mask.
         transition: One stored transition encountered in the reverse scan.
 
@@ -91,18 +94,16 @@ def _gae_step(
     gae, next_value, next_done = carry
     delta = (
         transition.reward
-        + context.config["GAMMA"] * next_value * (1 - next_done)
+        + config["GAMMA"] * next_value * (1 - next_done)
         - transition.value
     )
-    gae = (
-        delta
-        + context.config["GAMMA"] * context.config["GAE_LAMBDA"] * (1 - next_done) * gae
-    )
+    gae = delta + config["GAMMA"] * config["GAE_LAMBDA"] * (1 - next_done) * gae
     return (gae, transition.value, transition.done), gae
 
 
-def _compute_targets(
-    context: TrainingContext,
+def compute_targets(
+    config: Any,
+    env: Any,
     train_state: Any,
     last_env_state: Any,
     last_observations: Any,
@@ -113,7 +114,8 @@ def _compute_targets(
     """Compute TD-lambda targets from one real or fictitious rollout.
 
     Args:
-        context: Static environment, networks, and training configuration.
+        config: Discount and rollout settings.
+        env: Logged Hanabi environment.
         train_state: Policy parameters, optimizer state, and application function.
         last_env_state: Environment state at the end of the collected rollout.
         last_observations: Final per-agent observations used for value bootstrapping.
@@ -127,11 +129,11 @@ def _compute_targets(
 
     # Bootstrap the final value before scanning the stored transitions backward.
 
-    env, config = context.env, context.config
+    authority = logged_state(last_env_state).env_state
     last_observations = batchify(last_observations, env.agents, config["NUM_ACTORS"])
-    hands = last_env_state.env_state.env_state.player_hands
+    hands = authority.player_hands
     hands = hands.swapaxes(0, 1).reshape((config["NUM_ACTORS"], -1))
-    available = jax.vmap(env.get_legal_moves)(last_env_state.env_state.env_state)
+    available = jax.vmap(env.get_legal_moves)(authority)
     available = jax.lax.stop_gradient(
         batchify(available, env.agents, config["NUM_ACTORS"])
     )
@@ -147,7 +149,7 @@ def _compute_targets(
     )
     initial = (jnp.zeros_like(last_value.squeeze()), last_value.squeeze(), last_done)
     _, advantages = jax.lax.scan(
-        partial(_gae_step, context), initial, trajectory, reverse=True, unroll=16
+        partial(_gae_step, config), initial, trajectory, reverse=True, unroll=16
     )
     return advantages + trajectory.value
 
@@ -190,14 +192,8 @@ def _sample_fict_state_and_obs(
     # Sample physical hands before replacing the corresponding observation slice.
 
     config, env = context.config, context.env
-    raw_state = trajectory.env_state.env_state.env_state
-    acting_player = jax.vmap(lambda row: jnp.nonzero(row, size=1)[0][0])(
-        raw_state.cur_player_idx
-    )
-    if config.get("CONV_BELIEF_INJECTION", False):
-        raise NotImplementedError(
-            "Convention-aware belief marginalisation is unavailable"
-        )
+    raw_state = trajectory.env_state.env_state
+    acting_player = jnp.argmax(raw_state.cur_player_idx, axis=-1)
     fict_raw, metrics = sample_hand_from_belief_learned(
         belief_state,
         rng,
@@ -207,9 +203,8 @@ def _sample_fict_state_and_obs(
         acting_player,
         raw_state.card_knowledge,
     )
-    fict_logged = trajectory.env_state.env_state.replace(env_state=fict_raw)
-    fict_state = trajectory.env_state.replace(env_state=fict_logged)
-    hands = fict_state.env_state.env_state.player_hands
+    fict_state = trajectory.env_state.replace(env_state=fict_raw)
+    hands = fict_raw.player_hands
     hands = hands.reshape(hands.shape[:2] + (-1,))
     other_hands = jnp.stack(
         [_other_hands(hands, index) for index in range(env.num_agents)]
@@ -244,6 +239,7 @@ def _run_fict_rollout(
 
     # Attach the fixed network states for the scan and remove them from its returned carry.
 
+    context = context._replace(production_step=context.fictitious_step)
     runner_state = (train_state, belief_state) + runner_state
     runner_state, trajectory = jax.lax.scan(
         partial(_env_step, context), runner_state, actions, context.config["k"]
@@ -289,7 +285,7 @@ def _fictitious_trajectory(
     )
     fict_runner = (
         fict_states,
-        trajectory.prev_action,
+        trajectory.action,
         fict_observations,
         trajectory.done,
         trajectory.hidden_state,
@@ -346,8 +342,15 @@ def _choose_trajectory(
         fict_runner, fict_trajectory, metrics = _fictitious_trajectory(
             context, collected
         )
+        if fixed_penalty(config) is not None:
+            # Only the first action was actually selected in the real game.
+            real = collected.trajectory
+            adjustment = real.reward - real.info["env_reward"]
+            fict_trajectory = fict_trajectory._replace(
+                reward=fict_trajectory.reward.at[:, 0].add(adjustment)
+            )
         targets = jax.vmap(
-            partial(_compute_targets, context, train_state), (0, 0, 0, 0, 0)
+            partial(compute_targets, config, context.env, train_state), (0, 0, 0, 0, 0)
         )(
             fict_runner[0],
             fict_runner[2],
@@ -356,11 +359,14 @@ def _choose_trajectory(
             fict_trajectory,
         )
         trajectory = jax.tree.map(lambda value: value[:, 0], fict_trajectory)
+        # Attribute all scores and controller feedback to the real decisions.
+        trajectory = trajectory._replace(info=collected.trajectory.info)
         targets = targets[:, 0]
         return trajectory, targets, targets - trajectory.value, metrics
     if config["TRAIN_POLICY"]:
-        targets = _compute_targets(
-            context,
+        targets = compute_targets(
+            config,
+            context.env,
             train_state,
             runner[2],
             runner[4],
@@ -381,14 +387,12 @@ def _choose_trajectory(
 def _prepare_training_trajectory(
     context: TrainingContext,
     collected: CollectedTrajectory,
-    process_id: jax.Array,
 ) -> TrainingTrajectory:
     """Project rollout rewards, controller state, targets, and costs.
 
     Args:
         context: Static environment, networks, and training configuration.
         collected: Collected rollout, final runner state, and initial recurrent carries.
-        process_id: Device identifier used by host logging callbacks.
 
     Returns:
         Training trajectory carrying targets, costs, controller state, diagnostics, and
@@ -398,17 +402,7 @@ def _prepare_training_trajectory(
     # Read rollout rewards before advancing feedback and constructing learning targets.
 
     trajectory = collected.trajectory
-    if context.shaping_mode != ADAPTIVE_CONSTRAINT_MODE:
-        callback = partial(
-            log_convention_metrics, conventions=context.legacy_convention_names
-        )
-        jax.experimental.io_callback(callback, None, trajectory.info, process_id)
     env_reward = trajectory.info["env_reward"].mean()
-    convention_reward = (
-        jnp.asarray(0.0, dtype=jnp.float32)
-        if context.h_group_route
-        else trajectory.info["convention_reward"].mean()
-    )
     controller = collected.runner_state[-2]
     controller, constraint_metrics = update_adaptive_constraints_from_rollout(
         controller,
@@ -436,7 +430,6 @@ def _prepare_training_trajectory(
         controller,
         constraint_metrics,
         env_reward,
-        convention_reward,
     )
 
 
@@ -523,27 +516,6 @@ def _actor_loss(
     return loss, entropy, clip_fraction, ratio.mean()
 
 
-def _convention_masking_loss(
-    trajectory: Any, logits: jax.Array, actor_mask: jax.Array
-) -> jax.Array:
-    """Return legacy policy mass placed outside convention masks.
-
-    Args:
-        trajectory: Stored observations, actions, values, masks, and diagnostics.
-        logits: Current policy logits after legal-action masking.
-        actor_mask: Mask selecting actors that had a real action choice.
-
-    Returns:
-        Legacy policy mass placed outside convention masks.
-    """
-
-    # Measure policy mass outside the stored convention mask for participating actors.
-
-    probability = jax.nn.softmax(logits, axis=-1)
-    outside = (probability * (1.0 - trajectory.conv_action_idxs)).sum(axis=-1)
-    return (actor_mask * outside).sum() / (actor_mask.sum() + 1e-8)
-
-
 def _policy_objective(
     context: TrainingContext,
     train_state: Any,
@@ -572,7 +544,7 @@ def _policy_objective(
         Total actor-critic loss and its diagnostic metrics.
     """
 
-    # Evaluate the policy once, then combine critic, actor, entropy, and optional mask losses.
+    # Evaluate the policy once, then combine critic, actor, and entropy losses.
 
     _, logits, value = train_state.apply_fn(
         params,
@@ -596,10 +568,6 @@ def _policy_objective(
         clip_fraction,
         ratio,
     )
-    if not context.h_group_route:
-        masking = _convention_masking_loss(trajectory, logits, actor_mask)
-        total += context.config.get("CONV_ACTION_MASKING_COEF", 0.0) * masking
-        metrics += (masking,)
     return total, metrics
 
 
@@ -641,18 +609,8 @@ def _belief_objective(
     hand = trajectory.hand.reshape(
         trajectory.hand.shape[:2] + (context.env.hand_size, -1)
     )
-    if context.h_group_route:
-        weights = jnp.ones(trajectory.done.shape)
-    else:
-        applies = trajectory.info["convention_applies"]
-        weights = 1 - applies + applies * context.config["CONV_WEIGHT"]
-    weights = weights[..., jnp.newaxis]
-    count_loss = jnp.mean(
-        optax.losses.softmax_cross_entropy(count_logits, hand) * weights
-    )
-    legal_loss = jnp.mean(
-        optax.losses.softmax_cross_entropy(legal_logits, hand) * weights
-    )
+    count_loss = jnp.mean(optax.losses.softmax_cross_entropy(count_logits, hand))
+    legal_loss = jnp.mean(optax.losses.softmax_cross_entropy(legal_logits, hand))
     legal_entropy = jnp.mean(distrax.Categorical(legal_logits).entropy())
     return legal_loss, (legal_entropy, count_loss)
 
@@ -850,8 +808,6 @@ def _summarize_metrics(
         "entropy_belief_model": belief_losses[1][0],
         "loss_count": belief_losses[1][1],
     }
-    if not context.h_group_route:
-        metric["loss"]["conv_action_masking_loss"] = losses[1][5]
     return metric
 
 
@@ -877,7 +833,13 @@ def _optimize_trajectory(
         runner[1],
         collected.actor_hidden,
         collected.belief_hidden,
-        training.trajectory,
+        training.trajectory._replace(
+            info=None,
+            env_state=None,
+            hidden_state=None,
+            encoded_state=None,
+            reward=None,
+        ),
         training.advantages,
         training.cost_advantages,
         training.targets,
@@ -914,7 +876,7 @@ def _update_step(
     del unused
     runner_state, update_steps = update_runner_state
     collected = _collect_trajectory(context, runner_state)
-    training = _prepare_training_trajectory(context, collected, process_id)
+    training = _prepare_training_trajectory(context, collected)
     runner = collected.runner_state
     update_state, losses, belief_losses = _optimize_trajectory(
         context, collected, training
@@ -926,7 +888,6 @@ def _update_step(
         metric,
         update_steps,
         training.env_reward,
-        training.convention_reward,
         process_id,
     )
     next_runner = (
@@ -945,7 +906,7 @@ def _update_step(
 
 
 def update_agents(
-    context: TrainingContext, update_state: Any, process_id: jax.Array
+    context: TrainingContext, update_state: Any, process_id: jax.Array, count=None
 ) -> Any:
     """Run the configured number of compiled inner-loop updates.
 
@@ -953,17 +914,13 @@ def update_agents(
         context: Static environment, networks, and training configuration.
         update_state: Network states, rollout tensors, recurrent carries, and RNG carry.
         process_id: Device identifier used by host logging callbacks.
+        count: Optional bounded scan length for a resumable host loop.
 
     Returns:
         Final update state after the configured inner updates.
     """
 
-    # Carry the existing update state through the configured number of inner-loop scans.
-
-    update_state, _ = jax.lax.scan(
-        partial(_update_step, context, process_id),
-        update_state,
-        None,
-        context.config["NUM_UPDATES_PER_INNER_LOOP"],
-    )
-    return update_state
+    # Keep standalone calls on the configured full scan and host calls on their chunk.
+    if count is None:
+        count = context.config["NUM_UPDATES_PER_INNER_LOOP"]
+    return advance_updates(partial(_update_step, context, process_id), update_state, count)

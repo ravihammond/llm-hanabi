@@ -1,175 +1,73 @@
-"""Legacy recurrent HDR host evaluation and checkpoint logging."""
+"""Export evaluated recurrent policies and log metrics at the host boundary."""
 
-import jax
-import wandb
-import os
-import glob
-import time
+from pathlib import Path
+
 from jaxmarl.wrappers.baselines import save_params
 from omegaconf import OmegaConf
 
-
-def build_best_policy_saver(config):
-    """Bind the original best-policy checkpoint callback.
-
-    Args:
-        config: Mutable training and network configuration.
-
-    Returns:
-        The host callback for replacing the best checkpoint pair.
-    """
-
-    # Preserve filename construction, deletion order, and serialization calls.
-    def save_best_policy(best_score, current_score, params):
-        """Replace the best checkpoint when the greedy score improves.
-
-        Args:
-            best_score: Previous best greedy score.
-            current_score: Greedy score for the checkpoint being considered.
-            params: Actor-critic parameter tree.
-
-        Returns:
-            None.
-        """
-        # Retain the existing paired-file deletion behavior and its possible failures.
-        if config.save_path is None or best_score >= current_score:
-            return
-        delete_path_pattern = os.path.join(
-            config.save_path,
-            f"seed{config.seed}_score{best_score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.*",
-        )
-        old_file = glob.glob(delete_path_pattern)
-
-        if old_file:
-            os.remove(old_file[0])
-            os.remove(old_file[1])
-        score = current_score
-        os.makedirs(config.save_path, exist_ok=True)
-        save_path_params = os.path.join(
-            config.save_path,
-            f"seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.safetensors",
-        )
-        save_params(params, save_path_params)
-        save_path_config = os.path.join(
-            config.save_path,
-            f"seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.yaml",
-        )
-        OmegaConf.save(OmegaConf.create(config.to_dict()), save_path_config)
-
-    return save_best_policy
+from rl.training.metric_history import record_metrics
 
 
-def build_last_policy_saver(config):
-    """Bind the original recent-policy checkpoint callback.
+def _export_policy(config, params, score, *, recent):
+    """Publish a best or recent model before retiring its previous export.
 
     Args:
-        config: Mutable training and network configuration.
-
-    Returns:
-        The host callback for replacing the recent checkpoint pair.
+        config: Resolved run settings and the inference export directory.
+        params: Parameters of the policy that achieved the reported score.
+        score: Mean greedy evaluation return.
+        recent: Whether the model is the most recently evaluated policy.
     """
+    # Preserve the established filenames and write both files before replacing
+    # either one. A killed writer can leave a temporary file or just one sibling.
+    directory = Path(config.save_path)
+    directory.mkdir(parents=True, exist_ok=True)
+    label = "recent_" if recent else ""
+    prefix = f"{label}seed{config.seed}_score"
+    suffix = f"_hrkl{config.bc_policy_kl_weight}_{config.num_players}p"
+    stem = f"{prefix}{score:.3f}{suffix}"
+    weights = directory / f"{stem}.safetensors"
+    settings = directory / f"{stem}.yaml"
+    staged_weights = directory / f".{label}policy.tmp"
+    staged_settings = directory / f".{label}settings.tmp"
+    save_params(params, str(staged_weights))
+    OmegaConf.save(config.to_dict(), staged_settings)
+    staged_weights.replace(weights)
+    staged_settings.replace(settings)
 
-    # Keep the save-last configuration guard inside the callback.
-    def save_last_policy(current_score, params):
-        """Replace the recent checkpoint when configured.
-
-        Args:
-            current_score: Greedy score for the checkpoint being considered.
-            params: Actor-critic parameter tree.
-
-        Returns:
-            None.
-        """
-        # Retain the existing paired-file deletion behavior and its possible failures.
-        if (
-            config.save_path is None
-            or "save_last_policy" not in config
-            or (not config.save_last_policy)
-        ):
-            return
-        delete_path_pattern = os.path.join(
-            config.save_path,
-            f"recent_seed{config.seed}_score*_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.*",
-        )
-        old_file = glob.glob(delete_path_pattern)
-
-        if old_file:
-            os.remove(old_file[0])
-            os.remove(old_file[1])
-        score = current_score
-        os.makedirs(config.save_path, exist_ok=True)
-        save_path_params = os.path.join(
-            config.save_path,
-            f"recent_seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.safetensors",
-        )
-        save_params(params, save_path_params)
-        save_path_config = os.path.join(
-            config.save_path,
-            f"recent_seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.yaml",
-        )
-        OmegaConf.save(OmegaConf.create(config.to_dict()), save_path_config)
-
-    return save_last_policy
+    # Clean up only the superseded exports for this seed and policy type.
+    for path in directory.glob(f"{prefix}*{suffix}.*"):
+        if path.suffix in {".safetensors", ".yaml"} and path.stem != stem:
+            path.unlink(missing_ok=True)
 
 
-def build_metric_logger(config, train_start_time):
-    """Bind the shared training start time for host metric logging.
+def record_update(config, previous, metric, index, elapsed):
+    """Publish the evaluated policy and the optimization metrics on the host.
 
     Args:
-        config: Mutable training and network configuration.
-        train_start_time: Shared single-element list storing the first callback time.
-
-    Returns:
-        The original host metric callback.
+        config: Recurrent experiment and export settings.
+        previous: Incoming runner, update count and best greedy score.
+        metric: Returns, losses and greedy evaluation statistics.
+        index: Zero-based update number in the complete training schedule.
+        elapsed: Accumulated active training time in seconds.
     """
+    # Only the incoming policy has been evaluated, so export its weights.
+    runner, (_, best) = previous
+    if config.save_path is not None:
+        score = float(metric["greedy_metrics"]["mean"])
+        if score > float(best):
+            _export_policy(config, runner[0].params, score, recent=False)
+        if config.get("save_last_policy"):
+            _export_policy(config, runner[0].params, score, recent=True)
 
-    # Share the mutable start-time list across updates.
-    def callback(metric):
-        """Log return, optimization, greedy, and elapsed-time metrics.
-
-        Args:
-            metric: Rollout, optimization, evaluation, and update-count metrics.
-
-        Returns:
-            None.
-        """
-        # Initialize timing on the first callback and estimate remaining time from update count.
-        if train_start_time[0] is None:
-            train_start_time[0] = time.time()
-        elapsed = time.time() - train_start_time[0]
-        current_update = int(metric["update_steps"])
-        time_per_update = elapsed / max(current_update, 1)
-        time_remaining = (config.num_updates - current_update) * time_per_update
-        wandb.log(
-            {
-                "returns": metric["returned_episode_returns"][-1, :].mean(),
-                "env_step": current_update * config.num_envs * config.num_steps,
-                **metric["loss"],
-                "greedy_metrics": metric["greedy_metrics"],
-                "time_elapsed_hours": elapsed / 3600,
-                "time_remaining_hours": time_remaining / 3600,
-            }
-        )
-
-    return callback
-
-
-def checkpoint_policies(best_greedy_score, config, greedy_metrics, train_state):
-    """Invoke best and recent policy checkpoint callbacks in order.
-
-    Args:
-        best_greedy_score: Best greedy score recorded before this update.
-        config: Mutable training and network configuration.
-        greedy_metrics: Summary statistics from the greedy evaluation.
-        train_state: Current parameters, optimizer state, and apply function.
-
-    Returns:
-        None.
-    """
-    # Save the pre-update policy parameters through the original IO callback boundaries.
-    save_best_policy = build_best_policy_saver(config)
-    jax.experimental.io_callback(
-        save_best_policy, None, best_greedy_score, greedy_metrics["mean"], train_state.params
+    # Preserve the original step label counting games before this rollout.
+    remaining = (config.num_updates - index) * elapsed / max(index, 1)
+    record_metrics(
+        {
+            "returns": metric["returns"],
+            "env_step": index * config.num_envs * config.num_steps,
+            **metric["loss"],
+            "greedy_metrics": metric["greedy_metrics"],
+            "time_elapsed_hours": elapsed / 3600,
+            "time_remaining_hours": remaining / 3600,
+        }
     )
-    save_last_policy = build_last_policy_saver(config)
-    jax.experimental.io_callback(save_last_policy, None, greedy_metrics["mean"], train_state.params)

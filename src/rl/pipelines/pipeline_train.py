@@ -8,22 +8,27 @@ All step configs are frozen into a run directory at launch time, so that
 in-flight jobs are immune to subsequent changes in config/ or code.
 
 Usage:
-    uv run python -m rl.pipelines.pipeline_train pipeline_configs/obl.yaml
-    uv run python -m rl.pipelines.pipeline_train pipeline_configs/conv_obl.yaml --dry-run
-    uv run python -m rl.pipelines.pipeline_train pipeline_configs/obl.yaml --gpu 0
+    uv run python -m rl.pipelines.pipeline_train src/rl/pipeline_configs/obl.yaml
+    uv run python -m rl.pipelines.pipeline_train src/rl/pipeline_configs/ippo_maxent.yaml --dry-run
+    uv run python -m rl.pipelines.pipeline_train src/rl/pipeline_configs/obl.yaml --gpu 0
 """
 
 import os
 import sys
 import glob
 import argparse
-import subprocess
 from pathlib import Path
+import subprocess
 
 import yaml
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from omegaconf import OmegaConf
+
+from rl.training.configuration import (
+    validate_training_config,
+    validate_training_overrides,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -71,23 +76,6 @@ def has_checkpoint(path):
     # Inspect the checkpoint directory for the existing saved-parameter suffix.
     return bool(glob.glob(os.path.join(path, "*.safetensors")))
 
-def r_mix_label(r_mix):
-    """Format reward mixtures as a compact checkpoint label.
-
-    Args:
-        r_mix: Reward-mixture triplets or a disabled value.
-
-    Returns:
-        Mixture label, or ``no_r_mix`` for disabled mixtures.
-    """
-    if not r_mix:
-        return "no_r_mix"
-    # Handle [false] in YAML which parses as [False]
-    if len(r_mix) == 1 and r_mix[0] is False:
-        return "no_r_mix"
-    played = [f"{triplet[1]:g}" for triplet in r_mix]
-    return "R_MIX_" + "_".join(played)
-
 
 # ---------------------------------------------------------------------------
 # Config composition
@@ -127,42 +115,17 @@ def compose_config(experiment, overrides, config_dir):
     Returns:
         Resolved configuration with numeric strings converted.
     """
+    # Resolve experiment defaults first, then apply typed YAML values directly.
     GlobalHydra.instance().clear()
     with initialize_config_dir(version_base=None, config_dir=config_dir):
-        # Build hydra override strings
-        hydra_overrides = []
-        for k, v in overrides.items():
-            if v is False:
-                hydra_overrides.append(f"++{k}=false")
-            elif isinstance(v, list):
-                def _ser(item):
-                    """Serialize one item in a Hydra list override.
+        cfg = compose(config_name=experiment)
+        for key, value in overrides.items():
+            OmegaConf.update(cfg, key, value, force_add=True)
+        resolved = _coerce_numerics(OmegaConf.to_container(cfg, resolve=True))
 
-                    Args:
-                        item: Scalar or nested list item.
-
-                    Returns:
-                        Hydra override representation.
-                    """
-
-                    # Recursively convert configuration containers into values the YAML writer accepts.
-                    if isinstance(item, str):
-                        return f"'{item}'"
-                    elif isinstance(item, list):
-                        return "[" + ",".join(_ser(i) for i in item) + "]"
-                    return str(item)
-                inner = ",".join(_ser(item) for item in v)
-                hydra_overrides.append(f"++{k}=[{inner}]")
-            elif isinstance(v, str):
-                hydra_overrides.append(f"++{k}='{v}'")
-            elif isinstance(v, float) and v == int(v):
-                # Convert whole-number floats (e.g. 2e8 → 200000000) so hydra
-                # doesn't store them as the string '2e8'
-                hydra_overrides.append(f"++{k}={int(v)}")
-            else:
-                hydra_overrides.append(f"++{k}={v}")
-        cfg = compose(config_name=experiment, overrides=hydra_overrides)
-        return _coerce_numerics(OmegaConf.to_container(cfg, resolve=True))
+    # Validate the precise settings that the training subprocess will receive.
+    validate_training_config(resolved)
+    return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +133,7 @@ def compose_config(experiment, overrides, config_dir):
 # ---------------------------------------------------------------------------
 
 def _make_step(name, experiment, save_path, overrides, config_dir):
-    """Compose one step and force its scalar overrides into the frozen config.
+    """Compose one step with its final checkpoint path.
 
     Args:
         name: Pipeline step name.
@@ -182,48 +145,45 @@ def _make_step(name, experiment, save_path, overrides, config_dir):
     Returns:
         Named step containing its save path and frozen configuration.
     """
+    # Keep dependency choices local to this stage's frozen settings.
     full_overrides = dict(overrides)
     full_overrides["SAVE_PATH"] = save_path
     frozen_cfg = compose_config(experiment, full_overrides, config_dir)
-    # Force-apply scalar overrides as a safety net: Hydra occasionally fails to
-    # override keys that have defaults in the experiment YAML (e.g. ACTOR_CRITIC_FOLDER
-    # in beliefCA.yaml). Patching the dict directly guarantees correctness.
-    for k, v in full_overrides.items():
-        if not isinstance(v, (dict, list)):
-            frozen_cfg[k] = v
     return {"name": name, "save_path": save_path, "frozen_cfg": frozen_cfg}
 
 
-def _grid_steps(cfg, config_dir, r_mix_grid):
-    """Build independent belief-model steps for each reward mixture.
+def _apply_stage_defaults(cfg):
+    """Validate the pipeline settings and pass shared defaults to both stages.
 
     Args:
-        cfg: Mutable pipeline configuration.
-        config_dir: Absolute directory containing Hydra configurations.
-        r_mix_grid: Ordered reward-mixture candidates.
-
-    Returns:
-        Ordered grid steps.
+        cfg: Mutable pipeline document with top-level and stage overrides.
     """
-    steps = []
-    # R_MIX grid search: one independent step per R_MIX, no OBL loop
-    for r_mix in r_mix_grid:
-        # Normalize [False] (from YAML `- [false]`) to False
-        if r_mix is False or (isinstance(r_mix, list) and (not r_mix or r_mix == [False])):
-            r_mix = False
-        label = r_mix_label(r_mix)
-        step_overrides = dict(cfg["bm"].get("overrides", {}))
-        step_overrides.update(cfg["bm"].get("level_overrides", {}).get(0, {}))
-        step_overrides["R_MIX"] = r_mix
-        step_overrides["ACTOR_CRITIC_FOLDER"] = False
-        save_path = os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L0_{label}")
-        steps.append(_make_step(
-            name=f"{cfg['bm']['label']}_L0_{label}",
-            experiment=cfg["bm"]["experiment"],
-            save_path=save_path,
-            overrides=step_overrides, config_dir=config_dir,
-        ))
-    return steps
+    # Translate the pipeline's short top-level names before checking the settings.
+    shared = dict(cfg)
+    for name in (
+        "verifier_type",
+        "reward_shaping_mode",
+        "wandb_project",
+        "rnn",
+        "num_rnn_layers",
+        "debug",
+    ):
+        if name in shared:
+            if name.upper() in shared:
+                raise ValueError(f"Specify {name} only once in the pipeline.")
+            shared[name.upper()] = shared.pop(name)
+    validate_training_overrides(shared)
+
+    # Reject obsolete sweeps even if a stage would be skipped during resume.
+    for section in (cfg["bm"], cfg["obl"]):
+        validate_training_overrides(section)
+        overrides = section.setdefault("overrides", {})
+        validate_training_overrides(overrides)
+        for level in section.get("level_overrides", {}).values():
+            validate_training_overrides(level)
+        for name, value in shared.items():
+            if name.isupper():
+                overrides.setdefault(name, value)
 
 
 def _obl_step(cfg, config_dir, level):
@@ -239,7 +199,6 @@ def _obl_step(cfg, config_dir, level):
     """
     # Level-specific values take precedence before linking prior checkpoints.
     obl_overrides = dict(cfg["obl"].get("overrides", {}))
-    # Apply all level-specific overrides (e.g. TOTAL_TIMESTEPS, R_MIX, ...)
     obl_overrides.update(cfg["obl"].get("level_overrides", {}).get(level, {}))
     # total_timesteps top-level key is a convenience alias for TOTAL_TIMESTEPS
     default_ts = cfg["obl"].get("total_timesteps")
@@ -263,14 +222,12 @@ def build_steps(cfg, config_dir):
         config_dir: Absolute directory containing Hydra configurations.
 
     Returns:
-        Ordered belief-model and policy steps, or independent grid steps.
+        Ordered belief-model and policy steps.
     """
+    # Check every requested stage before resolving dependencies or writing files.
+    _apply_stage_defaults(cfg)
     num_levels = cfg["num_levels"]
     steps = []
-
-    r_mix_grid = cfg["bm"].get("r_mix_grid_search")
-    if r_mix_grid:
-        return _grid_steps(cfg, config_dir, r_mix_grid)
 
     # BM_L0: no ACTOR_CRITIC_FOLDER unless level_overrides[0] specifies one (e.g. a BC model)
     bm0_overrides = dict(cfg["bm"].get("overrides", {}))
@@ -305,23 +262,45 @@ def build_steps(cfg, config_dir):
 # Freeze configs to disk
 # ---------------------------------------------------------------------------
 
-def freeze_configs(steps):
+
+def freeze_configs(steps, *, resume=False):
     """Write each frozen config beside its eventual checkpoints.
 
     Args:
         steps: Ordered pipeline steps with frozen configurations.
+        resume: Preserve settings beside previously exported legacy models.
 
     Returns:
         None. Each step receives its written config path.
+
+    Raises:
+        ValueError: Changes conflict with an existing experiment.
     """
 
-    # Write each resolved step configuration before any dependent stage is launched.
+    # Check every final override before creating the first checkpoint directory.
+    pending = []
     for step in steps:
+        validate_training_config(step["frozen_cfg"])
+        directory = Path(step["save_path"])
+        path = directory / "pipeline_config.yaml"
+        step["config_file"] = str(path)
+        if (directory / "recovery/run.json").is_file():
+            if (
+                not path.is_file()
+                or yaml.safe_load(path.read_text()) != step["frozen_cfg"]
+            ):
+                raise ValueError(
+                    f"Frozen settings for {step['name']} differ from this pipeline."
+                )
+        elif _stage_action(directory, resume) == "RUN":
+            pending.append(step)
+
+    # Started stages keep the exact input file used by their first allocation.
+    for step in pending:
         os.makedirs(step["save_path"], exist_ok=True)
-        config_path = os.path.join(step["save_path"], "pipeline_config.yaml")
+        config_path = step["config_file"]
         with open(config_path, "w") as f:
-            yaml.dump(step["frozen_cfg"], f, default_flow_style=False)
-        step["config_file"] = config_path
+            yaml.safe_dump(step["frozen_cfg"], f)
         print(f"  {step['name']:30s} -> {config_path}")
 
 
@@ -363,17 +342,16 @@ def validate_prerequisites(steps, start_idx):
     Returns:
         None. Exits with status one when prerequisites are missing.
     """
-    # Only a resumed step needs checkpoints from earlier pipeline stages.
+    # External weights remain usable. A managed prerequisite must also be complete.
     if start_idx == 0:
         return
     missing = []
     for key in ("ACTOR_CRITIC_FOLDER", "BELIEF_MODEL_FOLDER"):
         path = steps[start_idx]["frozen_cfg"].get(key)
-        if path and path is not False:
-            if not has_checkpoint(path):
-                missing.append(f"  {key}: {path}")
+        if path and (not has_checkpoint(path) or _stage_action(path, True) == "RESUME"):
+            missing.append(f"  {key}: {path}")
     if missing:
-        print("ERROR: prerequisite directories missing or empty:")
+        print("ERROR: prerequisite training missing or incomplete:")
         for m in missing:
             print(m)
         sys.exit(1)
@@ -397,33 +375,68 @@ def _is_policy_step(name):
     return "OBL" in name or "IPPO" in name
 
 
-def _training_command(step):
+def _stage_action(path, resume):
+    """Decide which training command belongs to a pipeline stage.
+
+    Args:
+        path: Stable run directory of the stage.
+        resume: Whether the pipeline should continue prior work.
+
+    Returns:
+        RUN for a new stage, RESUME after interruption, or SKIP after completion.
+
+    Raises:
+        ValueError: A managed stage lost its metadata or a completed model export.
+    """
+    # Inference weights may appear before the final training update.
+    recovery = Path(path) / "recovery"
+    if not resume:
+        return "RUN"
+    if not (recovery / "run.json").is_file():
+        # Older stages recorded completion only by exporting their weights.
+        if not has_checkpoint(path):
+            return "RUN"
+        if recovery.exists():
+            raise ValueError(f"Missing recovery metadata for existing model at {path}")
+        return "SKIP"
+    if not (recovery / "complete").is_file():
+        return "RESUME"
+    if not has_checkpoint(path):
+        raise ValueError(f"Completed pipeline stage has no model export at {path}")
+    return "SKIP"
+
+
+def _training_command(step, resume):
     """Build the current training command from a frozen step.
 
     Args:
         step: Pipeline step with frozen config and destination paths.
+        resume: Whether to restore this stage from its run directory.
 
     Returns:
         Argument vector for the training subprocess.
     """
     # Keep the launch target separate so namespace activation changes one prefix.
     entrypoint = ["-m", "rl.training.train"]
+    if resume:
+        return [sys.executable, *entrypoint, "--resume", step["save_path"]]
     return [sys.executable, *entrypoint, "--config-file", step["config_file"]]
 
 
-def run_step(step, gpu, dry_run):
+def run_step(step, gpu, dry_run, *, resume=False):
     """Run one training step with its frozen configuration.
 
     Args:
         step: Pipeline step with frozen config and destination paths.
         gpu: CUDA device selection, or None to inherit the environment.
         dry_run: Whether to print commands without launching them.
+        resume: Whether the stage has a previous interrupted allocation.
 
     Returns:
         None. Exits with the training process status on failure.
     """
     # Keep device selection local to the training subprocess environment.
-    cmd = _training_command(step)
+    cmd = _training_command(step, resume)
     env = dict(os.environ)
     if gpu is not None:
         env["CUDA_VISIBLE_DEVICES"] = gpu
@@ -437,7 +450,7 @@ def run_step(step, gpu, dry_run):
     print(f"{'='*60}")
 
     if dry_run:
-        print("  [dry-run] skipping.")
+        print(f"  [dry-run] {' '.join(cmd)}")
         return
 
     # A failed training stage stops dependent stages from consuming its output.
@@ -548,19 +561,6 @@ def _prepare_run_config(cfg):
     for section in ("bm", "obl"):
         cfg[section].setdefault("overrides", {})["PIPELINE_RUN"] = run_name
 
-    # Inject top-level keys as defaults for both sections (section-level overrides take precedence)
-    for top_key, override_key in [
-        ("conventions",    "CONVENTIONS"),
-        ("verifier_type",  "VERIFIER_TYPE"),
-        ("wandb_project",  "WANDB_PROJECT"),
-        ("rnn",            "RNN"),
-        ("num_rnn_layers", "NUM_RNN_LAYERS"),
-        ("debug",          "DEBUG"),
-    ]:
-        if top_key in cfg:
-            for section in ("bm", "obl"):
-                cfg[section]["overrides"].setdefault(override_key, cfg[top_key])
-
     return config_dir
 
 
@@ -580,16 +580,24 @@ def _execute_steps(args, steps_to_run, resume, proxy_eval, proxy_eval_rollouts):
     print(f"\nPipeline: {args.config}")
     print(f"Steps ({len(steps_to_run)} remaining):")
     for step in steps_to_run:
-        skip = resume and has_checkpoint(step["save_path"])
-        suffix = "  [+proxy_eval]" if proxy_eval and _is_policy_step(step["name"]) else ""
-        print(f"  {'SKIP' if skip else 'RUN ':4s}  {step['name']:30s}  {step['save_path']}{suffix}")
+        action = _stage_action(step["save_path"], resume)
+        suffix = (
+            "  [+proxy_eval]" if proxy_eval and _is_policy_step(step["name"]) else ""
+        )
+        print(f"  {action:6s}  {step['name']:30s}  {step['save_path']}{suffix}")
 
     # Recheck checkpoints before launch and evaluate only newly run policy steps.
     for step in steps_to_run:
-        if resume and has_checkpoint(step["save_path"]):
-            print(f"\nSkipping {step['name']} (checkpoint exists).")
+        action = _stage_action(step["save_path"], resume)
+        if action == "SKIP":
+            print(f"\nSkipping {step['name']} (training complete).")
             continue
-        run_step(step, args.gpu, args.dry_run)
+        run_step(step, args.gpu, args.dry_run, resume=action == "RESUME")
+
+        # A planned timeout also exits cleanly. Its exports are still provisional.
+        if not args.dry_run and _stage_action(step["save_path"], True) == "RESUME":
+            print(f"Pipeline paused during {step['name']}.")
+            return
         if proxy_eval and _is_policy_step(step["name"]):
             run_proxy_eval(step, args.gpu, args.dry_run, proxy_eval_rollouts)
 
@@ -611,7 +619,8 @@ def main():
 
     print(f"Composing and freezing all step configs...")
     steps = build_steps(cfg, config_dir)
-    freeze_configs(steps)
+    resume = cfg.get("resume", False)
+    freeze_configs(steps, resume=resume)
 
     # Determine start point
     start_level = cfg.get("start_level", 0)
@@ -619,14 +628,10 @@ def main():
     bm_label = cfg["bm"]["label"]
     obl_label = cfg["obl"]["label"]
 
-    if cfg["bm"].get("r_mix_grid_search"):
-        start_idx = 0  # grid search steps are independent; always run all
-    else:
-        start_idx = find_start_idx(steps, start_level, start_type, bm_label, obl_label)
+    start_idx = find_start_idx(steps, start_level, start_type, bm_label, obl_label)
     validate_prerequisites(steps, start_idx)
 
     steps_to_run = steps[start_idx:]
-    resume = cfg.get("resume", False)
     proxy_eval = args.proxy_eval or cfg.get("proxy_eval", False)
     proxy_eval_rollouts = args.proxy_eval_rollouts or cfg.get("proxy_eval_num_rollouts")
 

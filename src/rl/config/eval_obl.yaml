@@ -10,6 +10,7 @@ defaults:
 # Convention Parameters
 "VERIFIER_TYPE": "legacy-h-group-flat"
 "CONVENTIONS": ["chop"]
+"CONV_PI_INJECTION": ["None"]
 
 # Debug
 "DEBUG_EVAL": False

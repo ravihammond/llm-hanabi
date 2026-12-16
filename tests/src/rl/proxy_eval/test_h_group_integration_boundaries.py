@@ -4,25 +4,27 @@ from __future__ import annotations
 
 import jax
 import jaxmarl
+import pytest
 from jaxmarl.wrappers.baselines import LogWrapper
 
 from rl.proxy_eval import sample_crossplay
 
 
-def test_proxy_evaluation_uses_raw_authority_inside_log_wrapper() -> None:
-    """H-Group checkpoints evaluate without an HSM wrapper or metric route.
+@pytest.mark.parametrize("mode", ["none", "h-group"])
+def test_proxy_evaluation_uses_raw_authority_inside_log_wrapper(mode: str) -> None:
+    """Plain and HSM checkpoints both evaluate directly on game authority.
 
-    Returns:
-        None.
+    Args:
+        mode: Training mode selected by the checkpoint.
     """
 
-    # Ask the public wrapper factory for H-Group evaluation, then inspect its reset state.
+    # Check the configured wrapper and the state it exposes after a real reset.
     authority = jaxmarl.make("hanabi", num_agents=2)
     wrapped, has_convention_wrapper, labels = (
         sample_crossplay.maybe_wrap_env_with_conventions(
             authority,
             {
-                "VERIFIER_TYPE": "h-group",
+                "VERIFIER_TYPE": mode,
                 "HSM_ENABLE_MCVP": False,
                 "ENV_KWARGS": {"num_agents": 2},
             },

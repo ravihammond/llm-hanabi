@@ -47,10 +47,22 @@ class HanabiLiveGamesDataloader:
         Returns:
             _BatchIter: An iterator that yields batches of game data.
         """
-        # Advance the epoch key before the iterator derives its permutation.
-        if self.shuffle_key is not None:
+        # Ordinary iteration always starts a fresh epoch.
+        return self.iter_from(0)
+
+    def iter_from(self, completed_batches: int) -> Iterator[_Games]:
+        """Start a new epoch or continue its current permutation.
+
+        Args:
+            completed_batches: Number of batches already consumed this epoch.
+
+        Returns:
+            Iterator beginning at the first unconsumed game.
+        """
+        # A saved mid-epoch key already selected this epoch's permutation.
+        if completed_batches == 0 and self.shuffle_key is not None:
             self.shuffle_key, _ = jax.random.split(self.shuffle_key)
-        return _BatchIter(self)
+        return _BatchIter(self, completed_batches)
 
     def __len__(self):
         """
@@ -72,19 +84,21 @@ class _BatchIter(Iterator):
     An iterator class for yielding batches of game data from the HanabiLiveGamesDataloader.
     """
 
-    def __init__(self, loader: HanabiLiveGamesDataloader):
+    def __init__(self, loader: HanabiLiveGamesDataloader, completed_batches: int):
         """
         Initialize the _BatchIter.
 
         Args:
             loader (HanabiLiveGamesDataloader): The data loader to iterate over.
+            completed_batches: Batch offset within this permutation.
 
         Returns:
             None.
         """
+        # Jump directly to the next game so skipped games never draw augmentation keys.
         self._loader: HanabiLiveGamesDataloader = loader
         self._dataset: HanabiLiveGamesDataset = loader.dataset
-        self._current: int = 0
+        self._current = completed_batches * loader.batch_size
         self._batch_size = self._loader.batch_size
 
         # If key is not available, we will not shuffle the data.

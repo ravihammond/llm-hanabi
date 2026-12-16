@@ -40,9 +40,9 @@ def _prepare_batched_models(checkpoint_dir, seed_files, proxy_eval_dir):
     env_kwargs = model_cfg.get("ENV_KWARGS", {})
     base_env = jaxmarl.make(model_cfg.get("ENV_NAME", "hanabi"), **env_kwargs)
 
-    # Wrap with conventions (null out R_MIX — we only need metrics, not reward shaping)
-    model_cfg["R_MIX"] = None
-    base_env, has_conv_wrapper, convention_strs = maybe_wrap_env_with_conventions(base_env, model_cfg)
+    # Historical checkpoints can contain shaping weights. Score only game rewards.
+    model_cfg.pop("R_MIX", None)
+    base_env, _, convention_strs = maybe_wrap_env_with_conventions(base_env, model_cfg)
     num_verifiers = len(convention_strs) if convention_strs else 0
     env = LogWrapper(base_env)
 

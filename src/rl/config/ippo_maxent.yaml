@@ -6,21 +6,6 @@ defaults:
 "TOTAL_TIMESTEPS": 1e10
 "ENT_COEF": 0.05
 
-# Convention Parameters
-"VERIFIER_TYPE": "legacy-h-group-flat"
-"CONVENTIONS": [
-  "play",
-  "critical_save",
-  "gtp",
-  "chop",
-  "2save",
-  "5save"
-]
-"R_MIX": false  # auto-expands to [(0.0, 0.0, 0.0)] * len(CONVENTIONS); override in pipeline config
-"CONV_PI_INJECTION": false  # auto-expands to ["None"] * len(CONVENTIONS)
-"CONV_ACTION_LOSS_MASKS": false  # auto-expands to ["None"] * len(CONVENTIONS)
-"CONV_ACTION_MASKING_COEF": 0.0
-
 # Logging Parameters
 "LOG_INTERVAL": 1000
 "WANDB_MODE": "online"

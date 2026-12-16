@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
 
+import pytest
+import yaml
 
 from rl.evaluation import eval_folder
 
@@ -104,6 +108,69 @@ def test_load_eval_config_uses_folder_config_and_normalizes_masks() -> None:
     assert config["ACTOR_CRITIC_FOLDER"] == str(FIXTURE_CHECKPOINT_DIR)
     assert config["GREEDY_EVAL"] is True
     assert config["CONV_PI_INJECTION"] == ["None"]
+
+
+@pytest.mark.jax
+def test_plain_checkpoint_scores_self_play_and_cross_play(tmp_path: Path) -> None:
+    """Score plain policies without supplying any historical convention settings.
+
+    Args:
+        tmp_path: Temporary directory for the selected configuration.
+    """
+
+    # Reuse the saved networks and describe their architecture as a plain checkpoint.
+    config = yaml.safe_load((FIXTURE_CHECKPOINT_DIR / "config.yaml").read_text())
+    config.pop("CONVENTIONS")
+    config.pop("CONV_PI_INJECTION")
+    config["VERIFIER_TYPE"] = "none"
+    config_path = tmp_path / "plain.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+
+    # Two models produce two self-play scores and both cross-play seat orders.
+    (summary,) = eval_folder.run_folder_eval(
+        FIXTURE_CHECKPOINT_DIR,
+        config_path=config_path,
+        all_models=True,
+        num_games=1,
+    )
+    assert len(summary.sp_scores) == len(summary.xp_scores) == 2
+    assert all(0 <= score <= 25 for score in summary.sp_scores + summary.xp_scores)
+
+
+@pytest.mark.jax
+def test_standalone_scoring_runs_without_convention_implementations(tmp_path: Path) -> None:
+    """Score an HSM-trained checkpoint with only the game and model installed.
+
+    Args:
+        tmp_path: Temporary destination for the evaluation plots.
+    """
+
+    # Start a fresh interpreter so previous test imports cannot hide dependencies.
+    script = """
+import os
+import sys
+from pathlib import Path
+
+sys.modules["rl.conventions"] = None
+from rl.evaluation.eval import evaluate
+from rl.evaluation.eval_folder import load_eval_config
+
+os.chdir(sys.argv[1])
+config = load_eval_config(Path(sys.argv[2]), None)
+config.pop("CONVENTIONS")
+config.pop("CONV_PI_INJECTION")
+config.update(VERIFIER_TYPE="h-group", NUM_ENVS=1, EVAL_NUM_GAMES=1,
+              EVAL_POLICY=True, EVAL_BELIEF_MODEL=True)
+evaluate(config)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(FIXTURE_CHECKPOINT_DIR)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("[eval] Joint policies") == 1
+    assert "Avg SP:" in result.stdout and "Avg XP:" in result.stdout
 
 
 def test_print_summary_fallback_score_lists_include_sem(capsys) -> None:

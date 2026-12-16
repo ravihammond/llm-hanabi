@@ -133,8 +133,7 @@ def _crossplay_command(pol1_cfg, pol2_cfg, num_rollouts):
     Returns:
         Argument vector preserving config paths and evaluation defaults.
     """
-    conv_cfg = str(PROXY_EVAL_DIR / "eval_configs/conv.yaml")
-    # The launch prefix remains separate from caller-provided config arguments.
+    # Let each checkpoint supply its own policy settings when scoring the pair.
     entrypoint = ["-m", "rl.proxy_eval.sample_crossplay"]
     cmd = [
         sys.executable, *entrypoint,
@@ -143,8 +142,6 @@ def _crossplay_command(pol1_cfg, pol2_cfg, num_rollouts):
         "--seed",         "0",
         "--use_jit",      "1",
         "--eval_mode",    "greedy",
-        "--convention_metrics",
-        "--convention_cfg", conv_cfg,
         "--pol1_cfg",     pol1_cfg,
         "--pol2_cfg",     pol2_cfg,
     ]

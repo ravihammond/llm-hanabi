@@ -896,7 +896,7 @@ def _unrelated_workflow_roots(train_root):
         "training-triggered": (
             _WorkflowRoot(train_root / "pipelines" / "pipeline_train.py", "run_proxy_eval"),
             _WorkflowRoot(train_root / "training" / "training_evaluation.py", "log_eval_policy_metrics"),
-            _WorkflowRoot(train_root / "training" / "training_evaluation.py", "log_eval_bm_metrics"),
+            _WorkflowRoot(train_root / "training" / "training_evaluation.py", "log_policy_scores"),
         ),
         "normal-live": (
             _WorkflowRoot(REPO_ROOT / "src" / "hanabi_live" / "cli.py"),

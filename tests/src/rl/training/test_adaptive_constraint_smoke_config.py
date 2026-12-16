@@ -29,15 +29,17 @@ from rl.conventions.base import BaseConventionRewardWrapper
 from rl.conventions.resolved import ResolvedConventionClassifier
 from rl.conventions.utils import get_verifier
 from rl.envs.wrappers import ConventionRewardLogWrapper
-from rl.training import training_evaluation, training_loop, training_update
+from rl.evaluation import belief_evaluation
+from rl.training import training_loop, training_update
 
 train = importlib.import_module("rl.training.train")
 
 
-def _compose_constrained_ippo_config(**overrides):
+def _compose_constrained_ippo_config(experiment="ippo_maxent_adaptive_constraint", **overrides):
     """Compose the existing constrained IPPO experiment through Hydra.
 
     Args:
+        experiment: Historical wrapper fixture or current HSM training preset.
         **overrides: Configuration fields changed by the current scenario.
 
     Returns:
@@ -51,7 +53,7 @@ def _compose_constrained_ippo_config(**overrides):
         config_dir=str(TRAIN_SRC / "config"),
     ):
         cfg = compose(
-            config_name="ippo_maxent_adaptive_constraint",
+            config_name=experiment,
             overrides=hydra_overrides,
         )
     return OmegaConf.to_container(cfg, resolve=True)
@@ -68,6 +70,7 @@ def _compose_tiny_training_config(**overrides):
 
     # Keep the production settings while reducing rollout and network sizes for the smoke check.
     config = _compose_constrained_ippo_config(
+        experiment="ippo_maxent_hsm_rcpo",
         NUM_ENVS=1,
         NUM_STEPS=3,
         TOTAL_TIMESTEPS=3,
@@ -162,21 +165,8 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     config.update(NUM_ENVS=2, NUM_STEPS=2, TOTAL_TIMESTEPS=4)
     config["ENV_KWARGS"] = {"num_agents": num_players}
-    for field in (
-        "CONVENTIONS",
-        "R_MIX",
-        "CONV_BELIEF_INJECTION",
-        "CONV_AWARE_OBS",
-        "CONV_AWARE_BELIEF_MODEL",
-        "CONV_WEIGHT",
-        "CONV_PI_INJECTION",
-        "CONV_ACTION_LOSS_MASKS",
-        "CONV_ACTION_MASKING_COEF",
-    ):
-        config.pop(field, None)
-    config["VERIFIER_TYPE"] = "h-group"
     logged = []
-    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+    monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
 
     out = train.make_train(
@@ -217,28 +207,15 @@ def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) ->
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     config["XP_LOGGING"] = True
-    for field in (
-        "CONVENTIONS",
-        "R_MIX",
-        "CONV_BELIEF_INJECTION",
-        "CONV_AWARE_OBS",
-        "CONV_AWARE_BELIEF_MODEL",
-        "CONV_WEIGHT",
-        "CONV_PI_INJECTION",
-        "CONV_ACTION_LOSS_MASKS",
-        "CONV_ACTION_MASKING_COEF",
-    ):
-        config.pop(field, None)
     config.update(
         {
-            "VERIFIER_TYPE": "h-group",
             "EVAL_NUM_GAMES": 1,
         }
     )
     logged: list[dict] = []
     monkeypatch.setattr(training_update, "log_global_metrics", lambda *args: None)
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+    monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
 
     train.make_train(
         config,
@@ -263,21 +240,8 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
     # Guard the legacy belief callback and check the existing HSM scheduling branch.
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
-    for field in (
-        "CONVENTIONS",
-        "R_MIX",
-        "CONV_BELIEF_INJECTION",
-        "CONV_AWARE_OBS",
-        "CONV_AWARE_BELIEF_MODEL",
-        "CONV_WEIGHT",
-        "CONV_PI_INJECTION",
-        "CONV_ACTION_LOSS_MASKS",
-        "CONV_ACTION_MASKING_COEF",
-    ):
-        config.pop(field, None)
     config.update(
         {
-            "VERIFIER_TYPE": "h-group",
             "TRAIN_POLICY": False,
             "TRAIN_BELIEF_MODEL": True,
             "BM_NUM_STEPS": 3,
@@ -297,10 +261,10 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
         raise AssertionError("HSM training scheduled belief-model evaluation")
 
     monkeypatch.setattr(
-        training_evaluation, "evaluate_belief_models", reject_belief_evaluation
+        belief_evaluation, "evaluate_belief_models", reject_belief_evaluation
     )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wandb.log", lambda *args, **kwargs: None)
 
     result = train.make_train(
         config,
@@ -466,7 +430,7 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
 
 
 def _capture_cost_call(
-    calls, controller, reward_shape, raw_cost, actor, opportunity, done, advantages
+    calls, controller, reward_shape, raw_cost, actor, done, advantages
 ) -> None:
     """Record cost-target inputs and outputs from the compiled update.
 
@@ -476,7 +440,6 @@ def _capture_cost_call(
         reward_shape: Shape of the reward advantages passed to the production update.
         raw_cost: Recorded explicit violation costs.
         actor: Mask identifying each acting player row.
-        opportunity: Mask identifying resolved convention opportunities.
         done: Episode completion flags before each recorded transition.
         advantages: Advantages returned by the observed production calculation.
     """
@@ -486,7 +449,6 @@ def _capture_cost_call(
         {
             "raw_cost": np.asarray(raw_cost),
             "is_acting_player": np.asarray(actor),
-            "resolved_opportunity": np.asarray(opportunity),
             "pre_transition_done": np.asarray(done),
             "cost_advantages": np.asarray(advantages),
             "raw_cost_shape": raw_cost.shape,
@@ -505,7 +467,7 @@ def _spy_cost_advantages(
     Args:
         calls: Host-side collection of observed production calls.
         original: Original production helper called by the observer.
-        info: Wrapper metrics supplied to the cost calculation.
+        info: Acting-player HSM feedback supplied to the cost calculation.
         pre_transition_done: Episode completion flags before each transition.
         reward_advantages: Reward advantages supplied to the actor update.
         config: Composed training configuration for this scenario.
@@ -526,9 +488,8 @@ def _spy_cost_advantages(
     )
     jax.debug.callback(
         callback,
-        info["raw_explicit_violation_cost"],
+        info["hsm_violation"],
         info["is_acting_player"],
-        info["resolved_opportunity"],
         pre_transition_done,
         advantages,
     )
@@ -602,13 +563,11 @@ def _expected_constraint_facts(config, cost_call):
     raw_cost = cost_call["raw_cost"]
     actor = cost_call["is_acting_player"].astype(bool)
     done = cost_call["pre_transition_done"].astype(bool)
-    opportunity = cost_call["resolved_opportunity"].astype(bool)
     active = actor & ~done
-    totals = (
-        float(active.sum()),
-        float((active & opportunity).sum()),
-        float((active * raw_cost).sum()),
-    )
+    # The HSM reports feedback on each real action, so every decision counts.
+    decisions = float(active.sum())
+    assert not raw_cost[~actor].any()
+    totals = (decisions, decisions, float((active * raw_cost).sum()))
     adaptive = adaptive_constraint_config(config)
     selected = max(
         totals[2] / (adaptive.alpha_global * totals[0] + adaptive.eps),
@@ -734,14 +693,13 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
         "normalize_and_combine_actor_advantages",
         partial(_spy_actor_advantages, actor_calls, original_actor),
     )
-    monkeypatch.setattr(training_update, "log_convention_metrics", lambda *args: None)
     monkeypatch.setattr(
         training_update,
         "log_global_metrics",
         lambda value, *args: metrics.append(value),
     )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wandb.log", lambda *args, **kwargs: None)
     with jax.disable_jit(False):
         output = train.make_train(
             config, run_name="adaptive-smoke", wandb_run_name="adaptive-smoke"

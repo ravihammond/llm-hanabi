@@ -1,15 +1,18 @@
-"""Legacy HDR PPO and frozen-policy update phases."""
+"""HDR PPO and frozen-policy update phases."""
 
-import jax
-import jax.numpy as jnp
 import distrax
-from rl.training.training_metrics import log_convention_metrics, log_global_metrics
+import jax
+from rl.training.recovery import advance_updates
+import jax.numpy as jnp
+
 from rl.constraints.adaptive import (
     compute_training_cost_advantages,
     normalize_and_combine_actor_advantages,
     update_adaptive_constraints_from_rollout,
 )
-from rl.training.hdr.ippo_hdr_rollout import build_environment_step, build_target_calculation
+from rl.training.hdr.ippo_hdr_rollout import build_environment_step
+from rl.training.training_metrics import log_global_metrics
+from rl.training.training_update import compute_targets
 
 
 def compute_value_loss(config, critic_mask_TM, targets_TM, traj_batch_TM_, value_TM):
@@ -26,9 +29,9 @@ def compute_value_loss(config, critic_mask_TM, targets_TM, traj_batch_TM_, value
         The masked scalar value loss.
     """
     # Compare unclipped and clipped predictions before averaging the larger error.
-    value_pred_clipped_TM = traj_batch_TM_.value + (value_TM - traj_batch_TM_.value).clip(
-        -config["CLIP_EPS"], config["CLIP_EPS"]
-    )
+    value_pred_clipped_TM = traj_batch_TM_.value + (
+        value_TM - traj_batch_TM_.value
+    ).clip(-config["CLIP_EPS"], config["CLIP_EPS"])
     value_losses_TM = jnp.square(value_TM - targets_TM)
     value_losses_clipped_TM = jnp.square(value_pred_clipped_TM - targets_TM)
     value_losses_TM = jnp.maximum(value_losses_TM, value_losses_clipped_TM)
@@ -38,7 +41,13 @@ def compute_value_loss(config, critic_mask_TM, targets_TM, traj_batch_TM_, value
 
 
 def compute_actor_loss(
-    actor_mask_TM, config, controller_state, cost_advantages_TM, gae_TM, log_prob_TM, traj_batch_TM_
+    actor_mask_TM,
+    config,
+    controller_state,
+    cost_advantages_TM,
+    gae_TM,
+    log_prob_TM,
+    traj_batch_TM_,
 ):
     """Compute the clipped actor objective with constraint advantages.
 
@@ -58,39 +67,21 @@ def compute_actor_loss(
     logratio_TM = log_prob_TM - traj_batch_TM_.log_prob
     ratio_TM = jnp.exp(logratio_TM)
     actor_advantages_TM = normalize_and_combine_actor_advantages(
-        gae_TM, actor_mask_TM, cost_advantages_TM, controller_state.lagrange_multiplier, config
+        gae_TM,
+        actor_mask_TM,
+        cost_advantages_TM,
+        controller_state.lagrange_multiplier,
+        config,
     )
     actor_losses_TM = ratio_TM * actor_advantages_TM
     actor_losses_clipped_TM = (
-        jnp.clip(ratio_TM, 1.0 - config["CLIP_EPS"], 1.0 + config["CLIP_EPS"]) * actor_advantages_TM
+        jnp.clip(ratio_TM, 1.0 - config["CLIP_EPS"], 1.0 + config["CLIP_EPS"])
+        * actor_advantages_TM
     )
     actor_losses_TM = -jnp.minimum(actor_losses_TM, actor_losses_clipped_TM)
     actor_loss = (actor_mask_TM * actor_losses_TM).sum() / actor_mask_TM.sum()
 
     return (ratio_TM, actor_loss)
-
-
-def compute_convention_mask_loss(action_logits_TMA, actor_mask_TM, traj_batch_TM_):
-    """Measure probability assigned outside convention action masks.
-
-    Args:
-        action_logits_TMA: Time-major actor logits over minibatch actions.
-        actor_mask_TM: Time-major mask of minibatch actors with genuine action choices.
-        traj_batch_TM_: Time-major rollout fields selected for one minibatch.
-
-    Returns:
-        The masked convention-action penalty.
-    """
-    # Sum disallowed action probability before averaging across acting players.
-    conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
-    not_conv_action_idxs_TMA = 1.0 - conv_action_idxs_TMA
-    prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
-    prob_not_conv_action_TM = (prob_TMA * not_conv_action_idxs_TMA).sum(axis=-1)
-    conv_action_masking_loss = (actor_mask_TM * prob_not_conv_action_TM).sum() / (
-        actor_mask_TM.sum() + 1e-08
-    )
-
-    return conv_action_masking_loss
 
 
 def compute_frozen_policy_kl(
@@ -126,16 +117,15 @@ def compute_frozen_policy_kl(
 
 
 def combine_policy_losses(
-    actor_loss, actor_mask_TM, bc_kl_loss_TM, config, conv_action_masking_loss, pi_TMA_, value_loss
+    actor_loss, actor_mask_TM, bc_kl_loss_TM, config, pi_TMA_, value_loss
 ):
-    """Combine actor, critic, entropy, convention, and cloning losses.
+    """Combine actor, critic, entropy, and cloning losses.
 
     Args:
         actor_loss: Masked clipped actor objective.
         actor_mask_TM: Time-major mask of minibatch actors with genuine action choices.
         bc_kl_loss_TM: Time-major KL divergence from the frozen cloning policy.
         config: Mutable training and network configuration.
-        conv_action_masking_loss: Mean probability assigned outside convention masks.
         pi_TMA_: Time-major categorical policy over minibatch actions.
         value_loss: Masked clipped critic objective.
 
@@ -146,10 +136,7 @@ def combine_policy_losses(
     entropy = (actor_mask_TM * pi_TMA_.entropy()).sum() / actor_mask_TM.sum()
     bc_kl_loss = (actor_mask_TM * bc_kl_loss_TM).sum() / actor_mask_TM.sum()
     ippo_loss = (
-        actor_loss
-        + config["VF_COEF"] * value_loss
-        - config["ENT_COEF"] * entropy
-        + config["CONV_ACTION_MASKING_COEF"] * conv_action_masking_loss
+        actor_loss + config["VF_COEF"] * value_loss - config["ENT_COEF"] * entropy
     )
     total_loss = config["KL_COEF"] * bc_kl_loss + (1 - config["KL_COEF"]) * ippo_loss
 
@@ -166,7 +153,7 @@ def evaluate_actor_policy(init_hidden_state_LMW_, params, train_state, traj_batc
         traj_batch_TM_: Time-major rollout fields selected for one minibatch.
 
     Returns:
-        Actor and critic masks, logits, values, distribution, and action log probabilities.
+        Actor and critic masks, values, distribution, and action log probabilities.
     """
     # Mark genuine action choices, then replay the actor from its saved recurrent carry.
     actor_mask_TM = 1 < traj_batch_TM_.avail_actions.sum(axis=-1)
@@ -184,12 +171,19 @@ def evaluate_actor_policy(init_hidden_state_LMW_, params, train_state, traj_batc
     pi_TMA_ = distrax.Categorical(action_logits_TMA)
     log_prob_TM = pi_TMA_.log_prob(traj_batch_TM_.action)
 
-    return (actor_mask_TM, critic_mask_TM, action_logits_TMA, value_TM, pi_TMA_, log_prob_TM)
+    return (actor_mask_TM, critic_mask_TM, value_TM, pi_TMA_, log_prob_TM)
 
 
 def build_loss_function(
-    bc_params, config, controller_state, cost_advantages_TM, gae_TM,
-    init_hidden_state_LMW_, targets_TM, train_state, traj_batch_TM_,
+    bc_params,
+    config,
+    controller_state,
+    cost_advantages_TM,
+    gae_TM,
+    init_hidden_state_LMW_,
+    targets_TM,
+    train_state,
+    traj_batch_TM_,
 ):
     """Bind the minibatch and controller state for differentiation.
 
@@ -207,6 +201,7 @@ def build_loss_function(
     Returns:
         A parameter-only loss function with the existing auxiliary metrics.
     """
+
     # Capture the rollout arrays without adding a JAX transformation.
     def _loss_fn(params):
         """Evaluate the differentiable HDR objective for one parameter tree.
@@ -215,17 +210,19 @@ def build_loss_function(
             params: Actor parameter tree being differentiated.
 
         Returns:
-            Total loss and the existing seven auxiliary loss metrics.
+            Total loss and the six auxiliary loss metrics.
         """
         # Replay the actor and frozen partner before combining their loss terms.
-        actor_mask_TM, critic_mask_TM, action_logits_TMA, value_TM, pi_TMA_, log_prob_TM = (
-            evaluate_actor_policy(init_hidden_state_LMW_, params, train_state, traj_batch_TM_)
+        actor_mask_TM, critic_mask_TM, value_TM, pi_TMA_, log_prob_TM = (
+            evaluate_actor_policy(
+                init_hidden_state_LMW_, params, train_state, traj_batch_TM_
+            )
         )
         bc_kl_loss_TM = compute_frozen_policy_kl(
             bc_params, init_hidden_state_LMW_, pi_TMA_, train_state, traj_batch_TM_
         )
 
-        # Apply the unchanged value, actor, and convention penalties in order.
+        # Compute the PPO terms from the policy and the rollout advantages.
         value_loss = compute_value_loss(
             config, critic_mask_TM, targets_TM, traj_batch_TM_, value_TM
         )
@@ -238,9 +235,6 @@ def build_loss_function(
             log_prob_TM,
             traj_batch_TM_,
         )
-        conv_action_masking_loss = compute_convention_mask_loss(
-            action_logits_TMA, actor_mask_TM, traj_batch_TM_
-        )
 
         # Mix the objective terms before collecting the existing diagnostic tuple.
         entropy, bc_kl_loss, total_loss = combine_policy_losses(
@@ -248,7 +242,6 @@ def build_loss_function(
             actor_mask_TM,
             bc_kl_loss_TM,
             config,
-            conv_action_masking_loss,
             pi_TMA_,
             value_loss,
         )
@@ -259,8 +252,7 @@ def build_loss_function(
 
         return (
             total_loss,
-            (value_loss, actor_loss, entropy, clip_frac, ratio,
-             conv_action_masking_loss, bc_kl_loss),
+            (value_loss, actor_loss, entropy, clip_frac, ratio, bc_kl_loss),
         )
 
     return _loss_fn
@@ -277,6 +269,7 @@ def build_minibatch_update(bc_params, config, controller_state):
     Returns:
         The existing train-state and loss scan body.
     """
+
     # Keep the gradient calculation inside the minibatch scan body.
     def _update_minbatch(train_state, batch_info):
         """Apply one minibatch gradient update.
@@ -289,7 +282,13 @@ def build_minibatch_update(bc_params, config, controller_state):
             Updated train state and the loss with its auxiliary values.
         """
         # Unpack the shuffled batch before differentiating the bound objective.
-        init_hidden_state_LMW_, traj_batch_TM_, gae_TM, cost_advantages_TM, targets_TM = batch_info
+        (
+            init_hidden_state_LMW_,
+            traj_batch_TM_,
+            gae_TM,
+            cost_advantages_TM,
+            targets_TM,
+        ) = batch_info
         _loss_fn = build_loss_function(
             bc_params,
             config,
@@ -321,6 +320,7 @@ def build_epoch_update(bc_params, config, controller_state):
     Returns:
         An epoch scan body returning the updated epoch state and losses.
     """
+
     # Build each minibatch callback within the original epoch boundary.
     def _update_epoch(update_state, unused):
         """Shuffle actor lanes and scan the configured minibatches.
@@ -344,18 +344,28 @@ def build_epoch_update(bc_params, config, controller_state):
             rng,
         ) = update_state
         rng, _rng = jax.random.split(rng)
-        batch = (init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB)
+        batch = (
+            init_hidden_state_LBW_,
+            traj_batch_TB_,
+            gae_TB,
+            cost_advantages_TB,
+            targets_TB,
+        )
         permutation = jax.random.permutation(_rng, config["NUM_ACTORS"])
         shuffled_batch = jax.tree.map(lambda x: jnp.take(x, permutation, axis=1), batch)
         minibatches = jax.tree.map(
             lambda x: jnp.swapaxes(
-                jnp.reshape(x, [x.shape[0], config["NUM_MINIBATCHES"], -1] + list(x.shape[2:])),
+                jnp.reshape(
+                    x, [x.shape[0], config["NUM_MINIBATCHES"], -1] + list(x.shape[2:])
+                ),
                 1,
                 0,
             ),
             shuffled_batch,
         )
-        train_state, total_loss = jax.lax.scan(_update_minbatch, train_state, minibatches)
+        train_state, total_loss = jax.lax.scan(
+            _update_minbatch, train_state, minibatches
+        )
         update_state = (
             train_state,
             init_hidden_state_LBW_,
@@ -373,8 +383,6 @@ def build_epoch_update(bc_params, config, controller_state):
 
 def log_update_metrics(
     constraint_metrics,
-    convention_reward,
-    env_reward,
     loss_info,
     process_id,
     traj_batch_TB_,
@@ -384,8 +392,6 @@ def log_update_metrics(
 
     Args:
         constraint_metrics: Metrics emitted by the adaptive controller update.
-        convention_reward: Mean convention reward for the collected rollout.
-        env_reward: Mean environment reward for the collected rollout.
         loss_info: Stacked epoch and minibatch loss outputs.
         process_id: Device index used for metric names.
         traj_batch_TB_: Time-major rollout fields for all actors.
@@ -406,72 +412,48 @@ def log_update_metrics(
         "entropy": loss_info[1][2],
         "clip_frac": loss_info[1][3],
         "ratio": loss_info[1][4],
-        "conv_action_masking_loss": loss_info[1][5],
-        "bc_kl_loss": loss_info[1][6],
+        "bc_kl_loss": loss_info[1][5],
     }
     jax.experimental.io_callback(
-        log_global_metrics, None, metric, update_steps, env_reward, convention_reward, process_id
-    )
-
-
-def update_rollout_controller(config, controller_state, process_id, traj_batch_TB_):
-    """Log convention evidence and advance adaptive constraints.
-
-    Args:
-        config: Mutable training and network configuration.
-        controller_state: Current adaptive-constraint controller state.
-        process_id: Device index used for metric names.
-        traj_batch_TB_: Time-major rollout fields for all actors.
-
-    Returns:
-        Controller state, constraint metrics, and mean environment and convention rewards.
-    """
-    # Send convention metrics to the host before updating the rollout controller.
-    jax.experimental.io_callback(
-        log_convention_metrics,
+        log_global_metrics,
         None,
-        traj_batch_TB_.info,
+        metric,
+        update_steps,
+        metric_TB_["env_reward"].mean(),
         process_id,
-        jnp.arange(len(config["CONVENTIONS"])),
-    )
-    env_reward = traj_batch_TB_.info["env_reward"].mean()
-    convention_reward = traj_batch_TB_.info["convention_reward"].mean()
-    controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
-        controller_state, traj_batch_TB_.info, traj_batch_TB_.done, config
     )
 
-    return (controller_state, constraint_metrics, env_reward, convention_reward)
 
-
-def compute_rollout_advantages(
-    config,
-    env,
-    last_done_B,
-    last_env_state_E_,
-    last_hidden_state_LBW_,
-    last_obs_EO_,
-    train_state,
-    traj_batch_TB_,
-):
+def compute_rollout_advantages(config, env, runner, traj_batch_TB_):
     """Compute bootstrapped reward and cost advantages.
 
     Args:
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
-        last_done_B: Episode-reset flags after the last collected transition.
-        last_env_state_E_: Batched environment state after the collected rollout.
-        last_hidden_state_LBW_: Recurrent carry after the collected rollout.
-        last_obs_EO_: Observations after the last collected transition.
-        train_state: Current actor parameters, optimizer state, and apply function.
+        runner: Policy, game and recurrent states at the end of the rollout.
         traj_batch_TB_: Time-major rollout fields for all actors.
 
     Returns:
         Value targets, reward advantages, and cost advantages.
     """
     # Bootstrap reward values before applying the existing cost-advantage calculation.
-    _compute_targets = build_target_calculation(config, env, train_state)
-    targets_TB = _compute_targets(
-        last_env_state_E_, last_obs_EO_, last_done_B, last_hidden_state_LBW_, traj_batch_TB_
+    (
+        train_state,
+        last_env_state_E_,
+        _,
+        last_obs_EO_,
+        last_done_B,
+        last_hidden_state_LBW_,
+    ) = runner[:6]
+    targets_TB = compute_targets(
+        config,
+        env,
+        train_state,
+        last_env_state_E_,
+        last_obs_EO_,
+        last_done_B,
+        last_hidden_state_LBW_,
+        traj_batch_TB_,
     )
     gae_TB = targets_TB - traj_batch_TB_.value
     cost_advantages_TB = compute_training_cost_advantages(
@@ -515,12 +497,12 @@ def update_policy_epochs(
     Returns:
         Updated epoch state, stacked losses, and its train state.
     """
-    # Keep the initial recurrent carry paired with the same rollout throughout optimization.
+    # Only the model inputs and targets need to be shuffled for each epoch.
     _update_epoch = build_epoch_update(bc_params, config, controller_state)
     update_state = (
         train_state,
         init_hidden_state_LBW_,
-        traj_batch_TB_,
+        traj_batch_TB_._replace(info=None),
         gae_TB,
         cost_advantages_TB,
         targets_TB,
@@ -534,20 +516,20 @@ def update_policy_epochs(
     return (update_state, loss_info, train_state)
 
 
-def build_update_step(Transition, bc_params, config, env, process_id, verifier):
+def build_update_step(collect_turn, bc_params, config, env, process_id):
     """Bind the environment and frozen policy for one rollout update.
 
     Args:
-        Transition: The unchanged rollout NamedTuple class.
+        collect_turn: Bound rollout function for the selected training mode.
         bc_params: Frozen behavioral-cloning parameter tree.
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
         process_id: Device index used for metric names.
-        verifier: Convention verifier used for action masks.
 
     Returns:
         The update scan body with its original runner-state result.
     """
+
     # Create the rollout callback inside each update as before.
     def _update_step(update_runner_state, unused):
         """Collect a rollout, update the controller, and optimize the actor.
@@ -562,88 +544,79 @@ def build_update_step(Transition, bc_params, config, env, process_id, verifier):
         # Save the initial carry before collecting transitions for this update.
         runner_state, update_steps = update_runner_state
         init_hidden_state_LBW_ = runner_state[-3]
-        _env_step = build_environment_step(Transition, config, env, verifier)
-        predetermined_actions_TB = -jnp.ones((config["NUM_STEPS"], config["NUM_ACTORS"]), dtype=int)
         runner_state, traj_batch_TB_ = jax.lax.scan(
-            _env_step, runner_state, predetermined_actions_TB, config["NUM_STEPS"]
+            collect_turn, runner_state, None, config["NUM_STEPS"]
         )
-        (
-            train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B,
-            last_hidden_state_LBW_, controller_state, rng,
-        ) = runner_state
+        train_state = runner_state[0]
+        controller_state, rng = runner_state[-2:]
 
         # Update feedback from this rollout before computing its advantage targets.
-        controller_state, constraint_metrics, env_reward, convention_reward = (
-            update_rollout_controller(config, controller_state, process_id, traj_batch_TB_)
+        controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
+            controller_state, traj_batch_TB_.info, traj_batch_TB_.done, config
         )
         targets_TB, gae_TB, cost_advantages_TB = compute_rollout_advantages(
-            config,
-            env,
-            last_done_B,
-            last_env_state_E_,
-            last_hidden_state_LBW_,
-            last_obs_EO_,
-            train_state,
-            traj_batch_TB_,
+            config, env, runner_state, traj_batch_TB_
         )
 
         # Reuse the saved initial carry across all optimization epochs.
         update_state, loss_info, train_state = update_policy_epochs(
-            bc_params, config, controller_state, cost_advantages_TB, gae_TB,
-            init_hidden_state_LBW_, rng, targets_TB, train_state, traj_batch_TB_,
+            bc_params,
+            config,
+            controller_state,
+            cost_advantages_TB,
+            gae_TB,
+            init_hidden_state_LBW_,
+            rng,
+            targets_TB,
+            train_state,
+            traj_batch_TB_,
         )
         log_update_metrics(
-            constraint_metrics,
-            convention_reward,
-            env_reward,
-            loss_info,
-            process_id,
-            traj_batch_TB_,
-            update_steps,
+            constraint_metrics, loss_info, process_id, traj_batch_TB_, update_steps
         )
-        rng = update_state[-1]
-        update_steps = update_steps + 1
+        # The rollout owns the finished games and recurrent state. Only the
+        # policy, controller and random stream change during optimization.
         runner_state = (
-            train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B,
-            last_hidden_state_LBW_, controller_state, rng,
+            train_state,
+            *runner_state[1:6],
+            controller_state,
+            update_state[-1],
         )
-
-        return ((runner_state, update_steps), None)
+        return (runner_state, update_steps + 1), None
 
     return _update_step
 
 
-def build_update_agents(Transition, bc_params, config, env, verifier):
+def build_update_agents(bc_params, config, env, runtime):
     """Build the original JIT-compiled inner training operation.
 
     Args:
-        Transition: The unchanged rollout NamedTuple class.
         bc_params: Frozen behavioral-cloning parameter tree.
         config: Mutable training and network configuration.
         env: Wrapped batched-training environment.
-        verifier: Convention verifier used for action masks.
+        runtime: Selected-action tracker for explicit HSM training.
 
     Returns:
         The JIT-compiled update function.
     """
-    # Keep compilation around the inner update scan rather than its individual phases.
-    @jax.jit
-    def update_agents(update_state, process_id):
+    # Bind the real game step before compiling this device's update scan.
+    collect_turn = build_environment_step(config, env, runtime)
+
+    def update_agents(update_state, process_id, count):
         """Scan the configured inner updates for one device.
 
         Args:
             update_state: Original optimization or inner-loop carry tuple.
             process_id: Device index used for metric names.
+            count: Number of updates before the host checks for a stop.
 
         Returns:
             The final runner state and update count.
         """
         # Bind this device identifier before scanning the original update body.
-        _update_step = build_update_step(Transition, bc_params, config, env, process_id, verifier)
-        update_state, _ = jax.lax.scan(
-            _update_step, update_state, None, config["NUM_UPDATES_PER_INNER_LOOP"]
+        _update_step = build_update_step(
+            collect_turn, bc_params, config, env, process_id
         )
-
-        return update_state
+        return advance_updates(_update_step, update_state, count)
 
     return update_agents
