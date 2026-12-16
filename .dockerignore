@@ -26,8 +26,6 @@ tmp/
 results
 **/models/
 data_output/
-.sandcastle/logs/
-.sandcastle/worktrees/
 artifacts/
 runs/
 

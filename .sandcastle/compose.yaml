@@ -1,9 +1,0 @@
-services:
-  agent:
-    image: sandcastle:llm-hanabi
-    environment:
-      DOCKER_HOST: unix:///run/sandcastle/docker.sock
-      SANDCASTLE_HOST_DOCKER_SOCKET: /run/host-docker.sock
-    volumes:
-      - ${SANDCASTLE_HOST_DOCKER_SOCKET:-/var/run/docker.sock}:/run/host-docker.sock
-    command: ["/usr/local/bin/sandcastle-agent-start"]

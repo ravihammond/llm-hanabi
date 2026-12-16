@@ -18,7 +18,6 @@ outputs/
 runs/
 /core
 /core.*
-.sandcastle.*backup*/
 models/
 # Canonical model source and its mirrored tests are versioned code and fixtures.
 !/src/rl/models/
@@ -85,4 +84,3 @@ COMMIT_HASH
 
 share/
 share.zip
-sandcastle_output*.txt

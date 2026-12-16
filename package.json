@@ -2,24 +2,10 @@
   "name": "llm-hanabi",
   "private": true,
   "scripts": {
-    "postinstall": "patch-package",
     "test": "make test-local",
-    "test:sandcastle": "node --import tsx --test --test-concurrency=1 .sandcastle/main.test.mts .sandcastle/DockerComposeLifecycle.test.ts .sandcastle/docker-compose.test.ts .sandcastle/docker-socket-shim.test.mjs .sandcastle/codex-native-launcher.test.mjs .sandcastle/codex-image.test.mjs .sandcastle/filesystem-lock.test.mts .sandcastle/git-process.test.mts .sandcastle/main-hanabi-live.test.mts .sandcastle/parent-publication.test.mts .sandcastle/reusable-sandbox-stdout.test.mts .sandcastle/sandcastle-agent-keepalive.test.mts .sandcastle/sandcastle-preserve-on-failure.test.mts .sandcastle/submodule-artifact-lifecycle.test.mts .sandcastle/submodule-export-inventory.test.mts .sandcastle/sandcastle-submodule-sync.test.mts .sandcastle/submodule-inventory.test.mts .sandcastle/submodule-integration.test.mts",
-    "typecheck": "uv run python -m compileall -q src tests",
-    "sandcastle": "tsx .sandcastle/main.mts",
-    "sandcastle:build": "docker build --no-cache -t sandcastle:llm-hanabi --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g) -f .sandcastle/Dockerfile .",
-    "sandcastle_hanabi_live": "tsx .sandcastle/main-hanabi-live.mts",
-    "sandcastle:docker-reset": "node .sandcastle/docker-reset.mjs"
+    "typecheck": "uv run python -m compileall -q src tests"
   },
   "devDependencies": {
-    "@ai-hero/sandcastle": "^0.12.0",
-    "@commander-js/extra-typings": "^15.0.0",
-    "commander": "^15.0.0",
-    "patch-package": "^8.0.1",
-    "playwright": "1.49.1",
-    "tsx": "^4.22.3"
-  },
-  "dependencies": {
-    "effect": "^3.21.4"
+    "playwright": "1.49.1"
   }
 }

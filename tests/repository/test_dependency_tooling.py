@@ -1,9 +1,7 @@
-import json
 import re
 import subprocess
 import tomllib
 from pathlib import Path
-
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_TOOL = "po" + "etry"
@@ -40,10 +38,19 @@ def _tracked_files() -> list[Path]:
         REPO_ROOT / path
         for path in subprocess.check_output(
             [
-                "git", "ls-files", "--", ":(top,glob)*",
-                "src/rl", "src/hanabi_live", "src/willflame_interface",
-                "tests", "scripts", "configs", "docs",
-                ".agents", ".codex", ".sandcastle",
+                "git",
+                "ls-files",
+                "--",
+                ":(top,glob)*",
+                "src/rl",
+                "src/hanabi_live",
+                "src/willflame_interface",
+                "tests",
+                "scripts",
+                "configs",
+                "docs",
+                ".agents",
+                ".codex",
             ],
             cwd=REPO_ROOT,
             text=True,
@@ -151,6 +158,7 @@ def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
     packages_by_name = {package["name"]: package for package in lock["package"]}
     root_package = packages_by_name["llm-hanabi"]
+    requirements = root_package["metadata"]["requires-dist"]
     gpu_dependencies = root_package["optional-dependencies"]["gpu"]
     package_names = packages_by_name.keys()
 
@@ -168,17 +176,17 @@ def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
     assert {
         "name": "jax",
         "specifier": "==0.4.33",
-    } in root_package["metadata"]["requires-dist"]
+    } in requirements
     assert {
         "name": "jaxlib",
         "specifier": "==0.4.33",
-    } in root_package["metadata"]["requires-dist"]
+    } in requirements
     assert {
         "name": "jax",
         "extras": ["cuda12"],
         "marker": "extra == 'gpu'",
         "specifier": "==0.4.33",
-    } in root_package["metadata"]["requires-dist"]
+    } in requirements
 
 
 def test_training_dockerfile_installs_with_uv() -> None:
@@ -218,9 +226,7 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     go_version = re.search(
         r"(?m)^FROM golang:(?P<version>\d+\.\d+)-", hanabi_live_dockerfile
     )
-    postgres_major = re.search(
-        r"FROM postgres:(?P<major>\d+)", hanabi_live_dockerfile
-    )
+    postgres_major = re.search(r"FROM postgres:(?P<major>\d+)", hanabi_live_dockerfile)
 
     assert go_version is not None
     assert postgres_major is not None
@@ -229,7 +235,7 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     dockerfile = dockerfile_path.read_text()
 
     assert "FROM ghcr.io/astral-sh/uv:python3.11-bookworm" in dockerfile
-    assert f"FROM postgres:${{POSTGRES_MAJOR}}-bookworm" in dockerfile
+    assert "FROM postgres:${POSTGRES_MAJOR}-bookworm" in dockerfile
     assert re.search(
         rf"(?m)^ARG GO_VERSION={re.escape(go_version.group('version'))}\.\d+$",
         dockerfile,
@@ -252,199 +258,6 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     assert "WANDB_MODE=disabled" in dockerfile
 
 
-def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
-    """Check the single agent image and native launcher wiring."""
-
-    # Check required agent setup and reject duplicated base-image installations.
-    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
-    duplicated_toolchain_fragments = [
-        "ghcr.io/astral-sh/uv",
-        "node:",
-        "libosmesa6",
-        "libglx-mesa0",
-        "postgresql-",
-        "golang",
-        "playwright install",
-        "uv python install",
-    ]
-
-    assert re.search(r"(?m)^FROM test-base(?::latest)?$", dockerfile)
-    assert "npm install -g @openai/codex@0.144.5" in dockerfile
-    assert (
-        "COPY .sandcastle/codex-native-launcher "
-        "/usr/local/lib/sandcastle-codex-native-launcher" in dockerfile
-    )
-    assert "mv /usr/local/bin/codex /usr/local/bin/codex-node-launcher" in dockerfile
-    assert (
-        "install -m 0755 /usr/local/lib/sandcastle-codex-native-launcher "
-        "/usr/local/bin/codex" in dockerfile
-    )
-    assert re.search(r"apt-get install -y(?: --no-install-recommends)? gh", dockerfile)
-    assert "ARG AGENT_UID=1000" in dockerfile
-    assert "ARG AGENT_GID=1000" in dockerfile
-    assert 'getent group "${AGENT_GID}"' in dockerfile
-    assert 'groupadd --gid "${AGENT_GID}" agent' in dockerfile
-    assert "useradd" in dockerfile
-    assert "CODEX_HOME=/home/agent/.codex" in dockerfile
-    assert "mkdir -p /home/agent/.codex" in dockerfile
-    assert 'CMD ["sleep", "infinity"]' in dockerfile
-    assert "ENTRYPOINT" not in dockerfile
-    assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
-
-
-def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
-    """Check that the image leaves project environment creation to runtime."""
-
-    # Inspect the image for the previously removed project installation steps.
-    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
-
-    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" not in dockerfile
-    assert "UV_CACHE_DIR=/home/agent/.cache/uv" not in dockerfile
-    assert "pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/" not in dockerfile
-    assert "uv sync --locked --no-install-project" not in dockerfile
-    assert "chown -R \"${AGENT_UID}:${AGENT_GID}\" /home/agent/.cache" not in dockerfile
-
-
-def test_single_sandcastle_image_installs_only_docker_client_tooling() -> None:
-    """Check the agent image Docker client boundary."""
-
-    # Check client packages while excluding daemon and service dependency installs.
-    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
-    service_dependency_fragments = [
-        "postgresql-",
-        "golang",
-        "cloudflared",
-        "willflame",
-        "playwright install",
-        "libosmesa6",
-        "libglx-mesa0",
-    ]
-
-    assert re.search(r"(?m)^FROM test-base(?::latest)?$", dockerfile)
-    assert "download.docker.com/linux/debian" in dockerfile
-    assert "docker-ce-cli" in dockerfile
-    assert "docker-compose-plugin" in dockerfile
-    assert "docker-ce " not in dockerfile
-    assert "containerd.io" not in dockerfile
-    assert "docker-buildx-plugin" not in dockerfile
-    assert "USER ${AGENT_UID}:${AGENT_GID}" in dockerfile
-    assert all(fragment not in dockerfile for fragment in service_dependency_fragments)
-
-
-def test_sandcastle_has_no_derived_docker_capable_dockerfile() -> None:
-    """Check removal of the duplicate Docker-capable agent recipe."""
-
-    # Inspect both the obsolete recipe location and the retained image source.
-    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
-
-    assert not (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").exists()
-    assert "FROM sandcastle:llm-hanabi" not in dockerfile
-
-
-def test_sandcastle_scripts_keep_single_public_run_command() -> None:
-    """Check the public Sandcastle script names."""
-
-    # Read the package commands before comparing their established launch strings.
-    package_json = json.loads((REPO_ROOT / "package.json").read_text())
-    scripts = package_json["scripts"]
-
-    assert scripts["sandcastle"] == "tsx .sandcastle/main.mts"
-    assert (
-        scripts["sandcastle:docker-reset"]
-        == "tsx .sandcastle/main.mts docker-reset"
-    )
-    assert (
-        scripts["test:sandcastle"]
-        == "node --import tsx --test .sandcastle/*.test.mts .sandcastle/*.test.ts"
-    )
-    assert "sandcastle:docker" not in scripts
-
-
-def test_docker_capable_sandcastle_docs_cover_socket_shim_and_reset() -> None:
-    """Check documented Docker socket behavior and reset guidance."""
-
-    # Check operational guidance separately from the recorded architectural rationale.
-    text = (REPO_ROOT / "docs" / "sandcastle.md").read_text()
-    adr = (
-        REPO_ROOT
-        / "docs"
-        / "adr"
-        / "0012-sandcastle-uses-host-docker-socket-shim.md"
-    ).read_text()
-    required_fragments = [
-        "Standard Sandcastle Sandbox",
-        "Docker-Capable Sandcastle Sandbox",
-        "npm run sandcastle",
-        "npm run sandcastle_hanabi_live -- --config path/to/config.yaml --exec",
-        "explicitly trusted local workflow",
-        "host Docker socket",
-        "per-agent shim socket",
-        "DOCKER_HOST=unix:///run/sandcastle/docker.sock",
-        "preserving agent-local `localhost` behavior",
-        "npm run sandcastle -- --parallel-workers 2",
-        "COMPOSE_PROJECT_NAME=sandcastle-llm-hanabi-worker-N",
-        "same absolute",
-        "host path inside the agent",
-        "provider-local `.sandcastle/compose.yaml`",
-        "docker compose -f compose.yaml",
-        "Do not run broad Docker prune commands",
-    ]
-
-    for fragment in required_fragments:
-        assert fragment in text
-
-    assert "docker system prune" not in text
-    assert "docker container prune" not in text
-    assert "docker volume prune" not in text
-
-    for fragment in [
-        "host Docker daemon",
-        "private per-agent socket shim",
-        "brokering loopback-published ports",
-        "identical host and agent worktree paths",
-        "bounded parallel workers",
-        "shared host build cache",
-        "without introducing a Sandcastle-specific Hanabi.live command surface",
-    ]:
-        assert fragment in adr
-
-
-def test_sandcastle_dindtest_configures_provider_owned_submodules() -> None:
-    """Check that the sandbox provider owns submodule preparation."""
-
-    # Verify the provider options and reject obsolete custom submodule hooks.
-    dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
-
-    assert "--config <path-to-yaml>" in dindtest
-    assert "--config is required; requires a value." in dindtest
-    assert "requires a value." in dindtest
-    assert "submodules: 'recursive'" in dindtest
-    assert "submodules: {" not in dindtest
-    assert "mode: 'auto'" not in dindtest
-    assert "recursive: true" not in dindtest
-    assert "sync: true" not in dindtest
-    assert "jobs: 4" not in dindtest
-    assert "timeoutMs:" not in dindtest
-    assert "verify: true" not in dindtest
-    assert "onHead: 'allow'" not in dindtest
-    assert "composeFile:" not in dindtest
-    assert "const PREPARE_SUBMODULES_COMMAND =" not in dindtest
-    assert "GIT_TERMINAL_PROMPT=0 git submodule" not in dindtest
-    assert "onWorktreeReady" not in dindtest
-    assert "hooks:" not in dindtest
-    assert "git submodule sync --recursive --" not in dindtest
-    assert "git submodule update --init --recursive --" not in dindtest
-    assert "third_party/hanabi-live/install/database_schema.sql" not in dindtest
-    assert "third_party/willflame-bot/package.json" not in dindtest
-    assert "SUBMODULE_TIMEOUT_MS = 300_000" not in dindtest
-    assert "dockerCompose({" in dindtest
-    assert "--docker" not in dindtest
-    assert "buildProvider" not in dindtest
-    assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
-    assert "--exec" in dindtest
-    assert "sandbox.exec(command" in dindtest
-
-
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:
     """Check generated files stay outside Docker build contexts."""
 
@@ -457,28 +270,6 @@ def test_dockerignore_excludes_generated_local_build_contexts() -> None:
     assert "node_modules/" in dockerignore
     assert "**/outputs/" in dockerignore
     assert "**/models/" in dockerignore
-    assert ".sandcastle/worktrees/" in dockerignore
-    assert ".sandcastle/logs/" in dockerignore
-
-
-def test_sandcastle_reports_reused_local_worktree_clearly() -> None:
-    """Check the installed runtime explains reused worktrees."""
-
-    # Inspect the installed runtime message without invoking a sandbox.
-    runtime = (
-        REPO_ROOT
-        / "node_modules"
-        / "@ai-hero"
-        / "sandcastle"
-        / "dist"
-        / "chunk-VOG34SRF.js"
-    ).read_text()
-
-    assert (
-        "Found existing worktree at ${worktreePath}; "
-        "using local branch '${branch}'."
-    ) in runtime
-    assert "Could not fetch from origin (reusing worktree" not in runtime
 
 
 def test_make_lock_target_uses_uv_lock() -> None:
@@ -515,20 +306,9 @@ def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
     # Inspect lockfile inclusion rules without starting a synchronization session.
     sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
 
-    assert "--ignore=\"$IGNORES,uv.lock," in sync_script
+    assert '--ignore="$IGNORES,uv.lock,' in sync_script
     assert '--ignore="*,!uv.lock"' in sync_script
     assert LEGACY_LOCK not in sync_script
-
-
-def test_mutagen_sync_ignores_sandcastle_runtime_dirs() -> None:
-    """Check transient Sandcastle directories are excluded from synchronization."""
-
-    # Inspect the sync recipe for each independently generated runtime directory.
-    sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
-
-    assert ".sandcastle/logs" in sync_script
-    assert ".sandcastle/worktrees" in sync_script
-    assert ".sandcastle/artifacts" in sync_script
 
 
 def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
@@ -545,7 +325,11 @@ def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
 
     for path in checked_paths:
         for line_number, line in enumerate(path.read_text().splitlines(), start=1):
-            if python_call.search(line) and "uv run" not in line and "$(UV_RUN)" not in line:
+            if (
+                python_call.search(line)
+                and "uv run" not in line
+                and "$(UV_RUN)" not in line
+            ):
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{line_number}")
 
     assert offenders == []

@@ -17,9 +17,9 @@ This directory records durable architectural choices whose reversal would be cos
 | [0009](0009-player-runtime-stays-outside-hanabi-live.md) | Accepted | Player Runtime Stays Outside Hanabi.live |
 | [0010](0010-willflame-live-clients-are-compose-managed.md) | Accepted | Willflame Live Clients Are Compose-Managed Per Player |
 | [0011](0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md) | Accepted | Remote Human Tunnel Uses Cloudflare Quick Tunnel |
-| [0012](0012-sandcastle-uses-host-docker-socket-shim.md) | Accepted | Sandcastle Uses Host Docker Through a Per-Agent Socket Shim |
+| [0012](0012-agent-docker-access.md) | Superseded by 0033 | Agent Docker Access |
 | [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Superseded by 0024 | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
-| [0014](0014-sandcastle-publishes-git-history-as-a-verified-transaction.md) | Accepted | Sandcastle Publishes Git History as a Verified Transaction |
+| [0014](0014-agent-publication.md) | Superseded by 0033 | Agent Publication |
 | [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0024 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
 | [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Superseded by 0024 | HSM Profiler Explains the Complete Action Space |
 | [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Superseded by 0024 | HSM Profiler Inspects Read-Only Boundaries |
@@ -38,6 +38,7 @@ This directory records durable architectural choices whose reversal would be cos
 | [0030](0030-live-profiler-commands-share-a-session-worker.md) | Accepted; implementation pending | Live Profiler Commands Share a Session Worker |
 | [0031](0031-hsm-forbids-combinatorial-runtime-search.md) | Accepted; amended by 0032 | HSM Forbids Combinatorial Runtime Search |
 | [0032](0032-hsm-uses-a-small-jax-convention-tracker.md) | Accepted; implemented | HSM Uses a Small JAX Convention Tracker |
+| [0033](0033-retire-the-agent-runner.md) | Accepted | Retire the Agent Runner |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 
