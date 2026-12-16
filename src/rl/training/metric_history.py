@@ -1,32 +1,48 @@
 """Reconcile online W&B history with the last durable training checkpoint."""
 
-from contextlib import contextmanager
 import io
 import os
 import struct
-import threading
+from contextlib import contextmanager
 
-from flax import serialization
 import jax
 import wandb
+from flax import serialization
 
-# JAX dispatches callbacks from worker threads, all sharing the process's W&B run.
+# The host owns a single reporting stream for this allocation.
 _active_history = None
 _OFFSET = struct.Struct("<Q")
 
 
-def record_metrics(document, *, device=None):
-    """Write a metric row through the active run, including from JAX callbacks.
+def define_axes(run, trainer, metrics):
+    """Index each selected section by completed work on the learning task.
+
+    Args:
+        run: Connected W&B run for this allocation.
+        trainer: Entry point that owns the experiment.
+        metrics: Selection grouped by phase.
+    """
+    # Every policy completes the same number of environment steps. Supervised
+    # cloning instead has epochs, including the validation split.
+    if any(metrics.values()):
+        axis = "epoch" if trainer == "bc" else "environment_steps"
+        run.define_metric(axis)
+        for phase, names in metrics.items():
+            if names:
+                run.define_metric(f"{phase}/*", step_metric=axis)
+
+
+def record_metrics(document):
+    """Write one scheduled row through the active run.
 
     Args:
         document: Existing metric names and values for a single W&B row.
-        device: Device index for per-policy training callbacks, otherwise None.
     """
     # Direct training calls can still manage their own logging destination.
     if _active_history is None:
         wandb.log(document)
     else:
-        _active_history.log(document, device)
+        _active_history.log(document)
 
 
 def _pack(value):
@@ -80,9 +96,6 @@ class MetricHistory:
         self.cursor = cursor
         self.rows = rows
         self.offsets = offsets
-        self.lock = threading.Lock()
-        self.devices = jax.device_count()
-        self.pending = {}
         start = min(run.starting_step, cursor)
         offsets.seek(_OFFSET.size * max(0, start - 1))
         rows.seek(self._end() if start else 0)
@@ -107,27 +120,7 @@ class MetricHistory:
             raise ValueError("Missing recovery metric history")
         return _OFFSET.unpack(data)[0]
 
-    def log(self, document, device):
-        """Order per-device callbacks so restarting cannot switch policy rows.
-
-        Args:
-            document: Metric values for one callback.
-            device: Device index or None for a host record.
-        """
-        # The first and last devices can finish a scan at different times.
-        with self.lock:
-            if device is None or self.devices == 1:
-                self._append(document)
-                return
-            step = int(document["UpdateStep"])
-            group = self.pending.setdefault(step, {})
-            group[int(device)] = document
-            if len(group) == self.devices:
-                for number in range(self.devices):
-                    self._append(group[number])
-                del self.pending[step]
-
-    def _append(self, document):
+    def log(self, document):
         """Keep live metrics flowing and skip rows already received by W&B.
 
         Args:
@@ -148,8 +141,6 @@ class MetricHistory:
             Number of durable records covered by the next checkpoint.
         """
         # The checkpoint only needs one row number regardless of run length.
-        if self.pending:
-            raise RuntimeError("Missing device metrics at checkpoint boundary")
         for stream in (self.rows, self.offsets):
             stream.flush()
             os.fsync(stream.fileno())
@@ -158,7 +149,7 @@ class MetricHistory:
 
 @contextmanager
 def metric_history(root, run, cursor):
-    """Share a single online writer between device callbacks and the host loop.
+    """Attach the online writer while the host owns this allocation.
 
     Args:
         root: Directory containing the checkpoint and matching metric files.
@@ -170,7 +161,7 @@ def metric_history(root, run, cursor):
     """
     global _active_history
 
-    # Buffered writes avoid a filesystem sync for each training update.
+    # Buffered writes avoid a filesystem sync for each report.
     with (
         (root / "metrics").open("a+b") as rows,
         (root / "offsets").open("a+b") as offsets,

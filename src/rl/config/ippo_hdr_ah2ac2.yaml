@@ -3,8 +3,16 @@ network:
   config_checkpoint_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/models/ah2ac2/bc/min15/epoch71_seed0_valacc0.922_2p.yaml" # NOTE: This should be the same as weights_checkpoint_path, since we save both weights and config together in the same file.
   critic_features: 512
 
-# Testing
+# Checkpoints are compared on the same deals, independently of training.
+EVAL_GAME_SEED: 1000000
+FINAL_EVAL_GAME_SEED: 2000000
+GREEDY_EVAL: true
 num_test_envs: 512
+LOG_INTERVAL: 1000
+METRICS:
+  train: []
+  eval: [self_play_score, evaluated_update]
+  system: []
 
 # IPPO Config
 VERIFIER_TYPE: "none"

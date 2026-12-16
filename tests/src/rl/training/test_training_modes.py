@@ -1,8 +1,8 @@
 """Exercise the actual training entry points with forbidden imports unavailable."""
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -66,6 +66,7 @@ def _build_isolated_trainers(experiment, output):
     # Use a real checkpoint so the HDR factory also exercises weight loading.
     fixture = Path(__file__).parents[1] / "models/fixtures/rcpo_eval_checkpoint"
     config["BEHAVIORAL_CLONING_FOLDER"] = str(fixture)
+    config["KL_COEF"] = 0.25
     assert callable(ippo_hdr.make_train(config, experiment, experiment))
 
 
@@ -79,11 +80,17 @@ def test_plain_policy_update(tmp_path, monkeypatch, capsys):
         capsys: Fixture for checking the number of evaluation passes.
     """
     import jax
+
     from rl.training import train
 
     # Use the real optimizer and checkpoint writer with a local metrics destination.
     config = tiny_config(tmp_path, "ippo_maxent")
-    config.update(XP_LOGGING=True, EVAL_NUM_GAMES=2)
+    config.update(EVAL_NUM_GAMES=2)
+    config["METRICS"] = {
+        "train": ["env_reward"],
+        "eval": ["self_play_score", "cross_play_score"],
+        "system": ["steps_per_second", "evaluation_seconds", "remaining_hours"],
+    }
     records = []
     monkeypatch.setattr("wandb.log", records.append)
     result = train.make_train(config, "plain", "plain")(jax.random.PRNGKey(0))
@@ -92,13 +99,18 @@ def test_plain_policy_update(tmp_path, monkeypatch, capsys):
     assert int(steps[0]) == 1
     assert int(runner[0].step[0]) == 1
     assert (tmp_path / "plain_seed_0.safetensors").is_file()
-    metrics = {key for record in records for key in record}
-    assert capsys.readouterr().out.count("[eval] Joint policies") == 1
-    assert {"0/Env Reward", "Avg SP", "Avg XP"} <= metrics
-    if jax.device_count() == 1:
-        # Only self-play has real scores when the policy has no distinct partner.
-        assert [row["Avg XP"] for row in records if "Avg SP" in row] == [None]
-    assert not any("conv" in key.lower() or "hsm" in key.lower() for key in metrics)
+    # All phases share a single row and the per-policy environment step count.
+    assert len(records) == 1
+    row = records[0]
+    assert row["UpdateStep"] == 1 and row["environment_steps"] == 6
+    assert row["system/steps_per_second"] > 0
+    assert row["system/evaluation_seconds"] > 0
+    assert row["system/remaining_hours"] == 0
+    assert 0 <= row["eval/self_play_score"] <= 25
+    assert "train/env_reward" in row
+    assert ("eval/cross_play_score" in row) == (jax.device_count() > 1)
+    assert capsys.readouterr().out.count("eval/self_play_score=") == 1
+    assert not any("conv" in key.lower() or "hsm" in key.lower() for key in row)
 
 
 def tiny_config(tmp_path, experiment):
@@ -127,10 +139,10 @@ def tiny_config(tmp_path, experiment):
         NUM_MINIBATCHES=1,
         LAYER_WIDTH=8,
         NUM_RNN_LAYERS=1,
-        XP_LOGGING=False,
         WANDB_MODE="disabled",
         SAVE_PATH=str(tmp_path),
     )
+    config["METRICS"]["eval"] = []
     return config
 
 
@@ -144,6 +156,7 @@ def test_hsm_fixed_penalty_is_shared_once(tmp_path):
     import jax
     import jax.numpy as jnp
     import numpy as np
+
     from rl.game.game_seed import keys_from_game_seed_range
     from rl.training.production_step import ProductionStepControl
     from rl.training.training_setup import (
@@ -154,7 +167,7 @@ def test_hsm_fixed_penalty_is_shared_once(tmp_path):
     # Two different deals let the tracker assign each verdict to the acting roster row.
     config = tiny_config(tmp_path, "ippo_maxent_hsm_rcpo")
     config.update(OBL=True, CONSTRAINT_CONTROLLER="fixed_lambda", INITIAL_LAMBDA=2.5)
-    context = build_training_context(config, "fixed", "fixed")
+    context = build_training_context(config, "fixed")
     runner, _ = initialize_update_state(
         context, jax.random.PRNGKey(0), None, None, keys_from_game_seed_range(0, 2)
     )
@@ -166,9 +179,9 @@ def test_hsm_fixed_penalty_is_shared_once(tmp_path):
     assert info["hsm_violation"].reshape(2, 2).sum(axis=0).tolist() == [1, 1]
     np.testing.assert_array_equal(info["hsm_violation"], info["is_acting_player"])
     np.testing.assert_array_equal(transition.reward, info["env_reward"] - 2.5)
-    np.testing.assert_array_equal(
-        after[2].env_state.episode_returns.T.reshape(-1), info["env_reward"]
-    )
+    # The game itself still records the unpenalized score for both seats.
+    raw_scores = jnp.broadcast_to(after.game.env_state.score, (2, 2))
+    np.testing.assert_array_equal(raw_scores.reshape(-1), info["env_reward"])
 
     # Replay that move as OBL would. The sampled game has no tracker and
     # contributes no new penalty or convention feedback.
@@ -192,6 +205,7 @@ def test_belief_workflows_update_the_requested_network(
         monkeypatch: Fixture for redirecting external logging.
     """
     import jax
+
     from rl.training import train
 
     # Both workflows should learn with just the game and the belief model.

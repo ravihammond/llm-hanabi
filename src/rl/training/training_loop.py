@@ -8,93 +8,45 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from rl.training.recovery import record_metrics, remaining_hours, run_chunks
 
 from rl.game.game_seed import keys_from_game_seed_range
-from rl.training.training_setup import initialize_update_state
+from rl.metrics.selection import policy_evaluation_names
+from rl.models.checkpoint_storage import save_model_checkpoint
+from rl.training.recovery import run_chunks
 from rl.training.training_evaluation import (
-    DeviceProjection,
     log_eval_policy_metrics,
     project_devices,
 )
-from rl.training.training_types import RunOutputs, TrainingContext
-from rl.training.training_update import update_agents
-from rl.models.checkpoint_storage import save_model_checkpoint
+from rl.training.training_metrics import advance_updates
+from rl.training.training_setup import initialize_update_state
+from rl.training.training_types import TrainingContext
+from rl.training.training_update import train_iteration
 
 
-def _save_checkpoints(
-    context: RunOutputs, index: int, projection: DeviceProjection
-) -> None:
-    """Save policy and/or belief state at configured outer-loop boundaries.
-
-    Args:
-        context: Static training dependencies and normalized configuration.
-        index: Zero-based outer-update index.
-        projection: Network states and per-device parameters prepared for host use.
-    """
-
-    # Check the save boundary before projecting and writing each device’s state.
-
-    final = index == context.config["NUM_OUTER_UPDATES"] - 1
-    if context.config["CHECKPOINTS"] is False and not final:
-        return
-    if context.config["TRAIN_POLICY"]:
-        print("Save ActorCritic Weights")
-        states = [
-            jax.tree.map(lambda value: value[item], projection.train_states)
-            for item in range(context.config["NUM_GPUS"])
-        ]
-        for process_id, state in enumerate(states):
-            save_model_checkpoint(
-                state,
-                context.run_name,
-                context.wandb_run_name,
-                process_id,
-                context.config,
-            )
-    if context.config["TRAIN_BELIEF_MODEL"]:
-        print("Save BeliefModel Weights")
-        states = [
-            jax.tree.map(lambda value: value[item], projection.belief_states)
-            for item in range(context.config["NUM_GPUS"])
-        ]
-        for process_id, state in enumerate(states):
-            save_model_checkpoint(
-                state,
-                context.run_name,
-                context.wandb_run_name,
-                process_id,
-                context.config,
-            )
-
-
-def _report_period(context, state, index, baseline):
-    """Finish a scheduled evaluation and export before clearing the pending flag.
+def _report_period(context: TrainingContext, state, index, evaluate):
+    """Finish one report and any scheduled exports before clearing pending work.
 
     Args:
         context: Model names and resolved evaluation settings.
-        state: Mutable training state and the next evaluation key.
+        state: Learner state and accumulated measurements.
         index: Zero-based period completed by the optimizer.
-        baseline: Completed updates and host clock at allocation start.
+        evaluate: Reusable deployment evaluator, if selected.
     """
-    # Order device callbacks before the host records, advancing the key only once.
-    jax.effects_barrier()
-    projection = project_devices(context, state["updates"])
-    document: dict[str, Any] = {}
-    if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:
-        state["rng"] = log_eval_policy_metrics(
-            context, state["rng"], projection, document
-        )
-    _save_checkpoints(context, index, projection)
-
-    # Include evaluation and export time, counting only the actual final updates.
-    initial, started = baseline
-    target = context.config["NUM_UPDATES"]
-    completed = min((index + 1) * context.config["NUM_UPDATES_PER_INNER_LOOP"], target)
-    document["Time remaining in hours"] = remaining_hours(
-        completed, target, time.monotonic() - started, initial
+    # Avoid even gathering model weights for a diagnostics-only period.
+    config = context.config
+    completed = min(
+        (index + 1) * config["NUM_UPDATES_PER_INNER_LOOP"], config["NUM_UPDATES"]
     )
-    record_metrics(document)
+    export = config["CHECKPOINTS"] or completed == config["NUM_UPDATES"]
+    parameters = project_devices(config, state["updates"]) if export or evaluate else []
+    log_eval_policy_metrics(context, state, completed, evaluate, parameters)
+    if export:
+        for policy, params in enumerate(parameters):
+            save_model_checkpoint(params, context.run_name, policy, config)
+
+    # A restart sees the whole period until both reporting and export succeed.
+    state["totals"] = context.metrics.empty(config["NUM_GPUS"])
+    state["training_seconds"] = 0.0
     state["evaluation_due"] = False
 
 
@@ -114,7 +66,7 @@ def run_training(
 
     # Split initialization keys before binding and running the configured update sequence.
 
-    rng, init_key = jax.random.split(rng)
+    _, init_key = jax.random.split(rng)
     init_keys = jax.random.split(init_key, context.config["NUM_GPUS"])
     initialize = jax.pmap(
         partial(initialize_update_state, context), axis_name="devices"
@@ -132,53 +84,76 @@ def run_training(
         context.belief_model_params,
         device_game_keys,
     )
-    outputs = RunOutputs(context.config, context.run_name, context.wandb_run_name)
-    state = {"updates": update_states, "rng": rng, "evaluation_due": False}
-    if session is not None:
-        state = session.restore(state, target=context.config["NUM_UPDATES"])
-    return run_update_chunks(outputs, state, partial(update_agents, context), session)
+    state = {"updates": update_states, "evaluation_due": False}
+    if context.frozen_policy is not None:
+        state["frozen"] = context.frozen_policy
+    return run_update_chunks(context, state, partial(train_iteration, context), session)
 
 
-def run_update_chunks(outputs, state, step, session):
+def run_update_chunks(context, state, step, session):
     """Advance policy or HDR training, yielding before expensive evaluation on timeout.
 
     Args:
-        outputs: Model names and resolved training settings.
-        state: Complete training carry, evaluation key and evaluation progress.
-        step: Existing per-device implementation accepting an update count.
+        context: Model names and resolved training settings.
+        state: Complete learning state, pending measurements and evaluation progress.
+        step: Pure learning iteration bound to these static settings.
         session: Optional recovery owner for the current allocation.
 
     Returns:
         The final training state on every device for this allocation.
     """
     # Share one executable across all chunks, including the short final chunk.
-    config = outputs.config
+    config = context.config
     outer = config["NUM_OUTER_UPDATES"]
     inner = config["NUM_UPDATES_PER_INNER_LOOP"]
-    devices = jnp.arange(config["NUM_GPUS"])
-    update = jax.pmap(step, axis_name="devices", in_axes=(0, 0, None))
+    state["totals"] = context.metrics.empty(config["NUM_GPUS"])
+    state["training_seconds"] = 0.0
+    if session is not None:
+        state = session.restore(state, target=config["NUM_UPDATES"])
+    # A debug launch only exercises initialization. No update has happened.
+    if config["DEBUG"]:
+        return {"update_states": state["updates"]}
+
+    block = partial(advance_updates, step, context.metrics)
+    update = jax.pmap(block, axis_name="devices", in_axes=(0, None))
     completed = int(state["updates"][1][0])
     print(f"Starting at update {completed} on {jax.devices()}", flush=True)
-    baseline = completed, time.monotonic()
+    evaluate = None
+    pending = state["evaluation_due"] or completed < config["NUM_UPDATES"]
+    if pending and policy_evaluation_names(config, config["NUM_GPUS"]):
+        from rl.evaluation.cross_play import make_policy_evaluator
+
+        evaluate = make_policy_evaluator(config, config["NUM_GPUS"])
+    timed = {"steps_per_second", "remaining_hours"}.intersection(
+        config["METRICS"].get("system", ())
+    )
 
     # A warning can arrive after the optimizer but before evaluation. Finish that
     # evaluation exactly once before consuming another rollout key.
     if state["evaluation_due"]:
         index = (completed - 1) // inner
-        _report_period(outputs, state, index, baseline)
-        if index + 1 == outer:
-            session.save(state, final=True)
+        _report_period(context, state, index, evaluate)
+        # A second warning during evaluation leaves no time for another chunk.
+        final = index + 1 == outer
+        if final or session.stopping:
+            session.save(state, final=final)
+            return {"update_states": state["updates"]}
     chunks = run_chunks(completed, outer, inner, total_updates=config["NUM_UPDATES"])
     for index, count, end_outer in chunks:
-        if not config["DEBUG"]:
-            state["updates"] = update(state["updates"], devices, count)
+        started = time.monotonic() if timed else None
+        state["updates"], totals = update(state["updates"], count)
         jax.block_until_ready(state["updates"])
+        state["totals"] = context.metrics.combine(
+            state["totals"], jax.device_get(totals)
+        )
+        if timed:
+            state["training_seconds"] += time.monotonic() - started
         if end_outer:
             if session is not None and session.stopping:
                 state["evaluation_due"] = True
                 session.save(state)
                 break
-            _report_period(outputs, state, index, baseline)
+            _report_period(context, state, index, evaluate)
         final = end_outer and index + 1 == outer
         if session is not None and session.save(state, final=final):
             break

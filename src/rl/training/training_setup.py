@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import os
+import re
+from copy import deepcopy
+from pathlib import Path
 from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax.training.train_state import TrainState
-from flax.traverse_util import unflatten_dict
-from safetensors.flax import load_file
-
-from rl.game.game_seed import runtime_key_from_game_seed_key
 
 from rl.constraints.adaptive import init_controller_state
-from rl.training.configuration import normalized_training_config
-from rl.training.environment import build_environment, reset_environment
+from rl.game.game_seed import runtime_key_from_game_seed_key
+from rl.metrics.training import TrainingMetrics
+from rl.models.agent import configure_policy_inputs
+from rl.models.checkpoint_storage import load_model_parameters, load_policy_parameters
 from rl.models.networks import ActorCritic, BeliefModel, LSTMEncoder
+from rl.training.configuration import normalized_policy_config
+from rl.training.environment import build_environment, reset_environment
 from rl.training.production_step import make_production_step
-from rl.training.training_types import TrainingContext
+from rl.training.training_types import RunnerState, TrainingContext
 
 
 def configure_training_flags(config: Any, env: Any) -> None:
@@ -36,26 +39,18 @@ def configure_training_flags(config: Any, env: Any) -> None:
     # Resolve model mode first, then derive rollout and update dimensions.
 
     if config["TRAIN_BELIEF_MODEL"]:
-        if config["TRAIN_POLICY"] is not False:
-            raise ValueError("belief-model-only training requires TRAIN_POLICY=False")
         if config["ACTOR_CRITIC_FOLDER"] is False:
             config["OBL"] = True
         config["ACTING_PLAYER_ONLY"] = False
         config["BELIEF_MODEL_FOLDER"] = False
         config["NUM_STEPS"] = config["BM_NUM_STEPS"]
         config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
-    if config["OBL"]:
-        config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            if config["k"] % env.num_agents:
-                raise ValueError("OBL acting-player steps must align with players")
-            config["GAMMA"] = 1
-            config["GAE_LAMBDA"] = 1
-    else:
-        config["ACTING_PLAYER_ONLY"] = False
-    if config["PUBLIC_RNN"]:
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
+    configure_policy_inputs(config)
+    if config["ACTING_PLAYER_ONLY"]:
+        if config["k"] % env.num_agents:
+            raise ValueError("OBL acting-player steps must align with players")
+        config["GAMMA"] = 1
+        config["GAE_LAMBDA"] = 1
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
 
     # Count full rollouts first. Reporting only sets the spacing between evaluations.
@@ -75,47 +70,130 @@ def configure_training_flags(config: Any, env: Any) -> None:
     config["NUM_GPUS"] = jax.device_count()
 
 
-def stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> Any:
+def checkpoint_level(filename: str) -> int | None:
+    """Read a numbered model's level without relying on its parent directory.
+
+    Args:
+        filename: Checkpoint basename in the order used to load devices.
+
+    Returns:
+        The saved level, or None for an external policy without a level tag.
+    """
+    # OBL and belief exports both include an L followed by the level number.
+    match = re.search(r"L(\d+)", filename)
+    return int(match[1]) if match else None
+
+
+def stack_checkpoints(
+    folder: str | bool, num_devices: int, *, actor: bool, train_belief: bool = False
+) -> Any:
     """Load and stack one model checkpoint per device, or return dummy zeros.
 
     Args:
         folder: Checkpoint directory, or False to initialize model parameters.
         num_devices: Number of device-specific checkpoints to stack.
         actor: Whether actor parameters need the outer Flax params collection.
+        train_belief: Whether this actor is fixed while training a belief model.
 
     Returns:
         Stacked checkpoint parameter tree, or a dummy zero array when no checkpoints
         apply.
+
+    Raises:
+        ValueError: There are too few checkpoints to initialise every device.
     """
 
     # Read checkpoint files in sorted order and stack only the requested device count.
-
     if folder is False:
         return jnp.zeros(num_devices)
     filenames = sorted(
         name for name in os.listdir(folder) if name.endswith(".safetensors")
+    )[:num_devices]
+
+    # Independent belief models can observe the same external level-zero actor.
+    shared_actor = (
+        actor
+        and train_belief
+        and len(filenames) == 1
+        and checkpoint_level(filenames[0]) is None
     )
-    parameters = []
-    for filename in filenames:
-        raw = unflatten_dict(load_file(os.path.join(folder, filename)), sep=",")
-        parameters.append({"params": raw} if actor and "params" not in raw else raw)
+    if len(filenames) < num_devices and not shared_actor:
+        raise ValueError(
+            f"Found {len(filenames)} checkpoints for {num_devices} devices in {folder}."
+        )
+
+    load = load_policy_parameters if actor else load_model_parameters
+    parameters = [load(os.path.join(folder, name)) for name in filenames]
+    if shared_actor:
+        parameters *= num_devices
     label = "ActorCritic" if actor else "BeliefModel"
     print(f"Loaded {label} Weights from:")
     for filename in filenames:
         print(os.path.join(folder, filename) if not actor else filename)
-    return jax.tree.map(lambda *items: jnp.stack(items), *parameters[:num_devices])
+    return jax.tree.map(lambda *items: jnp.stack(items), *parameters)
+
+
+def _load_reference_policy(folder):
+    """Load the original cloning policy once for a new HDR run.
+
+    Args:
+        folder: Directory containing the frozen reference weights.
+
+    Returns:
+        The first checkpoint in the original filename order.
+
+    Raises:
+        ValueError: The directory has no usable policy checkpoint.
+    """
+    # Resume supplies the original weights directly from the training checkpoint.
+    checkpoint = min(Path(folder).glob("*.safetensors"), default=None)
+    if checkpoint is None:
+        raise ValueError(
+            f"No .safetensors files in BEHAVIORAL_CLONING_FOLDER {folder}."
+        )
+    return load_policy_parameters(checkpoint)
+
+
+def _load_training_parameters(config, frozen_policy):
+    """Load the device-specific networks for a fresh experiment.
+
+    Args:
+        config: Resolved trainer settings and number of devices.
+        frozen_policy: Reference actor for HDR, which uses no belief model.
+
+    Returns:
+        The actor and optional belief parameters for initialisation.
+    """
+    # Belief learners can share an external policy. PPO actors stay independent.
+    devices = config["NUM_GPUS"]
+    actor = stack_checkpoints(
+        config["ACTOR_CRITIC_FOLDER"],
+        devices,
+        actor=True,
+        train_belief=config["TRAIN_BELIEF_MODEL"],
+    )
+    belief = None
+    if frozen_policy is None:
+        belief = stack_checkpoints(config["BELIEF_MODEL_FOLDER"], devices, actor=False)
+    return actor, belief
 
 
 def build_training_context(
-    config: Any, run_name: str, wandb_run_name: str, *, restoring: bool = False
+    config: Any,
+    run_name: str,
+    *,
+    require_hdr: bool = False,
+    restoring: bool = False,
+    frozen_policy=None,
 ) -> TrainingContext:
     """Build the static owner shared by initialization, updates, and host loop.
 
     Args:
         config: Mutable training configuration normalized during setup.
         run_name: Stable experiment name used for output paths.
-        wandb_run_name: Tracking-service run name associated with this context.
+        require_hdr: Whether this command requires a frozen reference actor.
         restoring: Build network templates without reloading warm-start weights.
+        frozen_policy: Fixed cloning network for the optional HDR objective.
 
     Returns:
         Static training context shared by initialization, updates, and the host loop.
@@ -123,13 +201,18 @@ def build_training_context(
 
     # Configure the environment before binding its production step and checkpoint inputs.
 
-    config = normalized_training_config(config)
+    config = normalized_policy_config(config, require_hdr=require_hdr)
+    if "KL_COEF" in config and frozen_policy is None:
+        frozen_policy = _load_reference_policy(config["BEHAVIORAL_CLONING_FOLDER"])
     env, runtime = build_environment(config)
     configure_training_flags(config, env)
+    diagnostics = frozenset(config["METRICS"].get("train", ()))
+    metrics = TrainingMetrics(diagnostics, config["NUM_ENVS"])
     production_step = make_production_step(
         env,
         config,
         h_group_runtime=runtime,
+        metrics=metrics,
         belief_encode_method=BeliefModel.encode,
     )
     # Only real games own trackers. OBL replays the chosen move on sampled hands.
@@ -138,22 +221,13 @@ def build_training_context(
         fictitious_step = make_production_step(
             env, config, h_group_runtime=None, belief_encode_method=None
         )
-    actor_params = (
-        None
-        if restoring
-        else stack_checkpoints(
-            config["ACTOR_CRITIC_FOLDER"], config["NUM_GPUS"], actor=True
-        )
-    )
-    belief_params = (
-        None
-        if restoring
-        else stack_checkpoints(
-            config["BELIEF_MODEL_FOLDER"], config["NUM_GPUS"], actor=False
-        )
-    )
+    # A recovery template needs the network shapes but no warm-start files.
+    actor_params = belief_params = None
+    if not restoring:
+        actor_params, belief_params = _load_training_parameters(config, frozen_policy)
+    # Launchers can reuse their mutable settings. Bind this run's choices now.
     return TrainingContext(
-        config,
+        deepcopy(dict(config)),
         env,
         runtime,
         production_step,
@@ -161,7 +235,8 @@ def build_training_context(
         actor_params,
         belief_params,
         run_name,
-        wandb_run_name,
+        metrics,
+        frozen_policy,
     )
 
 
@@ -178,7 +253,14 @@ def build_learning_rate_schedule(config):
     steps = config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"]
 
     def schedule(count):
-        """Return the learning rate after the completed optimizer steps."""
+        """Return the learning rate after the completed optimizer steps.
+
+        Args:
+            count: Optimizer steps completed across all epochs so far.
+
+        Returns:
+            The learning rate for this update.
+        """
         # Hold the rate constant through each collection of training epochs.
         return config["LR"] * (1.0 - (count // steps) / config["NUM_UPDATES"])
 
@@ -190,7 +272,7 @@ def initialize_actor(config, env, rng, loaded_params, linear_schedule):
 
     Args:
         config: Training settings and derived dimensions.
-        env: The logged environment.
+        env: The Hanabi environment.
         rng: Random key used for network initialization.
         loaded_params: Checkpoint parameters for this device when loading is enabled.
         linear_schedule: Decay function for the configured learning rate.
@@ -324,10 +406,9 @@ def initialize_update_state(
     # Initialize networks before seeded authority reset and the recurrent runner carry.
 
     config, env = context.config, context.env
-    train_state, rng = initialize_actor(
+    train_state, belief_key = initialize_actor(
         config, env, rng, actor_critic_params, build_learning_rate_schedule(config)
     )
-    belief_state, _ = _belief_state(context, rng, belief_model_params)
     # Both the initial deals and the later runtime stream depend on input keys.
     rng = runtime_key_from_game_seed_key(game_seed_keys[0])
     observations, env_state = reset_environment(
@@ -339,14 +420,18 @@ def initialize_update_state(
         config["NUM_ACTORS"],
         config["LAYER_WIDTH"],
     )
-    belief_hidden = LSTMEncoder.initialize_hidden_state(
-        config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-    )
-    runner_state = (
+    # HDR only needs its fixed partner and the learning actor.
+    belief_state = belief_hidden = None
+    if context.frozen_policy is None:
+        belief_state, _ = _belief_state(context, belief_key, belief_model_params)
+        belief_hidden = LSTMEncoder.initialize_hidden_state(
+            config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+        )
+    runner_state = RunnerState(
         train_state,
         belief_state,
         env_state,
-        jnp.full((config["NUM_ACTORS"],), 20, dtype=int),
+        jnp.full((config["NUM_ACTORS"],), env.num_moves - 1, dtype=int),
         observations,
         jnp.ones((config["NUM_ACTORS"]), dtype=bool),
         actor_hidden,

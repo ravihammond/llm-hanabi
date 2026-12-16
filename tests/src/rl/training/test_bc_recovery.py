@@ -1,18 +1,19 @@
 """Check cloning recovery with shuffled games, augmentation and dropout."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from hydra import compose, initialize_config_dir
 import jax
 import numpy as np
-from omegaconf import OmegaConf
 import pytest
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 from safetensors.numpy import load_file, save_file
 
 from rl.datasets.dataloader import HanabiLiveGamesDataloader
 from rl.datasets.dataset import HanabiLiveGamesDataset
 from rl.training import bc
+from tests.src.rl.training.training_test_support import capture_reports
 
 pytestmark = pytest.mark.jax
 
@@ -91,6 +92,7 @@ def _cloning_config(games, run_dir):
         MIN_SCORE=0,
         LAYER_WIDTH=8,
         EVAL_SELF_PLAY_INTERVAL=0,
+        METRICS={"train": ["loss"], "eval": ["best_val_acc"]},
         CHECKPOINTS=True,
     )
     path = run_dir.with_suffix(".yaml")
@@ -121,13 +123,18 @@ def test_cloning_resumes_after_one_batch(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)
     monkeypatch.delenv("HANABI_STOP_AFTER")
     monkeypatch.setattr(sys, "argv", ["bc", "--resume", str(split)])
-    bc.main()
+    with capture_reports(monkeypatch) as resumed_rows:
+        bc.main()
     assert (split / "recovery/complete").exists()
 
+    # An interrupted epoch includes the same selected totals exactly once.
     uninterrupted = tmp_path / "control"
     config = _cloning_config(games, uninterrupted)
     monkeypatch.setattr(sys, "argv", ["bc", "--config-file", str(config)])
-    bc.main()
+    with capture_reports(monkeypatch) as expected_rows:
+        bc.main()
+    assert [row["epoch"] for row in resumed_rows] == [1, 2]
+    assert resumed_rows == expected_rows
     for name in ("epoch_0", "epoch_1", "best_val_acc"):
         actual = load_file(str(split / f"{name}.safetensors"))
         expected = load_file(str(uninterrupted / f"{name}.safetensors"))
@@ -174,6 +181,7 @@ def test_cloning_resumes_without_exporting_models(tmp_path, monkeypatch):
     settings.RECOVERY_PATH = str(run)
     settings.NUM_EPOCHS = 1
     settings.EVAL_SELF_PLAY_INTERVAL = 1
+    settings.METRICS.eval.append("self_play_score")
     settings.EVAL_NUM_GAMES = 2
     OmegaConf.save(settings, path)
 
@@ -189,3 +197,148 @@ def test_cloning_resumes_without_exporting_models(tmp_path, monkeypatch):
     bc.main()
     assert (run / "recovery/complete").exists()
     assert not list(run.rglob("*.safetensors"))
+
+
+def test_cloning_reports_only_selected_epoch_metrics(tmp_path, monkeypatch):
+    """Preserve hidden checkpoint scores while publishing one selected row.
+
+    Args:
+        tmp_path: Temporary games, configuration and inference weights.
+        monkeypatch: Capture only the external logging boundary.
+    """
+    # Hide the selection criterion and still require the usual best model.
+    run = tmp_path / "one_epoch"
+    path = _cloning_config(_record_games(tmp_path), run)
+    config = OmegaConf.to_container(OmegaConf.load(path))
+    config.update(
+        NUM_EPOCHS=1,
+        METRICS={"train": ["loss"], "eval": ["validation_accuracy"]},
+    )
+    with capture_reports(monkeypatch) as rows:
+        bc.train(config)
+    assert (run / "best_val_acc.safetensors").is_file()
+    assert len(rows) == 1
+    assert set(rows[0]) == {"epoch", "train/loss", "eval/validation_accuracy"}
+    assert rows[0]["epoch"] == 1
+    assert rows[0]["train/loss"] > 0
+    assert 0 <= rows[0]["eval/validation_accuracy"] <= 1
+
+
+def test_hidden_validation_needs_only_split_sizes_after_filtering(
+    tmp_path, monkeypatch
+):
+    """Skip unused validation data without moving the next epoch's dropout key.
+
+    Args:
+        tmp_path: Recordings, split metadata and independent recovery directories.
+        monkeypatch: Capture the public W&B boundary and request one interruption.
+    """
+    # Both validation splits retain three games in two batches. Only the visible
+    # split needs a deck and actions to run the policy.
+    games = _record_games(tmp_path)
+    full = load_file(str(games))
+    full["scores"] = np.arange(6, dtype=np.int32)
+    validation = tmp_path / "validation.safetensors"
+    save_file(full, str(validation))
+    metadata = tmp_path / "metadata.safetensors"
+    save_file({key: full[key] for key in ("game_ids", "scores")}, str(metadata))
+
+    losses = []
+    for path, names in ((validation, ["validation_loss"]), (metadata, [])):
+        output = tmp_path / path.stem
+        settings = OmegaConf.to_container(
+            OmegaConf.load(_cloning_config(games, output))
+        )
+        settings.update(
+            DATASET_PATH=None,
+            DATASET_PATH_TRAIN=str(validation),
+            DATASET_PATH_VAL=str(path),
+            RECOVERY_PATH=str(output),
+            SAVE_PATH=None,
+            MIN_SCORE=3,
+            METRICS={"train": ["loss"], "eval": names},
+        )
+        with capture_reports(monkeypatch) as rows:
+            if names:
+                bc.train(settings)
+                assert all("eval/validation_loss" in row for row in rows)
+            else:
+                # Recover between the two validation batches of the first epoch.
+                monkeypatch.setenv("HANABI_STOP_AFTER", "3")
+                bc.train(settings)
+                assert not rows
+                monkeypatch.delenv("HANABI_STOP_AFTER")
+                bc.train(None, resume=str(output))
+                assert all(set(row) == {"epoch", "train/loss"} for row in rows)
+            assert [row["epoch"] for row in rows] == [1, 2]
+            losses.append([row["train/loss"] for row in rows])
+    assert losses[0] == losses[1]
+
+
+def test_self_play_publication_is_independent_of_best_exports(tmp_path, monkeypatch):
+    """Use identical deals and preserve the training stream with metrics hidden.
+
+    Args:
+        tmp_path: Temporary games and the two sets of model exports.
+        monkeypatch: Capture external W&B reports without contacting a server.
+    """
+    # Train beyond the first evaluation so a changed RNG would alter the export.
+    games = _record_games(tmp_path)
+    with capture_reports(monkeypatch) as rows:
+        for trial, metrics in (
+            ("silent", {}),
+            ("tracked", {"eval": ["self_play_score", "perfect_game_rate"]}),
+        ):
+            path = _cloning_config(games, tmp_path / trial)
+            config = OmegaConf.to_container(OmegaConf.load(path))
+            config.update(METRICS=metrics, EVAL_SELF_PLAY_INTERVAL=1, EVAL_NUM_GAMES=2)
+            bc.train(config)
+
+    # Only the second run should write reports, each with one score and one rate.
+    assert [row["epoch"] for row in rows] == [1, 2]
+    for row in rows:
+        assert set(row) == {"epoch", "eval/self_play_score", "eval/perfect_game_rate"}
+        assert 0 <= row["eval/self_play_score"] <= 25
+        assert row["eval/perfect_game_rate"] in (0, 0.5, 1)
+
+    for name in ("epoch_1", "best_val_acc", "best_sp_mean"):
+        silent = load_file(str(tmp_path / "silent" / f"{name}.safetensors"))
+        tracked = load_file(str(tmp_path / "tracked" / f"{name}.safetensors"))
+        assert silent.keys() == tracked.keys()
+        for key in silent:
+            np.testing.assert_array_equal(silent[key], tracked[key])
+
+
+@pytest.mark.parametrize("fraction,missing", [(0.0, "training"), (1.0, "validation")])
+def test_cloning_rejects_empty_required_split(tmp_path, fraction, missing):
+    """Prevent an empty training or validation split from producing a model.
+
+    Args:
+        tmp_path: Private recordings and output directory.
+        fraction: Fraction of games allocated to training.
+        missing: Split expected to have no games.
+    """
+    # Putting every example on one side leaves the other without any evidence.
+    run = tmp_path / missing
+    path = _cloning_config(_record_games(tmp_path), run)
+    config = OmegaConf.to_container(OmegaConf.load(path))
+    config.update(TRAIN_SPLIT_FRAC=fraction, NUM_EPOCHS=1)
+    with pytest.raises(ValueError, match=missing):
+        bc.train(config)
+    assert not (run / "best_val_acc.safetensors").exists()
+
+
+def test_cloning_trains_with_one_short_batch(tmp_path):
+    """Use the actual number of retained training games for initialization.
+
+    Args:
+        tmp_path: Private recordings and inference checkpoints.
+    """
+    # Filtering may leave fewer examples than the configured batch capacity.
+    run = tmp_path / "small_split"
+    path = _cloning_config(_record_games(tmp_path), run)
+    config = OmegaConf.to_container(OmegaConf.load(path))
+    config.update(BATCH_SIZE=128, NUM_EPOCHS=1)
+    bc.train(config)
+    assert (run / "epoch_0.safetensors").is_file()
+    assert (run / "best_val_acc.safetensors").is_file()

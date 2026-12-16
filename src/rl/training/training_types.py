@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from typing import Any, Callable, NamedTuple
 
+from rl.metrics.training import TrainingMetrics
 
-class RunOutputs(NamedTuple):
-    """Settings and names shared by policy evaluation and inference exports."""
 
-    config: Any
-    run_name: str
-    wandb_run_name: str
+class RunnerState(NamedTuple):
+    """Learning state, live games and recurrent memory for one policy."""
+
+    actor: Any
+    belief: Any
+    game: Any
+    action: Any
+    observations: Any
+    done: Any
+    actor_hidden: Any
+    belief_hidden: Any
+    controller: Any
+    key: Any
 
 
 class TrainingContext(NamedTuple):
@@ -24,13 +33,14 @@ class TrainingContext(NamedTuple):
     actor_critic_params: Any
     belief_model_params: Any
     run_name: str
-    wandb_run_name: str
+    metrics: TrainingMetrics
+    frozen_policy: Any | None
 
 
 class CollectedTrajectory(NamedTuple):
     """One on-policy rollout and the boundary facts needed for targets."""
 
-    runner_state: Any
+    runner_state: RunnerState
     trajectory: Any
     actor_hidden: Any
     belief_hidden: Any
@@ -46,4 +56,3 @@ class TrainingTrajectory(NamedTuple):
     belief_metrics: Any
     controller_state: Any
     constraint_metrics: Any
-    env_reward: Any

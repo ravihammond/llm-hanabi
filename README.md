@@ -11,6 +11,9 @@ uv run train ippo_maxent
 uv run train ippo_maxent_hsm_rcpo
 ```
 
+Choose the [training diagnostics and evaluation metrics](docs/training-metrics.md)
+in `METRICS`. The same selection controls console output and W&B history.
+
 Production configuration lives in `src/rl/config/`. Pipeline, transfer, and
 Live runtime output defaults use `runs/`; training checkpoints follow the
 configured `SAVE_PATH` or Hydra output directory. Historical archived runs

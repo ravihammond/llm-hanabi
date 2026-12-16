@@ -2,13 +2,14 @@
 
 from pathlib import Path
 
-from hydra import compose, initialize_config_dir
 import jax
-from ml_collections import ConfigDict
-from omegaconf import OmegaConf
 import pytest
 import wandb
+from hydra import compose, initialize_config_dir
+from ml_collections import ConfigDict
+from omegaconf import OmegaConf
 
+from rl.training import train
 from rl.training.hdr import ippo_hdr, ippo_hdr_ah2ac2
 from tests.src.rl.models.checkpoint_test_support import FIXTURE_CHECKPOINT_DIR
 
@@ -56,31 +57,52 @@ def _hdr_config(tmp_path):
         LOG_INTERVAL=1,
         SAVE_PATH=str(tmp_path),
         WANDB_MODE="disabled",
-        XP_LOGGING=False,
+        METRICS={"train": ["value_loss", "total_loss", "bc_kl_loss", "env_reward"]},
     )
     return config
 
 
+def test_hdr_requires_a_frozen_policy_objective(tmp_path):
+    """Prevent the dedicated HDR command from silently training ordinary PPO.
+
+    Args:
+        tmp_path: Directory reserved for the experiment.
+    """
+    # A frozen YAML file can accidentally omit the loss coefficient.
+    config = _hdr_config(tmp_path)
+    del config["KL_COEF"]
+    config["METRICS"] = {}
+    with pytest.raises(ValueError, match="KL_COEF"):
+        ippo_hdr.make_train(config, "hdr", "hdr")
+
+
 @pytest.mark.jax
-def test_plain_hdr_trains_a_new_actor_against_the_frozen_policy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("trainer", [ippo_hdr, train])
+def test_plain_hdr_trains_a_new_actor_against_the_frozen_policy(
+    tmp_path, monkeypatch, trainer
+):
     """An all-KL update trains a fresh actor from a fixed checkpoint.
 
     Args:
         tmp_path: Directory receiving the trainable policy checkpoint.
         monkeypatch: Fixture for capturing external tracking output.
+        trainer: Dedicated HDR entry point or the pipeline's shared runner.
     """
     # Isolate the KL term to ensure removing other losses preserves its contribution.
     config = _hdr_config(tmp_path)
     config["KL_COEF"] = 1.0
     metrics = {}
     monkeypatch.setattr(wandb, "log", metrics.update)
-    operation = ippo_hdr.make_train(config, "hdr", "hdr")
+    operation = trainer.make_train(config, "hdr", "hdr")
+    config["METRICS"]["train"].clear()
     result = operation(jax.random.PRNGKey(10))
 
-    assert int(result["update_states"][1][0]) == 1
+    # The selected diagnostics and reference policy belong to this experiment.
+    runner, completed = result["update_states"]
+    assert int(runner.actor.step[0]) == int(completed[0]) == 1
     assert (tmp_path / "hdr_seed_0.safetensors").exists()
-    assert metrics["0/bc_kl_loss"] > 0
-    assert metrics["0/total_loss"] == pytest.approx(metrics["0/bc_kl_loss"])
+    assert metrics["train/bc_kl_loss"] > 0
+    assert metrics["train/total_loss"] == pytest.approx(metrics["train/bc_kl_loss"])
     assert not any("conv" in key.lower() or "hsm" in key.lower() for key in metrics)
 
 
@@ -94,6 +116,7 @@ def test_hdr_fixed_penalty_updates_values_and_reports_raw_scores(tmp_path, monke
     """
     # With zero discount the critic targets equal the immediate training rewards.
     config = _hdr_config(tmp_path)
+    config["METRICS"]["train"].append("hsm_violation")
     config.update(
         VERIFIER_TYPE="h-group",
         REWARD_SHAPING_MODE="adaptive_constraint",
@@ -111,7 +134,7 @@ def test_hdr_fixed_penalty_updates_values_and_reports_raw_scores(tmp_path, monke
     # On the first deal the seeded actor blindly plays a one. Hanabi awards a
     # point while the HSM penalizes both players, making the critic error large.
     assert int(result["update_states"][1][0]) == 1
-    assert metrics["0/hsm_violation"] >= 0.25
-    assert metrics["0/Env Reward"] == pytest.approx(0.5)
-    assert metrics["0/value_loss"] > 10
-    assert metrics["0/bc_kl_loss"] > 0
+    assert metrics["train/hsm_violation"] >= 0.5
+    assert metrics["train/env_reward"] == pytest.approx(0.5)
+    assert metrics["train/value_loss"] > 10
+    assert metrics["train/bc_kl_loss"] > 0

@@ -1,148 +1,100 @@
-from __future__ import annotations
-
+"""Check pooled measurements against numerical feedback from the controller."""
 
 import jax.numpy as jnp
+import pytest
+
+from rl.metrics.training import TrainingMetrics
 
 
-from rl.training.training_metrics import log_global_metrics
+def test_controller_reports_pool_decisions_and_keep_the_latest_feedback():
+    """Report pooled violations independently of the last controller objective."""
+    # The short first rollout must not influence the rate as much as the second.
+    metrics = TrainingMetrics(
+        frozenset({"violation_rate", "constraint_objective", "constraint_multiplier"}),
+        1,
+    )
+    first = metrics.reduce(
+        {},
+        {},
+        {
+            "constraint_T": 10,
+            "constraint_V": 1,
+            "constraint_selected_objective": 10.0,
+            "lambda_clamped_after_update": 0.25,
+        },
+    )
+    second = metrics.reduce(
+        {},
+        {},
+        {
+            "constraint_T": 100,
+            "constraint_V": 2,
+            "constraint_selected_objective": 2.0,
+            "lambda_clamped_after_update": 0.5,
+        },
+    )
+    report = metrics.report(metrics.combine(first, second))
+    assert report == pytest.approx(
+        {
+            "violation_rate": 3 / 110,
+            "constraint_objective": 2.0,
+            "constraint_multiplier": 0.5,
+        }
+    )
 
 
-def test_global_metrics_logs_unresolved_hsm_evidence_without_changing_costs(monkeypatch):
-    """Keep unfinished HSM evidence visible beside the established violation cost.
+def test_hsm_feedback_counts_acting_rows_without_changing_costs():
+    """Keep unresolved evidence visible beside the established violation cost."""
+    # In each of four turns only one of two players supplies a verdict.
+    info = {
+        "hsm_follow": jnp.array([[1, 0], [0, 0], [0, 0], [0, 0]]),
+        "hsm_violation": jnp.array([[0, 0], [0, 1], [0, 0], [0, 0]]),
+        "hsm_unresolved": jnp.array([[0, 0], [0, 0], [1, 0], [0, 1]]),
+        "hsm_capacity_overflow": jnp.zeros((4, 2)),
+    }
+    metrics = TrainingMetrics(frozenset(info) | {"constraint_objective"}, 1)
+    totals = metrics.reduce({}, info, {"constraint_selected_objective": 0.125})
+    assert metrics.report(totals) == {
+        "hsm_follow": 0.25,
+        "hsm_violation": 0.25,
+        "hsm_unresolved": 0.5,
+        "hsm_capacity_overflow": 0.0,
+        "constraint_objective": 0.125,
+    }
+
+
+@pytest.mark.parametrize(
+    "method, code, details",
+    [
+        ("rcpo", 1, {"rcpo_lr": 0.25}),
+        (
+            "pid",
+            3,
+            {
+                "pid_integral": 4.0,
+                "pid_derivative": 0.25,
+                "previous_selected_objective": 1.75,
+                "has_prev_j": True,
+            },
+        ),
+    ],
+)
+def test_selected_controller_details_report_the_actual_update(method, code, details):
+    """Preserve only the chosen controller's state and method.
 
     Args:
-        monkeypatch: Fixture replacing only the external logging destination.
+        method: Name of the configured controller.
+        code: Its numeric identifier in the compiled update.
+        details: Fields specific to this controller.
     """
-    # The completed rollout already separates unresolved evidence from costs.
-    # Publishing it must preserve that distinction for the training dashboard.
-    payloads = []
-    monkeypatch.setattr("wandb.log", payloads.append)
-    metrics = {
-        "returned_episode_returns": jnp.asarray(1.0),
-        "loss": {"total_loss": jnp.asarray(0.5)},
-        "hsm_follow": jnp.asarray(0.25),
-        "hsm_violation": jnp.asarray(0.125),
-        "hsm_unresolved": jnp.asarray(0.5),
-        "hsm_capacity_overflow": jnp.asarray(0.0),
-        "constraint_selected_objective": jnp.asarray(0.125),
+    # Expose the multiplier before and after the update without changing it.
+    fields = {
+        "lambda_before_update": 0.25,
+        "lambda_raw_after_update": 0.5,
+        "lambda_clamped_after_update": 0.5,
+        **details,
     }
-    log_global_metrics(metrics, 1, 0.0, 0)
-
-    # These are the original summaries, not a newly inferred violation rate.
-    payload = payloads[0]
-    assert not any("convention" in key.lower() for key in payload)
-    assert payload["0/hsm_follow"] == 0.25
-    assert payload["0/hsm_violation"] == 0.125
-    assert payload["0/hsm_unresolved"] == 0.5
-    assert payload["0/hsm_capacity_overflow"] == 0.0
-    assert payload["0/constraint_selected_objective"] == 0.125
-
-
-def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
-    """Check global metrics logs rcpo controller internals.
-
-    Args:
-        monkeypatch: Pytest fixture that restores patched logging or module objects."""
-
-    # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
-    logged_payloads = []
-    monkeypatch.setattr("wandb.log", logged_payloads.append)
-
-    metric = {
-        "returned_episode_returns": jnp.asarray(1.0),
-        "loss": {"total_loss": jnp.asarray(0.5)},
-        "constraint_selected_objective": jnp.asarray(2.0),
-        "constraint_objective_error": jnp.asarray(1.0),
-        "adaptive_lambda": jnp.asarray(0.25),
-        "controller_method_code": jnp.asarray(1),
-        "lambda_before_update": jnp.asarray(0.25),
-        "lambda_raw_after_update": jnp.asarray(0.5),
-        "lambda_clamped_after_update": jnp.asarray(0.5),
-        "rcpo_lr": jnp.asarray(0.25),
-    }
-
-    log_global_metrics(
-        metric,
-        update_steps=jnp.asarray(3),
-        env_reward=jnp.asarray(1.5),
-        process_id=0,
-    )
-
-    assert len(logged_payloads) == 1
-    payload = logged_payloads[0]
-    assert payload["0/controller_method"] == "rcpo"
-    assert payload["0/lambda_before_update"] == jnp.asarray(0.25)
-    assert payload["0/lambda_raw_after_update"] == jnp.asarray(0.5)
-    assert payload["0/lambda_clamped_after_update"] == jnp.asarray(0.5)
-    assert payload["0/rcpo_lr"] == jnp.asarray(0.25)
-
-
-def test_global_metrics_logs_pid_controller_internals(monkeypatch) -> None:
-    """Check global metrics logs pid controller internals.
-
-    Args:
-        monkeypatch: Pytest fixture that restores patched logging or module objects."""
-
-    # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
-    logged_payloads = []
-    monkeypatch.setattr("wandb.log", logged_payloads.append)
-
-    metric = {
-        "returned_episode_returns": jnp.asarray(1.0),
-        "loss": {"total_loss": jnp.asarray(0.5)},
-        "constraint_selected_objective": jnp.asarray(2.0),
-        "constraint_objective_error": jnp.asarray(1.0),
-        "adaptive_lambda": jnp.asarray(0.5),
-        "controller_method_code": jnp.asarray(3),
-        "lambda_before_update": jnp.asarray(0.25),
-        "lambda_raw_after_update": jnp.asarray(0.5),
-        "lambda_clamped_after_update": jnp.asarray(0.5),
-        "pid_integral": jnp.asarray(4.0),
-        "pid_derivative": jnp.asarray(0.25),
-        "has_prev_j": jnp.asarray(True),
-        "previous_selected_objective": jnp.asarray(1.75),
-    }
-
-    log_global_metrics(
-        metric,
-        update_steps=jnp.asarray(3),
-        env_reward=jnp.asarray(1.5),
-        process_id=0,
-    )
-
-    payload = logged_payloads[0]
-    assert payload["0/controller_method"] == "pid"
-    assert payload["0/pid_integral"] == jnp.asarray(4.0)
-    assert payload["0/pid_derivative"] == jnp.asarray(0.25)
-    assert payload["0/has_prev_j"] == jnp.asarray(True)
-    assert payload["0/previous_selected_objective"] == jnp.asarray(1.75)
-
-
-def test_global_metrics_prefers_explicit_episode_return_metrics(monkeypatch) -> None:
-    """Check global metrics prefers explicit episode return metrics.
-
-    Args:
-        monkeypatch: Pytest fixture that restores patched logging or module objects."""
-
-    # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
-    logged_payloads = []
-    monkeypatch.setattr("wandb.log", logged_payloads.append)
-
-    metric = {
-        "returned_episode_returns": jnp.asarray(0.0),
-        "episode_return_mean": jnp.asarray(17.0),
-        "episodes_completed": jnp.asarray(4.0),
-        "loss": {"total_loss": jnp.asarray(0.5)},
-    }
-
-    log_global_metrics(
-        metric,
-        update_steps=jnp.asarray(3),
-        env_reward=jnp.asarray(1.5),
-        process_id=0,
-    )
-
-    payload = logged_payloads[0]
-    assert payload["0/episode_return_mean"] == jnp.asarray(17.0)
-    assert payload["0/episodes_completed"] == jnp.asarray(4.0)
-    assert "0/EP Returns" not in payload
+    metrics = TrainingMetrics(frozenset(fields) | {"controller_method"}, 1)
+    source = dict(fields, controller_method_code=code, adaptive_lambda=0.25)
+    report = metrics.report(metrics.reduce({}, {}, source))
+    assert report == {"controller_method": method, **fields}

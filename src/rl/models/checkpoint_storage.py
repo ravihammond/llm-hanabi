@@ -25,6 +25,20 @@ def load_model_parameters(checkpoint_path):
     return unflatten_dict(load_file(str(checkpoint_path)), sep=",")
 
 
+def load_policy_parameters(checkpoint_path):
+    """Load actor weights from either supported checkpoint layout.
+
+    Args:
+        checkpoint_path: Safetensors file containing the frozen actor.
+
+    Returns:
+        The parameter tree with Flax's outer collection.
+    """
+    # Earlier cloning exports omitted the outer collection.
+    weights = load_model_parameters(checkpoint_path)
+    return weights if "params" in weights else {"params": weights}
+
+
 def _hydra_output_directory():
     """Read the existing output directory from either supported Hydra setup.
 
@@ -94,19 +108,17 @@ def _save_parameters_and_source(params, save_dir, run_name, process_id):
     shutil.copy(script_path, os.path.join(save_dir, "utils.py"))
 
 
-def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):
+def save_model_checkpoint(params, run_name, process_id, config):
     """Save the policy, configuration, and source using the established layout.
 
     Args:
-        train_state: Training state containing the policy parameters.
+        params: Parameters of one trained policy or belief network.
         run_name: Existing run-name prefix for the checkpoint filename.
-        wandb_run_name: Legacy run identifier retained by the public interface.
         process_id: Existing model-seed/process suffix for the checkpoint filename.
         config: Training configuration serialized beside the checkpoint.
     """
 
     # Resolve and announce the destination before writing parameters and config.
-    params = train_state.params
     save_dir = checkpoint_directory(config)
     os.makedirs(save_dir, exist_ok=True)
     print("Save directory:", save_dir)

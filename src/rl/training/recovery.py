@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
+import threading
 import time
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
 
-from flax import serialization
 import jax
 import wandb
+from flax import serialization
 
 from rl.models.checkpoint_storage import checkpoint_directory
-from rl.training.metric_history import metric_history, record_metrics
+from rl.training.metric_history import define_axes, metric_history, record_metrics
 
 __all__ = [
     "training_session",
@@ -26,7 +27,49 @@ __all__ = [
     "run_chunks",
     "record_metrics",
     "remaining_hours",
+    "file_digest",
 ]
+
+
+def file_digest(path):
+    """Identify one fixed training input without loading it into memory.
+
+    Args:
+        path: Dataset or held-out actor file for this experiment.
+
+    Returns:
+        SHA-256 digest of the complete file in hexadecimal.
+    """
+    # Both datasets and partners can change under a familiar filename.
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _identify_partners(session, config):
+    """Keep held-out evaluation comparable across allocations.
+
+    Args:
+        session: Recovery owner for this allocation.
+        config: Experiment settings to freeze before opening W&B.
+
+    Raises:
+        ValueError: A fixed partner has been replaced since the previous run.
+    """
+    # A completed learner can finish an interrupted upload without any models.
+    if session.finished or "held_out_score" not in config.get("METRICS", {}).get(
+        "eval", ()
+    ):
+        return
+    paths = [str(Path(path).expanduser().resolve()) for path in config["EVAL_PARTNERS"]]
+    digests = [file_digest(path) for path in paths]
+    if session.identity:
+        previous = json.loads(session.identity)["config"]
+        if digests != previous["EVAL_PARTNER_DIGESTS"]:
+            raise ValueError("EVAL_PARTNERS changed since the experiment started.")
+    config.update(EVAL_PARTNERS=paths, EVAL_PARTNER_DIGESTS=digests)
 
 
 def remaining_hours(completed, target, elapsed, initial=0):
@@ -76,36 +119,6 @@ def run_chunks(
             count = min(32, boundary - completed)
             completed += count
             yield index, count, completed == boundary
-
-
-def advance_updates(step, state, count):
-    """Run one bounded sequence using the same update body for a short tail.
-
-    Args:
-        step: Existing optimizer and rollout step for one device.
-        state: Device carry and current update count.
-        count: Number of updates due before the next host boundary.
-
-    Returns:
-        The carry and completed update count at the boundary.
-    """
-
-    # A dynamic bound keeps a one-update tail in the same compiled program.
-    def advance(index, carry):
-        """Apply the next update using only the counter carried in state.
-
-        Args:
-            index: Local loop iteration.
-            carry: Current per-device state.
-
-        Returns:
-            The updated state for the next iteration.
-        """
-        # Ignore the local loop counter so the global schedule survives a restart.
-        del index
-        return step(carry, None)[0]
-
-    return jax.lax.fori_loop(0, count, advance, state)
 
 
 def _revision():
@@ -234,17 +247,19 @@ def _publish(path, data, *, prefix=b""):
 class TrainingSession:
     """Own one run's recovery data on the host, outside compiled updates."""
 
-    def __init__(self, root, resume, identity):
+    def __init__(self, root, resume, identity, system_metrics):
         """Select the latest completed save and start the allocation's clock.
 
         Args:
             root: Private recovery directory.
             resume: Whether a run identity was already published.
             identity: Serialized experiment identity for checksum verification.
+            system_metrics: Selected operational measurements for this allocation.
         """
         # A planned short allocation may also specify a boundary count.
         self.root = root
         self.identity = identity
+        self.report_eta = "remaining_hours" in system_metrics
         self.resume = resume
         self.stopping = False
         self.finished = False
@@ -323,7 +338,7 @@ class TrainingSession:
             raise ValueError("Training must include at least one update or batch")
         self.target = target
         self.batches_per_epoch = batches_per_epoch
-        self.started = time.monotonic()
+        self.started = time.monotonic() if self.report_eta else None
         self.initial = 0
         if not self.resume:
             if target is not None:
@@ -382,19 +397,19 @@ class TrainingSession:
         Args:
             completed: Work committed by the latest checkpoint.
         """
-        # Only this allocation's elapsed time and new updates contribute to its ETA.
-        elapsed = time.monotonic() - self.started
-        self.run.summary.update(
-            {
-                "Training/CompletedUpdates": completed,
-                "Training/TargetUpdates": self.target,
-                "Training/Progress": 100 * completed / self.target,
-                "Training/Completed": self.finished,
-                "Training/RemainingHours": remaining_hours(
-                    completed, self.target, elapsed, self.initial
-                ),
-            }
-        )
+        # Durable progress stays visible even if the experiment has no curves.
+        summary = {
+            "Training/CompletedUpdates": completed,
+            "Training/TargetUpdates": self.target,
+            "Training/Progress": 100 * completed / self.target,
+            "Training/Completed": self.finished,
+        }
+        if self.report_eta:
+            elapsed = time.monotonic() - self.started
+            summary["Training/RemainingHours"] = remaining_hours(
+                completed, self.target, elapsed, self.initial
+            )
+        self.run.summary.update(summary)
 
     def request_stop(self, signum, frame):
         """Flag an upcoming timeout without performing I/O inside a signal handler.
@@ -422,7 +437,6 @@ class TrainingSession:
         self.stopping |= self.remaining == 0
         if not (final or self.stopping or time.monotonic() >= self.deadline):
             return False
-        jax.effects_barrier()
         cursor = self.history.sync() if self.history else 0
         host = jax.device_get(jax.tree.map(_encode, state))
         payload = serialization.to_bytes(dict(cursor=cursor, state=host, final=final))
@@ -479,15 +493,49 @@ def training_session(
         settings = dict(project=project, mode=mode, name=name, tags=tags, config=config)
         metadata = root / "run.json"
         session = TrainingSession(
-            root, resume, metadata.read_bytes() if resume else b""
+            root,
+            resume,
+            metadata.read_bytes() if resume else b"",
+            config.get("METRICS", {}).get("system", ()),
         )
-        # Slurm can signal while W&B is connecting or flushing the final metrics.
-        previous_handler = signal.signal(signal.SIGUSR1, session.request_stop)
+        # Slurm can signal during startup or flush. W&B launches sweep trials in
+        # worker threads, which must leave the main thread's handler alone.
+        main_thread = threading.current_thread() is threading.main_thread()
+        if main_thread:
+            previous_handler = signal.signal(signal.SIGUSR1, session.request_stop)
         try:
             with _allocation(session, trainer, config, resume, settings):
                 yield session
         finally:
-            signal.signal(signal.SIGUSR1, previous_handler)
+            if main_thread:
+                signal.signal(signal.SIGUSR1, previous_handler)
+
+
+def _open_tracking_run(settings, resume):
+    """Open the requested W&B run or borrow a compatible connection.
+
+    Args:
+        settings: Requested tracking mode, identity and experiment settings.
+        resume: Whether an existing checkpoint must reconnect to its own run.
+
+    Returns:
+        The tracking run and whether this allocation opened it.
+
+    Raises:
+        ValueError: A caller's connection conflicts with the requested run.
+    """
+    # A borrowed connection controls where every log call goes. Check its
+    # mode before storing a run identity or sending any measurements.
+    run = wandb.run
+    if run is None:
+        return wandb.init(**settings), True
+    if run.settings.mode != settings["mode"]:
+        raise ValueError(
+            f"Finish the active W&B run before using WANDB_MODE={settings['mode']}."
+        )
+    if resume and settings["mode"] == "online":
+        raise ValueError("Finish the active W&B run before resuming a saved run")
+    return run, False
 
 
 @contextmanager
@@ -504,9 +552,10 @@ def _allocation(session, trainer, config, resume, settings):
     Yields:
         Control to the trainer while W&B is connected.
     """
-    # An enclosing W&B sweep owns the lifetime of any existing run.
+    # Keep the run identity stable across allocations before connecting to W&B.
     root = session.root
-    mode = settings["mode"]
+    online = settings["mode"] == "online"
+    _identify_partners(session, config)
     metadata = root / "run.json"
     identity = dict(
         version=1,
@@ -514,7 +563,7 @@ def _allocation(session, trainer, config, resume, settings):
         config=config,
         revision=_revision(),
         devices=jax.device_count(),
-        mode=mode,
+        mode=settings["mode"],
         jax=jax.__version__,
     )
     identity = json.loads(json.dumps(identity, default=str))
@@ -524,31 +573,29 @@ def _allocation(session, trainer, config, resume, settings):
             raise ValueError(
                 f"Incompatible training settings, revision or devices in {root}"
             )
-        if mode == "online":
+        if online:
             settings.update(**previous["tracking"], resume="must")
-    owned = wandb.run is None
-    if resume and not owned and mode == "online":
-        raise ValueError("Finish the active W&B run before resuming a saved run")
     settings["config"] = {**config, "source_revision": identity["revision"]}
-    run = wandb.init(**settings) if owned else wandb.run
+    run, owned = _open_tracking_run(settings, resume)
     session.run = run
     if not resume:
         identity["tracking"] = dict(id=run.id, entity=run.entity, project=run.project)
         session.identity = json.dumps(identity).encode()
         _publish(metadata, session.identity)
-    history = (
-        metric_history(root, run, session.cursor) if mode == "online" else nullcontext()
-    )
+    history = metric_history(root, run, session.cursor) if online else nullcontext()
     exit_code = 1
     try:
-        if mode == "online" and getattr(run, "offline", False):
+        if online and getattr(run, "offline", False):
             raise ValueError("Online W&B access is required to continue a tracked run")
+        define_axes(run, trainer, config.get("METRICS", {}))
         with history as session.history:
             yield
-            jax.effects_barrier()
         exit_code = 0
     finally:
-        if owned:
+        # A sweep trial has its own run. Flush it before declaring the trial
+        # complete, even though the sweep agent opened the connection.
+        sweep_trial = trainer == "bc" and config.get("HP_TUNE")
+        if owned or (session.finished and sweep_trial and run.sweep_id):
             run.finish(exit_code=exit_code)
 
     # A hard kill during upload leaves a final state that only needs reconciliation.

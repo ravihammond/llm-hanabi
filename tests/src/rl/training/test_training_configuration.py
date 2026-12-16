@@ -32,6 +32,38 @@ def _preset(name):
 
 
 @pytest.mark.parametrize(
+    "preset, command",
+    [("bc", "rl.training.bc"), ("ippo_hdr_ah2ac2", "rl.training.hdr.ippo_hdr_ah2ac2")],
+)
+def test_specialised_presets_cannot_silently_run_ppo(preset, command):
+    """Direct users to the correct trainer before initializing a different model.
+
+    Args:
+        preset: Dedicated trainer's production preset.
+        command: Module that can interpret those learning settings.
+    """
+    from rl.training.train import make_train
+
+    # A quiet run cannot rely on incompatible metric names to catch a mix-up.
+    settings = dict(_preset(preset), METRICS={})
+    with pytest.raises(ValueError, match=command):
+        make_train(settings, "trial")
+
+
+@pytest.mark.parametrize("preset", ["bc", "ippo_hdr_ah2ac2"])
+def test_frozen_specialised_stages_require_plain_games(preset):
+    """Reject unsupported trackers before a stage can be frozen.
+
+    Args:
+        preset: Dedicated trainer limited to ordinary Hanabi.
+    """
+    # Pipeline composition should catch the same mistake as a direct launch.
+    settings = dict(_preset(preset), VERIFIER_TYPE="h-group", METRICS={})
+    with pytest.raises(ValueError, match="VERIFIER_TYPE=none"):
+        validate_training_config(settings)
+
+
+@pytest.mark.parametrize(
     "name",
     ["ippo", "ippo_maxent", "obl", "belief", "ippo_hdr", "ippo_hdr_ah2ac2", "bc"],
 )
@@ -320,3 +352,66 @@ def test_pipeline_hsm_overrides_preserve_the_selected_topology(tmp_path, monkeyp
     assert config["REWARD_SHAPING_MODE"] == "adaptive_constraint"
     assert config["CONSTRAINT_CONTROLLER"] == "pid"
     assert config["ENV_KWARGS"] == {"num_agents": 5}
+
+
+@pytest.mark.parametrize(
+    "experiment,selection",
+    [
+        ("bc", {}),
+        ("belief", {"train": ["belief_entropy"]}),
+        ("ippo_maxent", {"eval": ["self_play_score"]}),
+    ],
+)
+def test_pipeline_freezes_only_the_selected_metrics(experiment, selection):
+    """Treat a complete selection like the equivalent standalone YAML input.
+
+    Args:
+        experiment: Preset whose default measurements must be replaced.
+        selection: Explicit request, including a fully silent run.
+    """
+    # Inheriting an omitted section could start unrequested games or plotting.
+    frozen = pipeline_train.compose_config(
+        experiment, {"METRICS": selection}, CONFIG_DIR
+    )
+    assert frozen["METRICS"] == selection
+    assert normalized_training_config(frozen)["METRICS"] == selection
+
+
+@pytest.mark.parametrize(
+    "level,expected",
+    [
+        ({}, {"eval": ["self_play_score"]}),
+        ({"METRICS": {"train": ["policy_entropy"]}}, {"train": ["policy_entropy"]}),
+    ],
+)
+def test_pipeline_metric_override_precedence(tmp_path, monkeypatch, level, expected):
+    """Apply shared, stage and level settings from least to most specific.
+
+    Args:
+        tmp_path: Temporary directory containing the frozen stage settings.
+        monkeypatch: Supply arguments to the pipeline dry run.
+        level: Optional replacement for this one stage.
+        expected: The precise selection that should survive freezing.
+    """
+    # An empty shared selection suppresses every other diagnostic.
+    cfg = yaml.safe_load((RL_ROOT / "pipeline_configs/ippo_maxent.yaml").read_text())
+    cfg["METRICS"] = {}
+    cfg["bm"]["overrides"]["METRICS.eval"] = ["self_play_score"]
+    cfg["bm"]["level_overrides"] = {0: level}
+    root = _run_pipeline(cfg, tmp_path, monkeypatch)
+    settings = yaml.safe_load(
+        (root / "IPPO_MAXENT_L0/pipeline_config.yaml").read_text()
+    )
+    assert settings["METRICS"] == expected
+
+
+def test_pipeline_overrides_one_phase_across_every_stage():
+    """Apply a dotted top-level setting without replacing the other phases."""
+    # This switch suppresses all scheduled games without suppressing training.
+    cfg = yaml.safe_load((RL_ROOT / "pipeline_configs/obl.yaml").read_text())
+    cfg["METRICS.eval"] = []
+    steps = pipeline_train.build_steps(cfg, CONFIG_DIR)
+    for step in steps:
+        selection = step["frozen_cfg"]["METRICS"]
+        assert selection["eval"] == []
+        assert selection["train"]

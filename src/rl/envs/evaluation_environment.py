@@ -38,22 +38,27 @@ def get_verifier(config):
     return legacy_verifier(config)
 
 
-def build_evaluation_environment(config):
+def build_evaluation_environment(config, *, log_episodes=True):
     """Build the environment used for both scoring and rendered games.
 
     Args:
         config: Evaluation configuration selecting authority and convention route.
+        log_episodes: Keep the logging record required by the game renderer.
 
     Returns:
-        Wrapped environment, optional historical verifier, and raw scoring flag.
+        Game environment, optional historical verifier, and raw scoring flag.
     """
 
-    # Both current modes use the same single logging layer over the game state.
+    # A rollout that stops on the final turn already has the physical score.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, _ = get_verifier(config)
     if verifier is None:
-        return LogWrapper(env), None, True
+        return LogWrapper(env) if log_episodes else env, None, True
 
     from rl.conventions.base import BaseConventionRewardWrapper
 
-    return BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None), verifier, False
+    return (
+        BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None),
+        verifier,
+        False,
+    )

@@ -1,369 +1,138 @@
-"""Legacy recurrent HDR PPO and frozen-policy update phases."""
+"""Recurrent HDR targets and frozen-policy regularization for shared PPO."""
 
 import jax
 import jax.numpy as jnp
 
+from rl.metrics.training import policy_totals
+from rl.training.algorithms.ppo import (
+    PolicyBatch,
+    clipped_surrogate,
+    clipped_value_errors,
+    generalized_advantages,
+    optimize_epochs,
+)
 from rl.training.hdr.ippo_hdr_recurrent_rollout import (
-    bootstrap_advantages,
+    bootstrap_value,
     build_environment_step,
-    collect_greedy_returns,
 )
 
 
-def compute_value_loss(config, targets, traj_batch, value):
-    """Compute the clipped critic loss for a recurrent minibatch.
+def build_loss_function(config, network, frozen, metrics):
+    """Bind the recurrent objective and its selected diagnostics.
 
     Args:
-        config: Mutable training and network configuration.
-        targets: Critic regression targets.
-        traj_batch: Time-major recurrent rollout fields.
-        value: Current critic predictions.
+        config: Loss weights and clipping settings.
+        network: Actor-critic shared by the trainable and frozen policies.
+        frozen: Behavioral cloning reference weights.
+        metrics: Diagnostics chosen before tracing the optimizer.
 
     Returns:
-        The scalar value loss.
-    """
-    # Average the larger of clipped and unclipped squared errors.
-    value_pred_clipped = traj_batch.value + (value - traj_batch.value).clip(
-        -config.clip_eps, config.clip_eps
-    )
-    value_losses = jnp.square(value - targets)
-    value_losses_clipped = jnp.square(value_pred_clipped - targets)
-    value_loss = 0.5 * jnp.maximum(value_losses, value_losses_clipped).mean()
-
-    return value_loss
-
-
-def compute_actor_loss(config, gae, log_prob, traj_batch):
-    """Compute the normalized and clipped actor objective.
-
-    Args:
-        config: Mutable training and network configuration.
-        gae: Minibatch generalized advantages.
-        log_prob: Current log probabilities of sampled actions.
-        traj_batch: Time-major recurrent rollout fields.
-
-    Returns:
-        Log ratios, probability ratios, and scalar actor loss.
-    """
-    # Normalize advantages before applying the original PPO clipping expression.
-    logratio = log_prob - traj_batch.log_prob
-    ratio = jnp.exp(logratio)
-    gae = (gae - gae.mean()) / (gae.std() + 1e-08)
-    loss_actor1 = ratio * gae
-    loss_actor2 = jnp.clip(ratio, 1.0 - config.clip_eps, 1.0 + config.clip_eps) * gae
-    loss_actor = -jnp.minimum(loss_actor1, loss_actor2)
-    loss_actor = loss_actor.mean()
-
-    return (logratio, ratio, loss_actor)
-
-
-def build_loss_function(behavioral_cloning_params, config, network):
-    """Bind the frozen policy and configuration for differentiation.
-
-    Args:
-        behavioral_cloning_params: Frozen behavioral-cloning parameter tree.
-        config: Mutable training and network configuration.
-        network: The initialized actor-critic module.
-
-    Returns:
-        The original loss callback with auxiliary metrics.
+        Differentiable objective for a batch of complete recurrent sequences.
     """
 
-    # Reuse the same network instance for trainable and frozen policy evaluation.
-    def _loss_fn(params, init_hstate, traj_batch, gae, targets):
-        """Evaluate recurrent PPO loss with frozen-policy KL regularization.
+    # This recurrent variant learns from all lanes, including idle players.
+    def objective(params, batch, epoch_key):
+        """Evaluate clipped PPO with the original frozen-policy KL penalty.
 
         Args:
-            params: Actor-critic parameter tree.
-            init_hstate: Initial recurrent carry for the selected actor lanes.
-            traj_batch: Time-major recurrent rollout fields.
-            gae: Minibatch generalized advantages.
-            targets: Critic regression targets.
+            params: Current actor and critic weights.
+            batch: Shuffled sequences with their initial recurrent memory.
+            epoch_key: Unused because training replays the sampled actions.
 
         Returns:
-            The total loss and seven auxiliary loss metrics.
+            Scalar loss and compact contributions to the period report.
         """
-        # Replay the recurrent sequence from its initial carry before comparing policies.
-        ac_ins = (traj_batch.obs, traj_batch.done, traj_batch.avail_actions)
-        _, pi, value = network.apply(params, init_hstate, ac_ins)
-        log_prob = pi.log_prob(traj_batch.action)
-
-        # Preserve the separate clipped value and actor objectives.
-        value_loss = compute_value_loss(config, targets, traj_batch, value)
-        logratio, ratio, loss_actor = compute_actor_loss(
-            config, gae, log_prob, traj_batch
+        # Replaying both policies from the same memory keeps the KL comparable.
+        del epoch_key
+        trajectory = batch.trajectory
+        inputs = (trajectory.obs, trajectory.done, trajectory.avail_actions)
+        _, policy, values = network.apply(params, batch.hidden, inputs)
+        errors = clipped_value_errors(
+            trajectory.value, values, batch.targets, config.clip_eps
         )
-        entropy = pi.entropy().mean()
-        approx_kl = (ratio - 1 - logratio).mean()
-        clip_frac = jnp.mean(jnp.abs(ratio - 1) > config.clip_eps)
+        critic = 0.5 * errors.mean()
 
-        # Apply the frozen-policy KL weight after the unchanged PPO terms.
-        _, pi_bc, _ = network.apply(behavioral_cloning_params, init_hstate, ac_ins)
-        pi_bc_kl_term = pi_bc.kl_divergence(pi).mean()
-        ippo_loss = (
-            loss_actor + config.vf_coef * value_loss - config.ent_coef * entropy
-        ) * (1.0 - config.bc_policy_kl_weight)
-        regularization_loss = config.bc_policy_kl_weight * pi_bc_kl_term
-        total_loss = ippo_loss + regularization_loss
+        # Recurrent HDR normalizes across all lanes and averages the signed
+        # objective over those same lanes, preserving its original mask.
+        log_ratio = policy.log_prob(trajectory.action) - trajectory.log_prob
+        ratio = jnp.exp(log_ratio)
+        raw = batch.advantages
+        advantages = (raw - raw.mean()) / (raw.std() + 1e-8)
+        actor = (-clipped_surrogate(ratio, advantages, config.clip_eps)).mean()
 
-        return (
-            total_loss,
-            (
-                value_loss,
-                loss_actor,
-                entropy,
-                ratio,
-                approx_kl,
-                clip_frac,
-                pi_bc_kl_term,
-            ),
+        # An optional measurement can request a term whose loss weight is zero.
+        entropy = divergence = 0.0
+        if config.ent_coef or metrics.needs_entropy:
+            entropy = policy.entropy().mean()
+        if config.bc_policy_kl_weight or metrics.needs_kl:
+            _, reference, _ = network.apply(frozen, batch.hidden, inputs)
+            divergence = reference.kl_divergence(policy).mean()
+        ppo = actor + config.vf_coef * critic - config.ent_coef * entropy
+        weight = config.bc_policy_kl_weight
+        loss = ppo * (1.0 - weight) + weight * divergence
+
+        return loss, policy_totals(
+            metrics.names,
+            jnp.ones_like(ratio, dtype=bool),
+            values.size,
+            ratio,
+            log_ratio,
+            config.clip_eps,
+            actor_count=ratio.size,
+            total_loss=loss,
+            policy_loss=actor,
+            value_loss=critic,
+            entropy=entropy,
+            kl_loss=divergence,
         )
 
-    return _loss_fn
+    return objective
 
 
-def build_minibatch_update(behavioral_cloning_params, config, network):
-    """Bind a recurrent minibatch gradient update.
+def build_update_step(config, env, network, metrics, ppo):
+    """Bind one recurrent rollout and optimization update.
 
     Args:
-        behavioral_cloning_params: Frozen behavioral-cloning parameter tree.
-        config: Mutable training and network configuration.
-        network: The initialized actor-critic module.
+        config: Recurrent training settings.
+        env: Batched training environment.
+        network: Actor-critic module.
+        metrics: Training diagnostics chosen before compilation.
+        ppo: Dimensions and target settings shared with other PPO trainers.
 
     Returns:
-        The train-state and loss scan callback.
+        A pure function advancing the learner by one rollout.
     """
+    # The transition function is shared by every update within the experiment.
+    env_step = build_environment_step(config, env, metrics)
 
-    # Create the loss function inside the original minibatch boundary.
-    def _update_minbatch(train_state, batch_info):
-        """Differentiate and apply one recurrent minibatch update.
+    def train_iteration(state, frozen):
+        """Sample games, construct advantages and improve the recurrent policy.
 
         Args:
-            train_state: Current parameters, optimizer state, and apply function.
-            batch_info: Initial carry, trajectory, advantages, and targets.
+            state: Current learner, games, recurrent memory and key.
+            frozen: Behavioral cloning reference for KL regularization.
 
         Returns:
-            The updated train state and loss with auxiliary metrics.
+            Updated runner state and numerical training diagnostics.
         """
-        # Keep value_and_grad and apply_gradients in their established order.
-        init_hstate, traj_batch, advantages, targets = batch_info
-        _loss_fn = build_loss_function(behavioral_cloning_params, config, network)
-        grad_fn = jax.value_and_grad(_loss_fn, has_aux=True)
-        total_loss, grads = grad_fn(
-            train_state.params, init_hstate, traj_batch, advantages, targets
+        # Every player finishes together. Each recorded reset therefore marks
+        # the preceding global terminal, with the last flag in the final state.
+        initial_hidden = state.hidden
+        state, trajectory = jax.lax.scan(env_step, state, None, config.num_steps)
+        final_value = bootstrap_value(config, env, state)
+        advantages = generalized_advantages(ppo, trajectory, final_value, state.done)
+        targets = advantages + trajectory.value
+
+        # Retain PPO's original split and keep reporting data out of shuffling.
+        rng, _ = jax.random.split(state.rng)
+        batch = PolicyBatch(
+            initial_hidden, trajectory._replace(info={}), advantages, None, targets
         )
-        train_state = train_state.apply_gradients(grads=grads)
+        objective = build_loss_function(config, network, frozen, metrics)
+        actor, rng, losses = optimize_epochs(ppo, state.actor, rng, batch, objective)
 
-        return (train_state, total_loss)
+        # Recurrent HDR uses raw game rewards throughout its rollout.
+        totals = metrics.reduce(losses, trajectory.info)
+        return state._replace(actor=actor, rng=rng), totals
 
-    return _update_minbatch
-
-
-def build_epoch_update(behavioral_cloning_params, config, network):
-    """Bind the recurrent minibatch scan for one optimization epoch.
-
-    Args:
-        behavioral_cloning_params: Frozen behavioral-cloning parameter tree.
-        config: Mutable training and network configuration.
-        network: The initialized actor-critic module.
-
-    Returns:
-        The original epoch scan callback.
-    """
-
-    # Shuffle actor lanes while retaining the full recurrent time dimension.
-    def _update_epoch(update_state, _):
-        """Shuffle the actor axis and scan optimization minibatches.
-
-        Args:
-            update_state: Train state, initial carry, trajectory, advantages, targets, and key.
-            _: Unused scan input retained in the callback signature.
-
-        Returns:
-            Updated epoch state and stacked minibatch loss outputs.
-        """
-        # Use a single permutation for carries, trajectories, advantages, and targets.
-        _update_minbatch = build_minibatch_update(
-            behavioral_cloning_params, config, network
-        )
-        train_state, init_hstate, traj_batch, advantages, targets, rng = update_state
-        rng, _rng = jax.random.split(rng)
-        batch = (init_hstate, traj_batch, advantages.squeeze(), targets.squeeze())
-        permutation = jax.random.permutation(_rng, config.num_actors)
-        shuffled_batch = jax.tree.map(lambda x: jnp.take(x, permutation, axis=1), batch)
-        minibatches = jax.tree.map(
-            lambda x: jnp.swapaxes(
-                jnp.reshape(
-                    x, [x.shape[0], config.num_minibatches, -1] + list(x.shape[2:])
-                ),
-                1,
-                0,
-            ),
-            shuffled_batch,
-        )
-        train_state, total_loss = jax.lax.scan(
-            _update_minbatch, train_state, minibatches
-        )
-        update_state = (train_state, init_hstate, traj_batch, advantages, targets, rng)
-
-        return (update_state, total_loss)
-
-    return _update_epoch
-
-
-def optimize_rollout(
-    advantages,
-    behavioral_cloning_params,
-    config,
-    greedy_metrics,
-    init_hstate,
-    network,
-    rng,
-    targets,
-    train_state,
-    traj_batch,
-):
-    """Scan optimization epochs and assemble the original metrics.
-
-    Args:
-        advantages: Time-major rollout advantages.
-        behavioral_cloning_params: Frozen behavioral-cloning parameter tree.
-        config: Mutable training and network configuration.
-        greedy_metrics: Summary statistics from the greedy evaluation.
-        init_hstate: Initial recurrent carry for the selected actor lanes.
-        network: The initialized actor-critic module.
-        rng: JAX random key at the current phase boundary.
-        targets: Critic regression targets.
-        train_state: Current parameters, optimizer state, and apply function.
-        traj_batch: Time-major recurrent rollout fields.
-
-    Returns:
-        Updated train state, metric dictionary, and resulting RNG key.
-    """
-    # Record the first ratio before averaging loss outputs across epochs and minibatches.
-    _update_epoch = build_epoch_update(behavioral_cloning_params, config, network)
-    update_state = (train_state, init_hstate, traj_batch, advantages, targets, rng)
-    update_state, loss_info = jax.lax.scan(
-        _update_epoch, update_state, None, config.update_epochs
-    )
-    train_state = update_state[0]
-    metric = {"returns": traj_batch.info["returned_episode_returns"][-1].mean()}
-
-    # Read the first ratio before reducing the epoch and minibatch dimensions.
-    ratio_0 = loss_info[1][3].at[0, 0].get().mean()
-    loss_info = jax.tree_util.tree_map(lambda x: x.mean(), loss_info)
-    metric["loss"] = {
-        "total_loss": loss_info[0],
-        "value_loss": loss_info[1][0],
-        "actor_loss": loss_info[1][1],
-        "entropy": loss_info[1][2],
-        "ratio": loss_info[1][3],
-        "ratio_0": ratio_0,
-        "approx_kl": loss_info[1][4],
-        "clip_frac": loss_info[1][5],
-        "human_policy_kl": loss_info[1][6],
-    }
-    metric["greedy_metrics"] = greedy_metrics
-    rng = update_state[-1]
-
-    return (train_state, metric, rng)
-
-
-def _greedy_metrics(returns):
-    """Summarize greedy evaluation over each game's first episode.
-
-    Args:
-        returns: Score for each fixed test deal.
-
-    Returns:
-        The existing score statistics and counts for W&B.
-    """
-    # Keep the full score distribution and the two terminal score counts.
-    return {
-        "mean": jnp.nanmean(returns),
-        "max": jnp.nanmax(returns),
-        "min": jnp.nanmin(returns),
-        "std": jnp.nanstd(returns),
-        "perfect": jnp.nansum(returns == 25),
-        "zero": jnp.nansum(returns == 0),
-    }
-
-
-def build_update_step(Transition, batchify, config, env, network, unbatchify):
-    """Bind one rollout, greedy evaluation and optimization update.
-
-    Args:
-        Transition: The original rollout record class.
-        batchify: The original agent-dictionary stacking function.
-        config: Mutable training and network configuration.
-        env: Wrapped batched-training environment.
-        network: The initialized actor-critic module.
-        unbatchify: The original actor-array unpacking function.
-
-    Returns:
-        The recurrent update scan callback.
-    """
-
-    # The greedy evaluation uses the incoming policy and the original fixed deals.
-    def _update_step(
-        update_runner_state, behavioral_cloning_params, eval_key, eval_games
-    ):
-        """Collect a rollout, evaluate greedily, and update the recurrent policy.
-
-        Args:
-            update_runner_state: Runner state paired with update count and best greedy score.
-            behavioral_cloning_params: Frozen reference for KL regularization.
-            eval_key: Original greedy rollout stream.
-            eval_games: Evaluation game seed keys.
-
-        Returns:
-            Updated runner and score state, followed by host metrics.
-        """
-        # Save the rollout initial carry before scanning the environment.
-        runner_state, (update_steps, best_greedy_score) = update_runner_state
-        init_hstate = runner_state[-2]
-        _env_step = build_environment_step(
-            Transition, batchify, config, env, network, unbatchify
-        )
-        runner_state, traj_batch = jax.lax.scan(
-            _env_step, runner_state, None, config.num_steps
-        )
-        *carry, advantages, targets = bootstrap_advantages(
-            batchify, config, env, network, runner_state, traj_batch
-        )
-        train_state, env_state, last_obs, last_done, hstate, rng = carry
-
-        # The historical evaluator discarded this split, but PPO consumes its sibling.
-        rng, _ = jax.random.split(rng)
-        returns = collect_greedy_returns(
-            eval_key,
-            batchify,
-            config,
-            env,
-            network,
-            eval_games,
-            train_state,
-            unbatchify,
-        )
-        greedy_metrics = _greedy_metrics(returns)
-
-        # Send metrics to the host together with the completed optimization.
-        train_state, metric, rng = optimize_rollout(
-            advantages,
-            behavioral_cloning_params,
-            config,
-            greedy_metrics,
-            init_hstate,
-            network,
-            rng,
-            targets,
-            train_state,
-            traj_batch,
-        )
-        update_steps = update_steps + 1
-        new_best_greedy_score = jnp.maximum(best_greedy_score, greedy_metrics["mean"])
-        runner_state = (train_state, env_state, last_obs, last_done, hstate, rng)
-
-        return ((runner_state, (update_steps, new_best_greedy_score)), metric)
-
-    return _update_step
+    return train_iteration

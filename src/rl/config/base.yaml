@@ -49,10 +49,21 @@
 "WANDB_MODE": "online" # ["online", "offline", "disabled"]
 "WANDB_PROJECT": ""    # leave empty to use wandb default project
 "LOG_INTERVAL": 1000
-"XP_LOGGING": True
 "GREEDY_EVAL": True
 "SUFFIX": ""
 "CHECKPOINTS": False
+
+# Report only these measurements at each completed LOG_INTERVAL.
+METRICS:
+  train: [policy_entropy, value_loss, clip_fraction]
+  eval: [self_play_score, cross_play_score]
+  system: [steps_per_second]
+EVAL_GAME_SEED: 1000000
+FINAL_EVAL_GAME_SEED: 2000000
+EVAL_NUM_GAMES: 5000
+EVAL_PARTNERS: []
+# For 3–5 players, explicitly budget one focal policy and a repeated partner.
+TRAIN_PAIRWISE_XP: false
 
 # Saving and Loading Weights
 "SEED": 10

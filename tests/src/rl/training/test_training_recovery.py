@@ -3,6 +3,7 @@
 import pytest
 
 from tests.src.rl.training.test_training_modes import tiny_config
+from tests.src.rl.training.training_test_support import compare_training_states
 
 
 def test_training_horizon_is_independent_of_logging(tmp_path):
@@ -85,26 +86,6 @@ def test_resume_matches_uninterrupted_training(tmp_path, monkeypatch, experiment
     )
 
 
-def compare_training_states(expected, resumed):
-    """Compare each dynamic leaf, including the payload of JAX random keys.
-
-    Args:
-        expected: Uninterrupted final state.
-        resumed: Final state after a restart.
-    """
-    import jax
-    import numpy as np
-
-    # Recreated Python functions need not share object identity across processes.
-    for left, right in zip(
-        jax.tree.leaves(expected), jax.tree.leaves(resumed), strict=True
-    ):
-        if jax.dtypes.issubdtype(left.dtype, jax.dtypes.prng_key):
-            left = jax.random.key_data(left)
-            right = jax.random.key_data(right)
-        np.testing.assert_array_equal(left, right)
-
-
 def test_concurrent_training_cannot_replace_a_running_experiment(tmp_path):
     """Prevent a second allocation from writing to an active run.
 
@@ -134,13 +115,17 @@ def test_durable_progress_distinguishes_pauses_and_completion(tmp_path, monkeypa
     import time
 
     import wandb
+
     from rl.training.recovery import training_session
 
     # Four policies train together. Two updates in one hour leave four hours to go.
     now = [time.monotonic()]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     root = tmp_path / "recovery"
-    with training_session("train", {}, tmp_path, resume=False, mode="disabled") as run:
+    config = {"METRICS": {"system": ["remaining_hours"]}}
+    with training_session(
+        "train", config, tmp_path, resume=False, mode="disabled"
+    ) as run:
         run.restore({"updates": ((), [0] * 4)}, target=10)
         now[0] += 3600
         run.request_stop(None, None)
@@ -161,7 +146,9 @@ def test_durable_progress_distinguishes_pauses_and_completion(tmp_path, monkeypa
 
     # A day later, four more updates in one hour leave only one hour to go.
     now[0] += 86_400
-    with training_session("train", {}, tmp_path, resume=True, mode="disabled") as run:
+    with training_session(
+        "train", config, tmp_path, resume=True, mode="disabled"
+    ) as run:
         state = run.restore({"updates": ((), [0] * 4)}, target=10)
         assert state["updates"][1] == [2] * 4
         assert json.loads((root / "progress.json").read_text())["status"] == "running"
@@ -257,6 +244,7 @@ def test_wandb_continues_across_upload_and_checkpoint_races(tmp_path, monkeypatc
         monkeypatch: Substitute an in-memory W&B service.
     """
     import wandb
+
     from rl.training.recovery import record_metrics, training_session
 
     # Model only the external service, which can lag or lead the local checkpoint.
@@ -325,6 +313,165 @@ def test_wandb_continues_across_upload_and_checkpoint_races(tmp_path, monkeypatc
     assert history == [1, 2, 3, 4]
 
 
+def _connected_run(monkeypatch, *, sweep_id):
+    """Provide the active tracking connection and a way to reconnect on resume.
+
+    Args:
+        monkeypatch: Substitute the external W&B service.
+        sweep_id: Trial's sweep, or None for an ordinary caller-owned run.
+
+    Returns:
+        The simulated tracking connection.
+    """
+    from unittest.mock import Mock
+
+    import wandb
+
+    # Both allocations target the same run, with no metrics uploaded at first.
+    run = Mock(
+        id="trial",
+        entity="team",
+        project="bc",
+        offline=False,
+        starting_step=0,
+        sweep_id=sweep_id,
+    )
+    run.settings.mode = "online"
+    monkeypatch.setattr(wandb, "run", run)
+    monkeypatch.setattr(wandb, "init", Mock(return_value=run))
+    return run
+
+
+def test_sweep_worker_can_pause_and_resume_a_cloning_trial(tmp_path, monkeypatch):
+    """Save a trial from the worker thread used by the W&B sweep agent.
+
+    Args:
+        tmp_path: Recovery directory shared by the two allocations.
+        monkeypatch: Replace the external tracking service.
+    """
+    import signal
+    from concurrent.futures import ThreadPoolExecutor
+
+    import wandb
+
+    from rl.training.recovery import training_session
+
+    # W&B starts each trial on a worker with a connected run already in place.
+    run = _connected_run(monkeypatch, sweep_id="sweep")
+    config = {"HP_TUNE": True}
+    handler = signal.getsignal(signal.SIGUSR1)
+
+    def pause_trial():
+        """Stop at the next safe batch boundary on the agent's worker."""
+        # Only the main thread can own the process signal handler.
+        with training_session(
+            "bc", config, tmp_path, resume=False, mode="online"
+        ) as session:
+            session.request_stop(None, None)
+            assert session.save(7)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(pause_trial).result()
+    assert signal.getsignal(signal.SIGUSR1) == handler
+    run.finish.assert_not_called()
+    assert not (tmp_path / "recovery" / "complete").exists()
+
+    # The next allocation reconnects to the trial and resumes after batch seven.
+    monkeypatch.setattr(wandb, "run", None)
+    with training_session(
+        "bc", config, tmp_path, resume=True, mode="online"
+    ) as session:
+        assert session.restore(0) == 7
+        session.save(8, final=True)
+    assert (tmp_path / "recovery" / "complete").is_file()
+
+
+def test_cloning_sweep_retries_failed_final_upload(tmp_path, monkeypatch):
+    """Keep a sweep trial resumable until its final row reaches W&B.
+
+    Args:
+        tmp_path: Trial directory for both attempts.
+        monkeypatch: Simulate a failed upload on the sweep's active connection.
+    """
+    import wandb
+
+    from rl.training.recovery import record_metrics, training_session
+
+    # The agent started this trial, but its last metric has yet to reach W&B.
+    run = _connected_run(monkeypatch, sweep_id="sweep")
+    run.finish.side_effect = OSError("upload failed")
+    config = {"HP_TUNE": True}
+    complete = tmp_path / "recovery" / "complete"
+    with (
+        pytest.raises(OSError, match="upload failed"),
+        training_session(
+            "bc", config, tmp_path, resume=False, mode="online"
+        ) as session,
+    ):
+        record_metrics({"epoch": 1})
+        session.save(1, final=True)
+    assert not complete.exists()
+
+    # Reconnect with the last epoch saved and replay its row without retraining.
+    run.reset_mock(side_effect=True)
+    monkeypatch.setattr(wandb, "run", None)
+    with training_session(
+        "bc", config, tmp_path, resume=True, mode="online"
+    ) as session:
+        assert session.restore(0) == 1
+        run.log.assert_called_once_with({"epoch": 1}, step=0, commit=True)
+        assert not complete.exists()
+    run.finish.assert_called_once_with(exit_code=0)
+    assert complete.is_file()
+
+
+@pytest.mark.parametrize(
+    "active,requested",
+    [("disabled", "online"), ("online", "disabled"), ("online", "offline")],
+)
+def test_another_run_cannot_override_the_tracking_mode(
+    tmp_path, monkeypatch, active, requested
+):
+    """Prevent an existing connection from hiding or uploading another run's rows.
+
+    Args:
+        tmp_path: Output directory of the new experiment.
+        monkeypatch: Supply the existing tracking connection.
+        active: Tracking mode already in effect in this process.
+        requested: Mode selected by the new experiment.
+    """
+    from rl.training.recovery import training_session
+
+    # No work should start under someone else's mode or change their session.
+    run = _connected_run(monkeypatch, sweep_id=None)
+    run.settings.mode = active
+    with pytest.raises(ValueError, match="WANDB_MODE"):
+        with training_session("train", {}, tmp_path, resume=False, mode=requested):
+            pytest.fail("The existing connection replaced the requested tracking mode")
+    assert not (tmp_path / "recovery/run.json").exists()
+    run.log.assert_not_called()
+    run.finish.assert_not_called()
+
+
+def test_cloning_leaves_an_ordinary_borrowed_run_open(tmp_path, monkeypatch):
+    """Keep a caller's shared tracking connection available after training.
+
+    Args:
+        tmp_path: Local recovery directory.
+        monkeypatch: Provide an existing W&B run outside a sweep agent.
+    """
+    from rl.training.recovery import training_session
+
+    # A caller can reuse sweep settings on a run it opened for several tasks.
+    run = _connected_run(monkeypatch, sweep_id=None)
+    config = {"HP_TUNE": True}
+    with training_session(
+        "bc", config, tmp_path, resume=False, mode="online"
+    ) as session:
+        session.save(1, final=True)
+    run.finish.assert_not_called()
+
+
 def test_timeout_during_tracking_startup_or_flush(tmp_path, monkeypatch):
     """Protect the allocation while W&B connects and flushes its last uploads.
 
@@ -336,6 +483,7 @@ def test_timeout_during_tracking_startup_or_flush(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
     import wandb
+
     from rl.training.recovery import training_session
 
     # Ignore unhandled warnings so a broken handler fails the test safely.
@@ -348,6 +496,9 @@ def test_timeout_during_tracking_startup_or_flush(tmp_path, monkeypatch):
 
         Args:
             **kwargs: Arguments for the interrupted service call.
+
+        Returns:
+            The tracking run whose handler received the signal.
         """
         # Record the handler at both boundaries before sending the warning.
         del kwargs
@@ -376,6 +527,7 @@ def test_periodic_save_between_evaluations(tmp_path, monkeypatch):
         monkeypatch: Control the host clock.
     """
     import time
+
     from rl.training.recovery import run_chunks, training_session
 
     # The clock advances under the control of the test, just as it would in Slurm.
@@ -419,8 +571,12 @@ def test_timeout_saves_before_scheduled_evaluation(tmp_path, monkeypatch):
 
     # Simulate a warning in the last optimizer chunk with a real evaluation due.
     config = tiny_config(tmp_path, "ippo_maxent")
-    config.update(XP_LOGGING=True, EVAL_NUM_GAMES=2, EVAL_GAME_SEED=100000)
-    context = build_training_context(config, "policy", "policy")
+    config.update(EVAL_NUM_GAMES=2, EVAL_GAME_SEED=100000)
+    config["METRICS"] = {
+        "train": ["env_reward", "policy_entropy"],
+        "eval": ["self_play_score"],
+    }
+    context = build_training_context(config, "policy")
     rows = []
     with training_session(
         "train", config, tmp_path, resume=False, mode="disabled"
@@ -428,7 +584,7 @@ def test_timeout_saves_before_scheduled_evaluation(tmp_path, monkeypatch):
         monkeypatch.setattr(wandb, "log", rows.append)
         run.request_stop(None, None)
         run_training(context, jax.random.PRNGKey(0), session=run)
-        assert not any("Avg SP" in row for row in rows)
+        assert not rows
 
     # Resume the remaining reporting work without training the same update twice.
     with training_session(
@@ -436,6 +592,9 @@ def test_timeout_saves_before_scheduled_evaluation(tmp_path, monkeypatch):
     ) as run:
         monkeypatch.setattr(wandb, "log", rows.append)
         run_training(context, jax.random.PRNGKey(0), session=run)
-    assert [int(row["UpdateStep"]) for row in rows if "Avg SP" in row] == [1]
-    assert [int(row["UpdateStep"]) for row in rows if "0/Env Reward" in row] == [0]
+    assert len(rows) == 1
+    assert rows[0]["UpdateStep"] == 1 and rows[0]["environment_steps"] == 6
+    assert 0 <= rows[0]["eval/self_play_score"] <= 25
+    assert rows[0]["train/policy_entropy"] > 0
+    assert "train/env_reward" in rows[0]
     assert (tmp_path / "recovery" / "complete").is_file()

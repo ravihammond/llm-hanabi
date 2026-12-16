@@ -1,11 +1,11 @@
+import functools
+from typing import Dict, Sequence
+
+import flax.linen as nn
 import jax
 import jax.numpy as jnp
-import flax.linen as nn
 import numpy as np
 from flax.linen.initializers import constant, orthogonal
-import functools
-import distrax
-from typing import Sequence, Dict
 
 from rl.models.jax_flax_compat import apply_flax_compat_patches
 
@@ -529,7 +529,7 @@ class BeliefModel(nn.Module):
 def _apply_belief_sample(
     env_state_E_, hands_EPHCR, hand_EHCR, deck_EDCR, belief_player_idx, E, sampled
 ):
-    """Apply valid sampled cards and report belief diagnostics.
+    """Apply valid samples and expose the decoder facts used for diagnostics.
 
     Args:
         env_state_E_: Original batched authority state.
@@ -541,10 +541,11 @@ def _apply_belief_sample(
         sampled: Original decoder outputs: validity, sampled cards, and logits.
 
     Returns:
-        Environment state with sampled hands and deck, together with belief diagnostics.
+        Environment state with sampled hands and deck, validity flags and both sets
+        of card logits.
     """
 
-    # Measure both entropies before blending invalid samples back to their real cards.
+    # Retain the original hand and deck whenever the decoder failed to sample.
     (
         valid_E,
         sampled_hand_EHCR,
@@ -552,9 +553,6 @@ def _apply_belief_sample(
         logits_new_card_count_EHX,
         logits_new_card_legal_EHX,
     ) = sampled
-    entropy_count = distrax.Categorical(logits_new_card_count_EHX).entropy().mean()
-    entropy_legal = distrax.Categorical(logits_new_card_legal_EHX).entropy().mean()
-
     valid_E111 = valid_E.reshape(-1, 1, 1, 1)
     hand_to_use_EHCR = hand_EHCR * (1 - valid_E111) + sampled_hand_EHCR * valid_E111
     hands_to_use_EPHCR = hands_EPHCR.at[jnp.arange(E), belief_player_idx].set(
@@ -562,25 +560,9 @@ def _apply_belief_sample(
     )
     deck_to_use_EDCR = deck_EDCR * (1 - valid_E111) + sampled_deck_EDCR * valid_E111
 
-    #
-    # sampled_remaining_cards_EX = sampled_hand_EHCR.sum(axis=1).reshape((E, -1)) + sampled_deck_EDCR.sum(axis=1).reshape((E, -1))
-    # jax.debug.print("same remaining_cards {}", 0 == jnp.sum(jnp.abs(sampled_remaining_cards_EX != remaining_cards_EX)))
-    # jax.debug.print("same num_cards_in_hand {}", 0 == jnp.sum(jnp.abs(hand_EHCR.sum(axis=[1,2,3]) != sampled_hand_EHCR.sum(axis=[1,2,3]))))
-    # jax.debug.print("same num_cards_in_deck {}", 0 == jnp.sum(jnp.abs(deck_EDCR.sum(axis=[1,2,3]) != sampled_deck_EDCR.sum(axis=[1,2,3]))))
-    # nonzero_cards_ED = 0 != deck_EDCR.sum(axis=[2,3])
-    # sampled_nonzero_cards_ED = 0 != sampled_deck_EDCR.sum(axis=[2,3])
-    # jax.debug.print("deck has nonzero cards in same positions {}", 0 == jnp.sum(jnp.abs(nonzero_cards_ED != sampled_nonzero_cards_ED)))
-    # jax.debug.print("valid_E {}", valid_E.mean())
-    # hands_to_use_EPHX = hands_to_use_EPHCR.reshape(card_knowledge_EPHX.shape)
-    # jax.debug.print("no illegal_cards {}", 0 == jnp.sum(hands_to_use_EPHX * (1 - card_knowledge_EPHX)))
-
     return (
         env_state_E_.replace(player_hands=hands_to_use_EPHCR, deck=deck_to_use_EDCR),
-        {
-            "valid_percentage_hands": valid_E.mean(),
-            "entropy_legal": entropy_legal,
-            "entropy_count": entropy_count,
-        },
+        (valid_E, logits_new_card_count_EHX, logits_new_card_legal_EHX),
     )
 
 
@@ -592,7 +574,7 @@ def sample_hand_from_belief_learned(
     obs_BO,
     belief_player_idx,
     card_knowledge_EPHX=None,
-):  # TODO could put all this into BeliefModel.decode??? Or fit decode in here?
+):
     """Sample one belief player hand and return a substituted environment.
 
     Args:
@@ -605,8 +587,8 @@ def sample_hand_from_belief_learned(
         card_knowledge_EPHX: Optional per-player knowledge override for sampling.
 
     Returns:
-        Environment state with the sampled hand and deck, together with belief
-        diagnostics.
+        Environment state with the sampled hand and deck, validity flags and both
+        sets of card logits.
     """
 
     # Select the same player observations and remaining cards before invoking the decoder.

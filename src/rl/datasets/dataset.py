@@ -7,6 +7,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
+from safetensors import safe_open
 from safetensors.numpy import load_file
 
 
@@ -89,14 +90,20 @@ class HanabiLiveGamesDataset:
 
         # Apply candidate selection, score filtering, and subsampling in order.
         idx_to_use = _select_game_indices(
-            dataset_dict, game_indices, min_score, using_limited_data_regime,
-            limited_data_regime_games, limited_data_regime_ratio,
+            dataset_dict,
+            game_indices,
+            min_score,
+            using_limited_data_regime,
+            limited_data_regime_games,
+            limited_data_regime_ratio,
             limited_data_regime_key,
         )
 
         # Build the dataset structure.
         game_len_masks = jax.vmap(
-            lambda game_len: jnp.where(jnp.arange(self.max_game_len) < game_len, True, False),
+            lambda game_len: jnp.where(
+                jnp.arange(self.max_game_len) < game_len, True, False
+            ),
             in_axes=0,
         )(dataset_dict["num_actions"])
         self.games = _Games(
@@ -129,7 +136,8 @@ class HanabiLiveGamesDataset:
         Returns:
             Selected game fields with matching deck and hint-color augmentation.
         """
-        games = jax.tree_map(lambda x: x[idx], self.games)
+        # Gather the same batch from every field before applying augmentation.
+        games = jax.tree.map(lambda values: values[idx], self.games)
 
         decks, actions = games.decks, games.actions
         if self.color_shuffle_key is not None:
@@ -209,9 +217,53 @@ def _validate_limited_data_regime(
     return using_limited_data_regime
 
 
+def _score_indices(scores, game_indices, min_score):
+    """Keep qualifying games in the order of the original split.
+
+    Args:
+        scores: All scores in the source recording.
+        game_indices: Optional ordered subset of the source games.
+        min_score: Lowest retained score.
+
+    Returns:
+        Source indices that meet the threshold.
+    """
+    # The recovery schedule and the actual loader must agree on short batches.
+    if game_indices is None:
+        return np.flatnonzero(scores >= min_score)
+    indices = np.asarray(game_indices)
+    return indices[scores[indices] >= min_score]
+
+
+def game_count(file, game_indices=None, min_score=None):
+    """Count retained games without loading decks, actions or timestep masks.
+
+    Args:
+        file: Source recording in safetensors format.
+        game_indices: Optional split chosen by the training permutation.
+        min_score: Optional lowest retained score.
+
+    Returns:
+        The number of games available for batching.
+    """
+    # Reading only the shape is enough to construct the original permutation.
+    with safe_open(file, framework="numpy") as games:
+        if min_score is not None:
+            scores = games.get_tensor("scores")
+            return len(_score_indices(scores, game_indices, min_score))
+        if game_indices is not None:
+            return len(game_indices)
+        return games.get_slice("game_ids").get_shape()[0]
+
+
 def _select_game_indices(
-    dataset_dict, game_indices, min_score, using_limited_data_regime,
-    limited_data_regime_games, limited_data_regime_ratio, limited_data_regime_key,
+    dataset_dict,
+    game_indices,
+    min_score,
+    using_limited_data_regime,
+    limited_data_regime_games,
+    limited_data_regime_ratio,
+    limited_data_regime_key,
 ):
     """Select the same candidate pool and ordered random subset as the loader.
 
@@ -227,16 +279,13 @@ def _select_game_indices(
     Returns:
         Selected raw-file indices in their retained or permuted order.
     """
-    # Build initial candidate pool from explicit indices or full dataset.
-    if game_indices is not None:
-        candidate_idx = np.array(game_indices)
+    # Filter before subsampling so the permutation covers retained games.
+    if min_score is not None:
+        candidate_idx = _score_indices(dataset_dict["scores"], game_indices, min_score)
+    elif game_indices is not None:
+        candidate_idx = np.asarray(game_indices)
     else:
         candidate_idx = np.arange(len(dataset_dict["game_ids"]))
-
-    # Filter scores before subsampling so the permutation covers retained games.
-    if min_score is not None:
-        all_scores = np.array(dataset_dict["scores"])
-        candidate_idx = candidate_idx[all_scores[candidate_idx] >= min_score]
     num_games = len(candidate_idx)
 
     # Preserve the key split and candidate permutation used for subsampling.
@@ -248,7 +297,9 @@ def _select_game_indices(
         else:
             raise ValueError("Invalid limited data regime configuration.")
 
-        limited_data_regime_key, limited_data_rng = jax.random.split(limited_data_regime_key)
+        limited_data_regime_key, limited_data_rng = jax.random.split(
+            limited_data_regime_key
+        )
         perm = jax.random.permutation(limited_data_rng, num_games)[:num_games_to_use]
         idx_to_use = candidate_idx[np.array(perm)]
     else:

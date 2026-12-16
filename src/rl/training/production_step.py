@@ -12,9 +12,10 @@ from rl.envs.rollout import batchify
 from rl.training.environment import (
     acting_players,
     fixed_penalty,
-    logged_state,
+    game_state,
     step_environment,
 )
+from rl.training.training_types import RunnerState
 
 
 class Transition(NamedTuple):
@@ -47,6 +48,7 @@ class _StepContext(NamedTuple):
     """Static production-step dependencies captured outside JAX dataflow."""
 
     env: Any
+    metrics: Any
     retain_environment: bool
     train_belief: bool
     h_group_runtime: Any | None
@@ -83,7 +85,7 @@ def _validate_control(
     """Reject action overrides that would change the compiled schema.
 
     Args:
-        control: Actor- and authority-axis action overrides for this turn.
+        control: Optional actor and authority overrides for a replayed turn.
         num_actors: Number of flattened actor lanes.
         num_envs: Number of batched game environments.
     """
@@ -118,7 +120,7 @@ def _prepare_boundary(
     # Read legal and physical facts once, retaining roster-major actor order.
 
     env = context.env
-    authority = logged_state(env_state).env_state
+    authority = game_state(env_state)
     available_by_agent = jax.vmap(env.get_legal_moves)(authority)
     available_actions = jax.lax.stop_gradient(
         batchify(available_by_agent, env.agents, context.num_actors)
@@ -187,7 +189,7 @@ def _select_actions(
     hidden_state: Any,
     done: jnp.ndarray,
     boundary: _BoundaryInputs,
-    control: ProductionStepControl,
+    control: ProductionStepControl | None,
     rng: jnp.ndarray,
 ) -> _PolicyOutputs:
     """Run policy inference and apply actor- and authority-axis overrides.
@@ -198,7 +200,7 @@ def _select_actions(
         hidden_state: Policy recurrent carry before the current observations.
         done: Actor reset flags supplied to recurrent inference.
         boundary: Prepared physical facts, legal actions, and acting-player indices.
-        control: Actor- and authority-axis action overrides for this turn.
+        control: Optional actor and authority overrides for a replayed turn.
         rng: Current runtime key, split in the existing production order.
 
     Returns:
@@ -220,7 +222,11 @@ def _select_actions(
     policy = distrax.Categorical(logits.squeeze())
     rng, policy_key = jax.random.split(rng)
     sampled = policy.sample(seed=policy_key)
-    action = _apply_action_overrides(context, boundary, control, sampled)
+    action = (
+        sampled
+        if control is None
+        else _apply_action_overrides(context, boundary, control, sampled)
+    )
     return _PolicyOutputs(
         next_hidden,
         action,
@@ -292,7 +298,7 @@ def _record_transition(
         boundary.flattened_hands,
         info,
         boundary.available_actions,
-        logged_state(env_state) if context.retain_environment else None,
+        game_state(env_state) if context.retain_environment else None,
         hidden_state if context.retain_environment else None,
         encoded_state,
         boundary.hand_plus_deck,
@@ -303,14 +309,14 @@ def _record_transition(
 def _production_step(
     context: _StepContext,
     runner_state: Any,
-    control: ProductionStepControl,
+    control: ProductionStepControl | None,
 ) -> tuple[Any, Transition]:
     """Advance one rollout turn through policy, authority, and HSM.
 
     Args:
         context: Static environment topology and production-step dependencies.
         runner_state: Original production runner tuple and its runtime RNG.
-        control: Actor- and authority-axis action overrides for this turn.
+        control: Optional actor and authority overrides for a replayed turn.
 
     Returns:
         Next runner state and the collected transition.
@@ -318,7 +324,8 @@ def _production_step(
 
     # Read the original runner tuple and execute each production phase in order.
 
-    _validate_control(control, context.num_actors, context.num_envs)
+    if control is not None:
+        _validate_control(control, context.num_actors, context.num_envs)
     train_state, belief_train_state, env_state, _, observations = runner_state[:5]
     done, hidden_state, belief_hidden_state, controller_state, rng = runner_state[5:]
     boundary = _prepare_boundary(context, env_state, observations)
@@ -337,11 +344,12 @@ def _production_step(
         policy.rng,
         context.fixed_lambda,
         boundary.acting,
+        metrics=context.metrics,
     )
     transition = _record_transition(
         context, runner_state, boundary, policy, encoded_state, reward, info
     )
-    next_runner_state = (
+    next_runner_state = RunnerState(
         train_state,
         belief_train_state,
         next_env_state,
@@ -361,12 +369,14 @@ def make_production_step(
     config: Any,
     *,
     h_group_runtime: Any | None,
+    metrics: Any | None = None,
     belief_encode_method: Callable[..., Any] | None,
 ) -> Callable[[Any, ProductionStepControl], tuple[Any, Transition]]:
     """Build one JAX-transformable production step for a static topology.
 
     Args:
-        env: Environment wrapper for the selected production workflow.
+        env: Physical Hanabi environment for the selected workflow.
+        metrics: Selected game measurements, omitted on imagined turns.
         config: Resolved static training configuration.
         h_group_runtime: Canonical HSM runtime, or None for plain training.
         belief_encode_method: Optional Flax method selecting belief encoding.
@@ -379,6 +389,7 @@ def make_production_step(
 
     context = _StepContext(
         env,
+        metrics,
         config["TRAIN_POLICY"] and config["OBL"] and belief_encode_method is not None,
         config["TRAIN_BELIEF_MODEL"],
         h_group_runtime,
@@ -389,13 +400,13 @@ def make_production_step(
     )
 
     def production_step(
-        runner_state: Any, control: ProductionStepControl
+        runner_state: Any, control: ProductionStepControl | None
     ) -> tuple[Any, Transition]:
         """Advance one complete production turn.
 
         Args:
             runner_state: Original production runner tuple and its runtime RNG.
-            control: Actor- and authority-axis action overrides for this turn.
+            control: Optional actor and authority overrides for a replayed turn.
 
         Returns:
             Next runner state and the collected transition.

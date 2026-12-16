@@ -1,36 +1,37 @@
 """Train the retained recurrent behavior-cloning policy from saved games."""
 
-import argparse
 import copy
-from datetime import datetime
-import hashlib
 import os
+from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple
 
+import flax.training.train_state
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 import wandb
-import flax.training.train_state
-
-from hydra import compose, initialize
-from omegaconf import OmegaConf
+from jaxmarl.wrappers.baselines import save_params
 from tqdm import tqdm
 
-from jaxmarl.wrappers.baselines import save_params
-from rl.models.networks import ActorCritic
-from rl.datasets.dataset import HanabiLiveGamesDataset
 from rl.datasets.dataloader import HanabiLiveGamesDataloader
+from rl.datasets.dataset import HanabiLiveGamesDataset, game_count
 from rl.datasets.trajectory import make_trajectory_batcher, transform_trajectory_batch
-from rl.evaluation.cross_play import get_cross_play_scores
-from rl.training.configuration import normalized_training_config
-from rl.training.recovery import record_metrics, resume_config, training_session
+from rl.metrics import cloning
+from rl.models.networks import ActorCritic
+from rl.training.configuration import (
+    load_experiment,
+    normalized_training_config,
+    parse_experiment_args,
+)
+from rl.training.recovery import file_digest, resume_config, training_session
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _transpose(arr):
     """Exchange batch and time axes.
@@ -52,24 +53,11 @@ class TrainState(flax.training.train_state.TrainState):
     key: jax.Array
 
 
-class Metrics(TypedDict):
-    """Masked loss and action accuracies reported for one batch or epoch."""
-
-    loss: float
-    accuracy: float
-    non_noop_accuracy: float
-
-
 class BatchProgress(NamedTuple):
     """Completed batches and their metric totals for one split."""
 
     completed: int
-    totals: Metrics
-
-    def average(self):
-        """Return the mean over batches, including any final short batch."""
-        # Divide only once, after all batches of this split are accounted for.
-        return {name: value / self.completed for name, value in self.totals.items()}
+    totals: dict[str, jax.Array]
 
 
 class CloningProgress(NamedTuple):
@@ -87,55 +75,9 @@ class CloningProgress(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
-# Loss / metrics
-# ---------------------------------------------------------------------------
-
-def masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB):
-    """Average action cross entropy over unmasked timesteps.
-
-    Args:
-        logits_TBA: Time-major action logits for each batch lane.
-        actions_TB: Time-major integer action labels.
-        mask_TB: Time-major valid-timestep weights.
-
-    Returns:
-        The masked mean loss with the existing denominator epsilon.
-    """
-
-    # Weight each action loss by its valid-timestep mask before taking the mean.
-    loss = optax.softmax_cross_entropy_with_integer_labels(logits_TBA, actions_TB)
-    return (loss * mask_TB).sum() / (mask_TB.sum() + 1e-8)
-
-
-def compute_metrics(logits_TBA, actions_TB, mask_TB) -> Metrics:
-    """Measure masked action accuracy and loss.
-
-    Args:
-        logits_TBA: Time-major action logits for each batch lane.
-        actions_TB: Time-major integer action labels.
-        mask_TB: Time-major valid-timestep weights.
-
-    Returns:
-        Loss, overall accuracy, and accuracy excluding NOOP labels.
-    """
-    preds = jnp.argmax(logits_TBA, -1)
-    correct = (preds == actions_TB) * mask_TB
-    accuracy = correct.sum() / (mask_TB.sum() + 1e-8)
-
-    # The final action is NOOP; exclude its labels only from the second accuracy.
-    noop_action = logits_TBA.shape[-1] - 1
-    non_noop_mask = (actions_TB != noop_action) * mask_TB
-    non_noop_accuracy = (correct * non_noop_mask).sum() / (non_noop_mask.sum() + 1e-8)
-    return Metrics(
-        loss=masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB),
-        accuracy=accuracy,
-        non_noop_accuracy=non_noop_accuracy,
-    )
-
-
-# ---------------------------------------------------------------------------
 # Model
 # ---------------------------------------------------------------------------
+
 
 def make_model(config):
     """Construct the retained recurrent actor-critic model.
@@ -181,7 +123,9 @@ def get_train_state(rng, obs_shape, config, num_steps):
 
     # Parameter initialization consumes its key before the stored dropout key.
     rng, _rng = jax.random.split(rng)
-    variables = model.init(_rng, init_hidden, (dummy_obs, dummy_hand, dummy_dones, dummy_avail))
+    variables = model.init(
+        _rng, init_hidden, (dummy_obs, dummy_hand, dummy_dones, dummy_avail)
+    )
     params = variables["params"]
 
     if config.get("ANNEAL_LR", False):
@@ -195,196 +139,140 @@ def get_train_state(rng, obs_shape, config, num_steps):
 
     tx = optax.adamw(learning_rate=lr)
     rng, dropout_key = jax.random.split(rng)
-    return TrainState.create(apply_fn=model.apply, params=params, tx=tx, key=dropout_key)
+    return TrainState.create(
+        apply_fn=model.apply, params=params, tx=tx, key=dropout_key
+    )
 
 
 # ---------------------------------------------------------------------------
 # Train / eval steps
 # ---------------------------------------------------------------------------
 
-@jax.jit
-def train_step(state, obs_TBO, actions_TB, legal_moves_TBA, mask_TB, init_hidden, dropout_key):
-    """Apply one masked behavior-cloning gradient update.
+
+@partial(jax.jit, static_argnames="metrics")
+def train_step(state, inputs, dropout_key, totals, metrics):
+    """Apply one masked behaviour-cloning gradient update.
 
     Args:
         state: Current parameters and optimizer state.
-        obs_TBO: Time-major observations.
-        actions_TB: Time-major action labels.
-        legal_moves_TBA: Time-major legal-action masks.
-        mask_TB: Time-major valid-timestep weights.
-        init_hidden: Initial recurrent carry for this trajectory batch.
+        inputs: Prepared time-major model inputs, labels and initial carry.
         dropout_key: Key supplied to the model dropout collection.
+        totals: Training counters from earlier batches of this epoch.
+        metrics: Static selection for the training split.
 
     Returns:
-        Updated training state and metrics from the pre-update logits.
+        Updated training state and totals from the pre-update logits.
     """
-    def _loss_fn(params):
-        """Evaluate the differentiable masked action loss.
+    obs, actions, legal, mask, hidden = inputs
+
+    def loss_fn(params):
+        """Compute the objective and update counters from one forward pass.
 
         Args:
             params: Actor-critic parameters being differentiated.
 
         Returns:
-            The scalar loss and auxiliary action logits.
+            Differentiable mean loss and selected auxiliary counters.
         """
-
-        # Apply the current parameters to this batch and return the masked objective with its metrics.
-        _, logits_TBA, _ = state.apply_fn(
+        # Dropout and legal masking must match the policy used for learning.
+        _, logits, _ = state.apply_fn(
             {"params": params},
-            init_hidden,
-            (obs_TBO, jnp.zeros_like(obs_TBO[..., :1]), jnp.zeros_like(mask_TB), legal_moves_TBA),
+            hidden,
+            (obs, jnp.zeros_like(obs[..., :1]), jnp.zeros_like(mask), legal),
             training=True,
             rngs={"dropout": dropout_key},
         )
-        logits_TBA = logits_TBA - (1 - legal_moves_TBA) * 1e10
-        return masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB), logits_TBA
+        logits = logits - (1 - legal) * 1e10
+        loss = cloning.masked_cross_entropy_totals(logits, actions, mask)
+        counters = metrics.accumulate(totals, logits, actions, mask, loss=loss)
+        return loss[0] / (loss[1] + 1e-8), counters
 
-    # Reuse the same forward logits for gradients and pre-update metrics.
-    (loss, logits_TBA), grads = jax.value_and_grad(_loss_fn, has_aux=True)(state.params)
-    new_state = state.apply_gradients(grads=grads)
-    metrics = compute_metrics(logits_TBA, actions_TB, mask_TB)
-    return new_state, metrics
+    # Only the mean loss contributes to the parameter update.
+    (_, counters), grads = jax.value_and_grad(loss_fn, has_aux=True)(state.params)
+    return state.apply_gradients(grads=grads), counters
 
 
-@jax.jit
-def eval_step(state, obs_TBO, actions_TB, legal_moves_TBA, mask_TB, init_hidden):
-    """Measure a trajectory batch without gradients or dropout.
+@partial(jax.jit, static_argnames="metrics")
+def eval_step(state, inputs, totals, metrics):
+    """Measure a held-out batch without gradients or dropout.
 
     Args:
-        state: Parameters and model apply function to evaluate.
-        obs_TBO: Time-major observations.
-        actions_TB: Time-major action labels.
-        legal_moves_TBA: Time-major legal-action masks.
-        mask_TB: Time-major valid-timestep weights.
-        init_hidden: Initial recurrent carry for this trajectory batch.
+        state: Current parameters and model apply function.
+        inputs: Prepared time-major model inputs, labels and initial carry.
+        totals: Validation counters from earlier batches of this epoch.
+        metrics: Static selection for the validation split.
 
     Returns:
-        Masked loss and action accuracy metrics.
+        Updated validation counters.
     """
-
-    # Run the held-out batch without an optimizer update and summarize its predictions.
-    _, logits_TBA, _ = state.apply_fn(
+    # Accuracy alone needs only legal logits and the recorded labels.
+    obs, actions, legal, mask, hidden = inputs
+    _, logits, _ = state.apply_fn(
         {"params": jax.lax.stop_gradient(state.params)},
-        init_hidden,
-        (obs_TBO, jnp.zeros_like(obs_TBO[..., :1]), jnp.zeros_like(mask_TB), legal_moves_TBA),
+        hidden,
+        (obs, jnp.zeros_like(obs[..., :1]), jnp.zeros_like(mask), legal),
         training=False,
     )
-    logits_TBA = logits_TBA - (1 - legal_moves_TBA) * 1e10
-    return compute_metrics(logits_TBA, actions_TB, mask_TB)
-
-
-# ---------------------------------------------------------------------------
-# Self-play evaluation
-# ---------------------------------------------------------------------------
-
-def eval_self_play(rng, train_state, config):
-    """Summarize greedy self-play scores for current parameters.
-
-    Args:
-        rng: Key passed to the existing cross-play evaluator.
-        train_state: State containing the parameters to evaluate.
-        config: Training configuration used to construct evaluation settings.
-
-    Returns:
-        Mean, median, extrema, and the number of perfect rollout scores.
-    """
-    # Evaluate the learned policy on game-legal moves with a single score pass.
-    eval_config = {
-        **normalized_training_config(config, plain_only=True),
-        "PUBLIC_RNN": False,
-        "ACTOR_FF_STREAM": False,
-        "CRITIC_FF_STREAM": False,
-        "NUM_GPUS": jax.device_count(),
-        "GREEDY_EVAL": True,
-    }
-    _, _, _, _, _, _, _, _, sp_scores_raw = get_cross_play_scores(
-        rng, [{"params": train_state.params}], conv_idx=-1, config=eval_config
-    )
-    # sp_scores_raw: (1, num_rollouts) — flatten to per-rollout scores
-    rollout_scores = sp_scores_raw[0]
-    return {
-        "mean": float(rollout_scores.mean()),
-        "median": float(jnp.median(rollout_scores)),
-        "max": float(rollout_scores.max()),
-        "min": float(rollout_scores.min()),
-        "perfect": int((rollout_scores == 25).sum()),
-    }
+    logits = logits - (1 - legal) * 1e10
+    return metrics.accumulate(totals, logits, actions, mask)
 
 
 # ---------------------------------------------------------------------------
 # Training loop
 # ---------------------------------------------------------------------------
 
-def _load_datasets(config, rng):
+
+def _load_datasets(config, rng, *, validate):
     """Load filtered games and construct training and validation loaders.
 
     Args:
         config: Dataset paths, split, augmentation, and batch settings.
         rng: Key advanced through shuffle, augmentation, and optional split.
+        validate: Whether validation needs the policy to replay any games.
 
     Returns:
-        The remaining key, training dataset, and both loaders.
+        The remaining key, training dataset and loaders. Unused validation
+        batches are represented by their offsets in the recording.
     """
     # Allocate loader and augmentation keys before any optional index split.
     rng, shuffle_rng = jax.random.split(rng)
-    min_score = int(config["MIN_SCORE"]) if config.get("MIN_SCORE") is not None else None
+    min_score = (
+        int(config["MIN_SCORE"]) if config.get("MIN_SCORE") is not None else None
+    )
 
     aug_key = None
     if config.get("COLOR_AUGMENT", False):
         rng, aug_key = jax.random.split(rng)
 
+    # Allocate the same training split whether validation is published or hidden.
+    train_indices = val_indices = None
     if config.get("DATASET_PATH") is not None:
-        # Single-file mode: split into train/val by index.
-        from safetensors.numpy import load_file as _load_file
-
-        n_total = len(_load_file(config["DATASET_PATH"])["game_ids"])
-        split_frac = config.get("TRAIN_SPLIT_FRAC", 0.9)
+        train_path = val_path = config["DATASET_PATH"]
+        n_total = game_count(train_path)
         rng, split_rng = jax.random.split(rng)
         perm = np.array(jax.random.permutation(split_rng, n_total))
-        n_train = int(n_total * split_frac)
+        n_train = int(n_total * config.get("TRAIN_SPLIT_FRAC", 0.9))
         train_indices, val_indices = perm[:n_train], perm[n_train:]
-        train_dataset = HanabiLiveGamesDataset(
-            file=config["DATASET_PATH"], game_indices=train_indices, min_score=min_score,
-            color_shuffle_key=aug_key,
-        )
-        val_dataset = HanabiLiveGamesDataset(
-            file=config["DATASET_PATH"], game_indices=val_indices, min_score=min_score
-        )
     else:
-        # Two-file mode (original behaviour).
-        train_dataset = HanabiLiveGamesDataset(
-            file=config["DATASET_PATH_TRAIN"], min_score=min_score,
-            color_shuffle_key=aug_key,
-        )
+        train_path = config["DATASET_PATH_TRAIN"]
+        val_path = config["DATASET_PATH_VAL"]
+
+    batch_size = config["BATCH_SIZE"]
+    train_dataset = HanabiLiveGamesDataset(
+        train_path,
+        game_indices=train_indices,
+        min_score=min_score,
+        color_shuffle_key=aug_key,
+    )
+    train_loader = HanabiLiveGamesDataloader(train_dataset, batch_size, shuffle_rng)
+    if validate:
         val_dataset = HanabiLiveGamesDataset(
-            file=config["DATASET_PATH_VAL"], min_score=min_score
+            val_path, game_indices=val_indices, min_score=min_score
         )
-
-    def _print_dataset_stats(name, dataset):
-        """Print the retained post-filter dataset summary.
-
-        Args:
-            name: Label identifying the training or validation split.
-            dataset: Filtered dataset whose game scores are summarized.
-
-        Returns:
-            None.
-        """
-
-        # Summarize the scores that remain after the dataset filters have been applied.
-        scores = np.array(dataset.games.scores)
-        print(
-            f"  {name}: {len(dataset)} games | "
-            f"score mean={scores.mean():.2f}, median={float(np.median(scores)):.1f}, "
-            f"min={scores.min()}, max={scores.max()}"
-        )
-
-    print("Dataset stats (after filtering):")
-    _print_dataset_stats("train", train_dataset)
-    _print_dataset_stats("val  ", val_dataset)
-
-    train_loader = HanabiLiveGamesDataloader(train_dataset, config["BATCH_SIZE"], shuffle_rng)
-    val_loader = HanabiLiveGamesDataloader(val_dataset, config["BATCH_SIZE"])
+        val_loader = HanabiLiveGamesDataloader(val_dataset, batch_size)
+    else:
+        # Only batch boundaries affect recovery and the next epoch's RNG.
+        val_loader = range(0, game_count(val_path, val_indices, min_score), batch_size)
     return rng, train_dataset, train_loader, val_loader
 
 
@@ -412,27 +300,25 @@ def _initialize_training(config, rng, train_dataset, train_loader):
     dummy_batch = next(iter(train_loader))
     rng, _rng = jax.random.split(rng)
     dummy_traj = get_trajectory_batch(
-        jax.random.split(_rng, config["BATCH_SIZE"]), dummy_batch.decks, dummy_batch.actions
+        jax.random.split(_rng, dummy_batch.actions.shape[0]),
+        dummy_batch.decks,
+        dummy_batch.actions,
     )
-    dummy_obs, _, _, _ = transform_trajectory_batch(dummy_traj, dummy_batch.game_len_masks)
+    dummy_obs, _, _, _ = transform_trajectory_batch(
+        dummy_traj, dummy_batch.game_len_masks
+    )
     # dummy_obs: (B*P, T, obs_dim) — use shape to get obs_dim and B
     B_total, T, obs_dim = dummy_obs.shape
     print(f"BC obs_dim: {obs_dim}, PUBLIC_RNN: {config.get('PUBLIC_RNN')}")
     config["ACTION_DIM"] = 21  # Retain this workflow's two-player action width.
 
-    num_batches_per_epoch = len(train_dataset) // config["BATCH_SIZE"]
+    # Keep the existing annealing horizon, allowing a single short batch.
+    num_batches_per_epoch = max(1, len(train_dataset) // config["BATCH_SIZE"])
     num_steps = config["NUM_EPOCHS"] * num_batches_per_epoch
 
     rng, _rng = jax.random.split(rng)
     train_state = get_train_state(_rng, (B_total, obs_dim), config, num_steps)
     return rng, train_state, get_trajectory_batch
-
-
-def _empty_batches():
-    """Return empty totals for a fresh training or validation pass."""
-    # Keep the numeric shapes stable between the first batch and a resumed pass.
-    zero = jnp.zeros(())
-    return BatchProgress(0, Metrics(loss=zero, accuracy=zero, non_noop_accuracy=zero))
 
 
 def _prepare_batch(config, traj, game_len_masks):
@@ -460,15 +346,16 @@ def _prepare_batch(config, traj, game_len_masks):
     return obs_T, act_T, legal_T, mask_T, init_hidden
 
 
-def _run_batches(config, progress, loader, replay, session, *, training):
+def _run_batches(config, progress, loader, replay, session, metrics, *, training):
     """Finish one split of the current epoch, allowing stops between batches.
 
     Args:
         config: Network dimensions used to prepare model inputs.
         progress: Model, keys and partial epoch statistics.
-        loader: Training or validation examples in their original order.
+        loader: Ordered examples or batch offsets for silent validation.
         replay: Compiled trajectory replay function.
         session: Shared checkpoint owner for this experiment.
+        metrics: Fixed counters for this split.
         training: Whether the split uses dropout and optimizer updates.
 
     Returns:
@@ -479,7 +366,8 @@ def _run_batches(config, progress, loader, replay, session, *, training):
     completed = int(split.completed)
     if completed == len(loader):
         return progress
-    batches = loader.iter_from(completed)
+    measured = training or bool(split.totals)
+    batches = loader.iter_from(completed) if measured else loader[completed:]
     if training:
         batches = tqdm(
             batches,
@@ -491,16 +379,19 @@ def _run_batches(config, progress, loader, replay, session, *, training):
     for batch in batches:
         # Preserve the original RNG split for each pass, including dropout.
         keys = jax.random.split(progress.rng, 3 if training else 2)
-        game_keys = jax.random.split(keys[1], batch.actions.shape[0])
-        trajectory = replay(game_keys, batch.decks, batch.actions)
-        inputs = _prepare_batch(config, trajectory, batch.game_len_masks)
-        if training:
-            model, metrics = train_step(progress.model, *inputs, keys[2])
-        else:
-            metrics = eval_step(progress.model, *inputs)
+        totals = split.totals
+        if measured:
+            game_keys = jax.random.split(keys[1], batch.actions.shape[0])
+            trajectory = replay(game_keys, batch.decks, batch.actions)
+            inputs = _prepare_batch(config, trajectory, batch.game_len_masks)
+            if training:
+                model, totals = train_step(
+                    progress.model, inputs, keys[2], totals, metrics
+                )
+            else:
+                totals = eval_step(progress.model, inputs, totals, metrics)
 
         # Keep totals until the whole split finishes, even across allocations.
-        totals = {key: value + metrics[key] for key, value in split.totals.items()}
         completed += 1
         split = BatchProgress(completed, totals)
         if training:
@@ -518,92 +409,77 @@ def _run_batches(config, progress, loader, replay, session, *, training):
     return progress
 
 
-def _evaluate_self_play(config, rng, train_state, epoch, save_dir, best_sp_mean, log):
-    """Run scheduled self-play and save an improved score checkpoint.
+def _update_best(name, previous, score, save_dir, params):
+    """Remember an improvement and export the model that achieved it.
 
     Args:
-        config: Self-play interval and evaluation configuration.
-        rng: Key advanced only when the evaluation interval is reached.
-        train_state: Parameters evaluated and optionally saved.
-        epoch: Zero-based epoch index for interval selection.
-        save_dir: Checkpoint directory, or None when saving is disabled.
-        best_sp_mean: Highest self-play mean from earlier epochs.
-        log: Epoch log updated with scheduled self-play results.
+        name: Inference checkpoint basename.
+        previous: Best score through the previous epoch.
+        score: Score for this epoch, if computed.
+        save_dir: Optional model destination.
+        params: Evaluated parameters.
 
     Returns:
-        The remaining key and highest observed self-play mean.
+        Best observed score to date.
     """
-    # Preserve the validation-before-self-play checkpoint and logging order.
-    interval = config.get("EVAL_SELF_PLAY_INTERVAL", 0)
-    if interval > 0 and (epoch + 1) % interval == 0:
-        rng, _rng = jax.random.split(rng)
-        sp_metrics = eval_self_play(_rng, train_state, config)
-        log["self_play"] = sp_metrics
-
-        sp_mean = sp_metrics["mean"]
-        if sp_mean > best_sp_mean:
-            best_sp_mean = sp_mean
-            if save_dir is not None:
-                save_params(
-                    train_state.params,
-                    os.path.join(save_dir, "best_sp_mean.safetensors"),
-                )
-        log["best_sp_mean"] = best_sp_mean
-    return rng, best_sp_mean
+    # Sweep trials still track their objective with model export disabled.
+    if score is None or score <= previous:
+        return previous
+    if save_dir is not None:
+        save_params(params, os.path.join(save_dir, f"{name}.safetensors"))
+    return score
 
 
-def _finish_epoch(config, progress):
-    """Publish the validation results and advance the training epoch.
+def _finish_epoch(config, progress, metrics, evaluate):
+    """Select the best models and close one completed epoch.
 
     Args:
-        config: Logging, self-play and model export settings.
+        config: Self-play and model export settings.
         progress: State after the last validation batch.
+        metrics: Fixed training and validation counters.
+        evaluate: Optional shared deployment evaluator.
 
     Returns:
         State ready for a fresh permutation of the training examples.
     """
-    # The original best-model rule uses accuracy excluding no-op examples.
+    # Keep the historical checkpoint order and validation selection rule.
     save_dir = config["SAVE_PATH"]
-    epoch = int(progress.epoch)
-    validation = progress.validation.average()
-    val_acc = float(validation["non_noop_accuracy"])
-    best_val_acc = float(progress.best_val_acc)
-    if val_acc > best_val_acc:
-        best_val_acc = val_acc
-        if save_dir is not None:
-            save_params(
-                progress.model.params,
-                os.path.join(save_dir, "best_val_acc.safetensors"),
-            )
-
-    # Evaluate before resetting the metric totals so the whole epoch logs together.
-    log = {
-        "train": progress.training.average(),
-        "val": validation,
-        "best_val_acc": best_val_acc,
-        "best_sp_mean": float(progress.best_sp_mean),
-    }
-    rng, best_sp_mean = _evaluate_self_play(
-        config, progress.rng, progress.model, epoch, save_dir, log["best_sp_mean"], log
-    )
-    print(
-        f"Epoch {epoch + 1}: val_acc={validation['accuracy']:.4f} "
-        f"non_noop={val_acc:.4f} best_val={best_val_acc:.4f} best_sp={best_sp_mean:.2f}"
-    )
-    if save_dir is not None and config.get("CHECKPOINTS", False):
-        save_params(
-            progress.model.params, os.path.join(save_dir, f"epoch_{epoch}.safetensors")
+    params = progress.model.params
+    epoch = int(progress.epoch) + 1
+    best_val = progress.best_val_acc
+    if metrics.validation.checkpoint:
+        score = metrics.validation.checkpoint_accuracy(
+            progress.validation.totals, progress.validation.completed
         )
-    if config["WANDB_MODE"] != "disabled":
-        record_metrics(log)
+        best_val = _update_best("best_val_acc", best_val, score, save_dir, params)
 
+    # Keep the original dropout stream. Evaluation itself uses fixed Game Seeds.
+    best_sp = progress.best_sp_mean
+    rng = progress.rng
+    interval = config.get("EVAL_SELF_PLAY_INTERVAL", 0)
+    scores = {"best_val_acc": best_val}
+    if interval and epoch % interval == 0:
+        rng, _ = jax.random.split(rng)
+        if evaluate is not None:
+            scores.update(evaluate([{"params": params}]))
+            best_sp = _update_best(
+                "best_sp_mean", best_sp, scores.get("self_play_score"), save_dir, params
+            )
+            scores["best_sp_mean"] = best_sp
+
+    # Inference files retain zero-based names. Reports count completed epochs.
+    if save_dir is not None and config.get("CHECKPOINTS", False):
+        save_params(params, os.path.join(save_dir, f"epoch_{epoch - 1}.safetensors"))
+    metrics.publish_epoch(
+        epoch, progress.training.totals, progress.validation.totals, scores
+    )
     return progress._replace(
         rng=rng,
-        epoch=epoch + 1,
-        training=_empty_batches(),
-        validation=_empty_batches(),
-        best_val_acc=best_val_acc,
-        best_sp_mean=best_sp_mean,
+        epoch=epoch,
+        training=BatchProgress(0, metrics.training.empty()),
+        validation=BatchProgress(0, metrics.validation.empty()),
+        best_val_acc=best_val,
+        best_sp_mean=best_sp,
     )
 
 
@@ -613,11 +489,30 @@ def _run_training(config, session):
     Args:
         config: Frozen dataset and training settings.
         session: Shared checkpoint and logging owner.
+
+    Raises:
+        ValueError: A required split has no games after filtering.
     """
     # Recreate the same split and model template before restoring dynamic state.
     rng = jax.random.PRNGKey(config["SEED"])
-    rng, dataset, train_loader, val_loader = _load_datasets(config, rng)
+    metrics = cloning.EpochMetrics.for_run(config)
+    validate = metrics.validation.checkpoint or bool(metrics.validation.names)
+    rng, dataset, train_loader, val_loader = _load_datasets(
+        config, rng, validate=validate
+    )
+
+    # Require games for learning and for any requested validation score.
+    if not train_loader:
+        raise ValueError(
+            "No training games remain. Check TRAIN_SPLIT_FRAC and MIN_SCORE."
+        )
+    if not val_loader and validate:
+        raise ValueError(
+            "No validation games remain. Check TRAIN_SPLIT_FRAC and MIN_SCORE."
+        )
     rng, model, replay = _initialize_training(config, rng, dataset, train_loader)
+    evaluate = metrics.make_evaluator(config)
+
     # A checkpoint can fall inside either split, even during the first epoch.
     batches = len(train_loader) + len(val_loader)
     progress = session.restore(
@@ -627,8 +522,8 @@ def _run_training(config, session):
             train_loader.shuffle_key,
             dataset.color_shuffle_key,
             0,
-            _empty_batches(),
-            _empty_batches(),
+            BatchProgress(0, metrics.training.empty()),
+            BatchProgress(0, metrics.validation.empty()),
             -float("inf"),
             -float("inf"),
         ),
@@ -640,14 +535,17 @@ def _run_training(config, session):
     train_loader.shuffle_key = progress.shuffle_key
     dataset.color_shuffle_key = progress.color_key
     while progress.epoch < config["NUM_EPOCHS"]:
-        for loader, training in ((train_loader, True), (val_loader, False)):
+        for loader, split, training in (
+            (train_loader, metrics.training, True),
+            (val_loader, metrics.validation, False),
+        ):
             progress = _run_batches(
-                config, progress, loader, replay, session, training=training
+                config, progress, loader, replay, session, split, training=training
             )
             if progress is None:
                 return
 
-        progress = _finish_epoch(config, progress)
+        progress = _finish_epoch(config, progress, metrics, evaluate)
         if session.save(progress, final=progress.epoch == config["NUM_EPOCHS"]):
             return
     if config["SAVE_PATH"] is not None:
@@ -667,16 +565,10 @@ def _dataset_digests(config):
     keys = ["DATASET_PATH"]
     if config.get("DATASET_PATH") is None:
         keys = ["DATASET_PATH_TRAIN", "DATASET_PATH_VAL"]
-    digests = []
     for key in keys:
         config[key] = os.path.abspath(config[key])
-        # Paths alone cannot tell us whether a saved permutation still fits the data.
-        digest = hashlib.sha256()
-        with open(config[key], "rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-        digests.append(digest.hexdigest())
-    return digests
+    # Paths alone cannot tell us whether a saved permutation still fits the data.
+    return [file_digest(config[key]) for key in keys]
 
 
 def _new_directory(root, seed):
@@ -739,6 +631,7 @@ def train(config, *, resume=None):
 # HP sweep
 # ---------------------------------------------------------------------------
 
+
 def tune(default_config):
     """Launch the existing random hyperparameter sweep.
 
@@ -750,20 +643,22 @@ def tune(default_config):
     """
 
     # Define the existing search space, then submit each sampled configuration to the same trainer.
-    default_config = normalized_training_config(default_config, plain_only=True)
+    default_config = normalized_training_config(
+        dict(default_config, HP_TUNE=True), plain_only=True
+    )
     sweep_config = {
         "name": f"ActorCritic-LSTM-BC-Sweep-{default_config.get('SWEEP_FITNESS', 'best_sp_mean')}",
         "method": "random",
-        "metric": {"name": default_config.get("SWEEP_FITNESS", "best_sp_mean"), "goal": "maximize"},
+        "metric": {"name": cloning.sweep_fitness(default_config), "goal": "maximize"},
         "parameters": {
-            "LR":           {"values": [5e-4, 1e-3, 3e-3, 5e-3]},
-            "LR_FINAL":     {"values": [1e-5, 5e-5, 1e-4]},
+            "LR": {"values": [5e-4, 1e-3, 3e-3, 5e-3]},
+            "LR_FINAL": {"values": [1e-5, 5e-5, 1e-4]},
             "DROPOUT_RATE": {"values": [0.2, 0.3, 0.5]},
-            "MIN_SCORE":    {"values": [0, 15, 20, 23]},
-            "LAYER_WIDTH":  {"values": [256, 512, 1024]},
+            "MIN_SCORE": {"values": [0, 15, 20, 23]},
+            "LAYER_WIDTH": {"values": [256, 512, 1024]},
             "NUM_RNN_LAYERS": {"values": [1, 2]},
-            "NUM_FF_LAYERS":  {"values": [0, 1, 2]},
-            "BATCH_SIZE":   {"values": [128, 256]},
+            "NUM_FF_LAYERS": {"values": [0, 1, 2]},
+            "BATCH_SIZE": {"values": [128, 256]},
         },
     }
 
@@ -801,25 +696,7 @@ def tune(default_config):
 # ---------------------------------------------------------------------------
 
 
-def parse_args() -> argparse.Namespace:
-    """Parse the input or recovery directory and optional GPU selection.
-
-    Returns:
-        The parsed command-line arguments.
-    """
-
-    # Read command options before resolving configuration or starting any work.
-    parser = argparse.ArgumentParser()
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--config-file", help="Fully resolved YAML training settings.")
-    source.add_argument("--resume", help="Existing cloning run directory.")
-    parser.add_argument(
-        "--gpu",
-        type=str,
-        default=None,
-        help="GPU id(s) to use, e.g. 0 or 1,2 (sets CUDA_VISIBLE_DEVICES)",
-    )
-    return parser.parse_args()
+parse_args = partial(parse_experiment_args, "bc")
 
 
 def main():
@@ -840,13 +717,13 @@ def main():
         return
 
     # Reserve a stable directory for the default CLI, or use the frozen path.
-    if args.config_file:
-        config = OmegaConf.to_container(OmegaConf.load(args.config_file), resolve=True)
-    else:
-        with initialize(version_base=None, config_path="../config"):
-            config = OmegaConf.to_container(compose(config_name="bc"), resolve=True)
-        if not config.get("HP_TUNE") and config.get("SAVE_PATH") is not None:
-            config["SAVE_PATH"] = _new_directory(config["SAVE_PATH"], config["SEED"])
+    config = load_experiment(args, "bc")
+    if (
+        not args.config_file
+        and not config.get("HP_TUNE")
+        and config.get("SAVE_PATH") is not None
+    ):
+        config["SAVE_PATH"] = _new_directory(config["SAVE_PATH"], config["SEED"])
 
     if config.get("HP_TUNE", False):
         tune(config)

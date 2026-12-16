@@ -425,12 +425,13 @@ def normalize_and_combine_actor_advantages(
         reward/cost advantages for PPO-Lagrangian controllers.
     """
 
-    # Normalize rewards over participating actors before applying the cost penalty.
-
+    # A minibatch may contain only players waiting for a turn. Its masked
+    # sums are zero, so use a safe divisor for both moments.
     actor_mask = actor_mask.astype(jnp.float32)
-    gae_mean = jnp.sum(actor_mask * reward_advantages) / actor_mask.sum()
+    divisor = jnp.maximum(actor_mask.sum(), 1.0)
+    gae_mean = jnp.sum(actor_mask * reward_advantages) / divisor
     gae_std = jnp.sqrt(
-        jnp.sum(actor_mask * (reward_advantages - gae_mean) ** 2) / actor_mask.sum()
+        jnp.sum(actor_mask * (reward_advantages - gae_mean) ** 2) / divisor
     )
     normalized_reward_advantages = (reward_advantages - gae_mean) / (gae_std + 1e-10)
     return combine_reward_cost_advantages(

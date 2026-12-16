@@ -4,45 +4,39 @@ import time
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from flax.training.train_state import TrainState
 from jaxmarl.wrappers.baselines import load_params
 
 from rl.game.game_seed import runtime_key_from_game_seed_key
-from rl.training.hdr.ippo_hdr_recurrent_logging import record_update
+from rl.metrics.reporting import system_metrics
+from rl.metrics.training import TrainingMetrics
+from rl.training.environment import reset_environment
+from rl.training.hdr.ippo_hdr_recurrent_logging import build_evaluator, record_update
+from rl.training.hdr.ippo_hdr_recurrent_rollout import RecurrentState
 from rl.training.hdr.ippo_hdr_recurrent_update import build_update_step
+from rl.training.training_setup import build_learning_rate_schedule
 
 
-def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng, frozen):
-    """Load the actor and initialize the trainable and frozen networks.
+def initialize_parameters(network, config, env, rng, frozen):
+    """Load a reference actor and initialize the matching critic.
 
     Args:
-        ActorCriticRNN: The unchanged actor-critic Flax class.
-        ActorLstm: The unchanged recurrent actor Flax class.
-        config: Mutable training and network configuration.
-        env: Wrapped batched-training environment.
-        rng: JAX random key at the current phase boundary.
-        frozen: Complete reference model from a previous allocation, if available.
+        network: Recurrent actor and critic.
+        config: Experiment settings and reference checkpoint location.
+        env: Training environment.
+        rng: Network initialization key.
+        frozen: Complete saved reference from a previous allocation, if available.
 
     Returns:
-        Network and the original parameters shared by the two policies at startup.
+        Parameters shared by both policies at the start of training.
     """
-    # Rebuild the policy functions before binding the optimizer to the saved weights.
-    actor_module = ActorLstm(
-        preprocessing_features=config.network.preprocessing_features,
-        lstm_features=config.network.lstm_features,
-        postprocessing_features=config.network.postprocessing_features,
-        action_dim=config.network.action_dim,
-        dropout_rate=config.network.dropout,
-        activation_fn_name=config.network.act_fn,
-    )
-    network = ActorCriticRNN(
-        actor=actor_module, critic_features=config.network.critic_features
-    )
+    # Restoring a run must never require the original external actor checkpoint.
     if frozen is not None:
-        return network, jax.tree.map(jnp.asarray, frozen)
+        return jax.tree.map(jnp.asarray, frozen)
 
-    # The actor and its KL reference start with exactly the same parameters.
+    # The trainable actor starts at its own frozen KL reference.
     actor_params = load_params(config.network.weights_checkpoint_path)
     obs_shape = env.observation_space(env.agents[0]).shape
 
@@ -57,7 +51,7 @@ def initialize_network(ActorCriticRNN, ActorLstm, config, env, rng, frozen):
     _, init_key = jax.random.split(rng)
     network_params = jax.jit(network.init)(init_key, init_hstate, init_x)
     network_params["params"]["actor"] = actor_params
-    return network, network_params
+    return network_params
 
 
 def create_train_state(config, linear_schedule, network, network_params):
@@ -90,7 +84,7 @@ def initialize_environment(config, env, network, game_seed_keys):
 
     Args:
         config: Mutable training and network configuration.
-        env: Wrapped batched-training environment.
+        env: Raw training games.
         network: The initialized actor-critic module.
         game_seed_keys: Dynamic reset keys for the training game batch.
 
@@ -99,73 +93,71 @@ def initialize_environment(config, env, network, game_seed_keys):
     """
     # The chosen game identities arrive as inputs to the compiled training program.
     rng = runtime_key_from_game_seed_key(game_seed_keys[0])
-    obsv, env_state = jax.vmap(env.reset, in_axes=0)(game_seed_keys)
+    obsv, env_state = reset_environment(env, None, game_seed_keys)
     init_hstate = network.initialize_carry(config.num_actors)
 
     return (rng, obsv, env_state, init_hstate)
 
 
-def build_learning_rate_schedule(config):
-    """Bind configuration for the original linear learning-rate schedule.
-
-    Args:
-        config: Mutable training and network configuration.
-
-    Returns:
-        The optimizer-count schedule callback.
-    """
-
-    # Read configuration from the shared object when the optimizer calls the schedule.
-    def linear_schedule(count):
-        """Compute the remaining-update learning-rate fraction.
-
-        Args:
-            count: Optimizer minibatch-update count.
-
-        Returns:
-            The scaled learning rate.
-        """
-        # Convert minibatch counts to completed updates before applying linear decay.
-        frac = (
-            1.0
-            - count
-            // (config.num_minibatches * config.update_epochs)
-            / config.num_updates
-        )
-
-        return config.lr * frac
-
-    return linear_schedule
-
-
-def _run_updates(config, state, update, session):
+def _run_updates(config, state, update, evaluate, metrics, session):
     """Save the post-optimizer state after every scheduled evaluation boundary.
 
     Args:
         config: Recurrent training settings.
         state: Complete initial or restored state.
-        update: Compiled rollout, evaluation and optimization.
+        update: Compiled rollout and optimization.
+        evaluate: Greedy deployment policy evaluator.
+        metrics: Selected training diagnostics.
         session: Allocation recovery owner, if requested.
 
     Returns:
         Final runner, completed update count and best greedy score.
     """
-    # Account only for time spent in active allocations.
-    started = time.monotonic()
-    prior = float(state["elapsed"])
+    # Keep both the timing and the counters for a period across allocations.
+    interval = config.get("LOG_INTERVAL", 1)
+    system = config.get("METRICS", {}).get("system", ())
+    timing = state["timing"]
     completed = int(state["updates"][1][0])
     for index in range(completed, config.num_updates):
+        completed = index + 1
+        final = completed == config.num_updates
+        report = final or completed % interval == 0
         previous = state["updates"]
-        updates, metrics = update(previous, state["frozen"], *state["evaluation"])
-        jax.block_until_ready(updates)
+        incoming, (_, best) = previous
 
-        # Greedy scores describe the incoming policy. Recovery continues with
-        # the outgoing one, including its updated optimizer and recurrent memory.
-        elapsed = prior + time.monotonic() - started
-        record_update(config, previous, metrics, index, elapsed)
-        state["elapsed"] = elapsed
-        state["updates"] = updates
-        final = index + 1 == config.num_updates
+        # Score the incoming policy and continue from its optimized successor.
+        if timing:
+            started = time.monotonic()
+        summary = evaluate(state["evaluation"], incoming.actor.params, report)
+        if timing:
+            jax.block_until_ready(summary)
+            training_start = time.monotonic()
+            timing["evaluation_seconds"] += training_start - started
+
+        outgoing, values = update(incoming, state["frozen"])
+        jax.block_until_ready(outgoing)
+        if timing:
+            timing["training_seconds"] += time.monotonic() - training_start
+        summary, values = jax.device_get((summary, values))
+        state["totals"] = metrics.combine(state["totals"], values)
+
+        # Compare against the previous record before advancing the recovery state.
+        measurements = None
+        if report:
+            measurements = {"train": metrics.report(state["totals"])}
+            if timing:
+                measurements["system"] = system_metrics(
+                    system,
+                    updates=index % interval + 1,
+                    remaining=config.num_updates - completed,
+                    steps_per_update=config.num_envs * config.num_steps,
+                    **timing,
+                )
+                timing.update(training_seconds=0.0, evaluation_seconds=0.0)
+            state["totals"] = metrics.empty(1)
+        record_update(config, previous, summary, completed, measurements)
+        best = np.maximum(best, summary["score"])
+        state["updates"] = (outgoing, (np.int32(completed), best))
         if session is not None and session.save(state, final=final):
             break
 
@@ -173,33 +165,39 @@ def _run_updates(config, state, update, session):
     return {"runner_state": runner, "update_steps": steps, "best_greedy_score": best}
 
 
-def build_training_loop(
-    ActorCriticRNN,
-    ActorLstm,
-    Transition,
-    batchify,
-    config,
-    env,
-    linear_schedule,
-    unbatchify,
-    session,
-):
-    """Bind the recurrent policy, training environment and allocation boundary.
+def build_training_loop(config, env, network, session):
+    """Bind the recurrent policy, optimizer and deployment evaluator once.
 
     Args:
-        ActorCriticRNN: Actor-critic network class.
-        ActorLstm: Recurrent actor class.
-        Transition: Rollout record class.
-        batchify: Agent dictionary stacking function.
         config: Resolved experiment settings.
-        env: Logged game environment.
-        linear_schedule: Learning-rate schedule for the full run.
-        unbatchify: Actor array unpacking function.
+        env: Raw training environment.
+        network: Recurrent policy and critic.
         session: Allocation recovery owner, if requested.
 
     Returns:
         A callable accepting network, training game and evaluation game keys.
     """
+    # The saved recurrent preset uses lower-case names. Translate only the
+    # existing fields needed by shared optimization and target construction.
+    fields = (
+        "num_actors",
+        "num_minibatches",
+        "update_epochs",
+        "num_updates",
+        "lr",
+        "gamma",
+        "gae_lambda",
+    )
+    ppo = {name.upper(): config[name] for name in fields}
+    linear_schedule = build_learning_rate_schedule(ppo)
+
+    # Resolve the compact report structure once, before tracing the optimizer.
+    metrics = TrainingMetrics(
+        frozenset(config.get("METRICS", {}).get("train", ())), config.num_envs
+    )
+
+    update = jax.jit(build_update_step(config, env, network, metrics, ppo))
+    evaluate = build_evaluator(config, env, network)
 
     # Both policies start from the frozen model. Only one receives PPO updates.
     def train(rng, game_seed_keys, evaluation_game_seed_keys):
@@ -213,26 +211,27 @@ def build_training_loop(
         Returns:
             The completed runner state and greedy evaluation record.
         """
-        # The original greedy evaluator always used the first runtime split.
+        # Preserve the training stream and derive evaluation keys from its own deals.
         frozen = (
             session.read_frozen() if session is not None and session.resume else None
         )
-        network, params = initialize_network(
-            ActorCriticRNN, ActorLstm, config, env, rng, frozen
-        )
+        params = initialize_parameters(network, config, env, rng, frozen)
         actor = create_train_state(config, linear_schedule, network, params)
         rng, observations, games, hidden = initialize_environment(
             config, env, network, game_seed_keys
         )
         _, first_key = jax.random.split(rng)
         dones = jnp.zeros(config.num_actors, dtype=bool)
-        runner = (actor, games, observations, dones, hidden, first_key)
+        runner = RecurrentState(actor, games, observations, dones, hidden, first_key)
         state = {
-            "updates": (runner, (jnp.int32(0), jnp.float32(0))),
-            "evaluation": (first_key, evaluation_game_seed_keys),
+            "updates": (runner, (np.int32(0), np.float32(0))),
+            "evaluation": evaluation_game_seed_keys,
             "frozen": params,
-            "elapsed": 0.0,
+            "timing": {},
+            "totals": metrics.empty(1),
         }
+        if config.get("METRICS", {}).get("system"):
+            state["timing"] = dict(training_seconds=0.0, evaluation_seconds=0.0)
         if session is not None:
             state = session.restore(state, target=config.num_updates)
 
@@ -240,8 +239,6 @@ def build_training_loop(
         # rollout. Only the active state needs to stay on the accelerator.
         del actor, runner, observations, games, hidden, params, frozen
 
-        # One compiled update ends at the existing greedy evaluation interval.
-        step = build_update_step(Transition, batchify, config, env, network, unbatchify)
-        return _run_updates(config, state, jax.jit(step), session)
+        return _run_updates(config, state, update, evaluate, metrics, session)
 
     return train

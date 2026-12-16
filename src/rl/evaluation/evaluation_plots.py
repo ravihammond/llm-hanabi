@@ -1,9 +1,8 @@
 """Plot the existing evaluation scores and action frequencies."""
 
-import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
 
 action_encoding = {
     0: "D0",
@@ -30,96 +29,29 @@ action_encoding = {
 }
 
 
-def _score_matrix(sp_scores, xp_scores, d):
-    """Place self-play and ordered cross-play scores into their matrix.
+def plot_xp_matrix(matrix):
+    """Plot the already measured self-play diagonal and mixed pair scores.
 
     Args:
-        sp_scores: Self-play scores in model order.
-        xp_scores: Ordered cross-play scores for distinct model pairs.
-        d: Number of evaluated models and matrix rows.
+        matrix: Scores indexed by focal policy and partner.
 
     Returns:
-        Matrix containing self-play scores on the diagonal and ordered cross-play scores
-        elsewhere.
+        The complete cross-play figure.
     """
-
-    # Fill the diagonal from self-play while consuming cross-play scores in row order.
-    M = np.zeros((d, d))
-    off_idx = 0
-    for i in range(d):
-        for j in range(d):
-            if i == j:
-                M[i, j] = sp_scores[i]
-            else:
-                M[i, j] = xp_scores[off_idx]
-                off_idx += 1
-
-    return M
-
-
-def plot_xp_matrix(sp_scores, xp_scores, labels=None, save_path=None):
-    """Plot the existing self-play and cross-play score matrix.
-
-    Args:
-        sp_scores: Self-play scores in model order.
-        xp_scores: Ordered cross-play scores for distinct model pairs.
-        labels: Legacy optional labels retained by the plotting interface.
-        save_path: Legacy optional output path retained by the plotting interface.
-
-    Returns:
-        Matplotlib figure containing the self-play and cross-play score matrix.
-    """
-
-    # Calculate the original summaries before drawing the matrix and its score annotations.
-    d = len(sp_scores)
-    assert len(xp_scores) == d * (d - 1), "xp_scores must have length d(d-1)"
-
-    sp_mean = jnp.mean(sp_scores)
-    sp_std = jnp.std(sp_scores)
-    xp_mean = jnp.mean(xp_scores)
-    xp_std = jnp.std(xp_scores)
-
-    # Build the matrix
-    M = _score_matrix(sp_scores, xp_scores, d)
-
-    # Custom red→green colormap
+    # Use one scale across periods so colours remain comparable as policies learn.
+    size = len(matrix)
     cmap = LinearSegmentedColormap.from_list("red_green", ["red", "yellow", "green"])
-
     fig, ax = plt.subplots(figsize=(10, 10))
-    im = ax.imshow(M, cmap=cmap, vmin=10, vmax=25)
+    image = ax.imshow(matrix, cmap=cmap, vmin=10, vmax=25)
+    fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04, label="Score")
+    for (row, column), score in np.ndenumerate(matrix):
+        ax.text(column, row, f"{score:.2f}", ha="center", va="center", fontsize=8)
 
-    # Add colorbar
-    cbar = plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cbar.set_label("Score")
-
-    # Write numbers inside the matrix
-    for i in range(d):
-        for j in range(d):
-            ax.text(
-                j,
-                i,
-                f"{M[i, j]:.2f}",
-                ha="center",
-                va="center",
-                color="black",
-                fontsize=5,
-            )
-
-    ax.set_xticks(range(d))
-    ax.set_yticks(range(d))
-    labels = None
-    if labels is not None:
-        assert len(labels) == d, "labels must have length equal to diag"
-        labels = [label.split("_seed_")[0] for label in labels]
-        ax.set_xticklabels(labels, rotation=45, ha="right")
-        ax.set_yticklabels(labels)
-
-    ax.set_title(
-        f"Avg SP: {sp_mean:.2f} $\\pm$ {sp_std:.2f}, Avg XP: {xp_mean:.2f} $\\pm$ {xp_std:.2f}"
-    )
-
-    plt.tight_layout()
-
+    ax.set_xticks(range(size))
+    ax.set_yticks(range(size))
+    ax.set_ylabel("Focal policy (one seat)")
+    ax.set_xlabel("Partner policy (all remaining seats)")
+    fig.tight_layout()
     return fig
 
 
@@ -138,9 +70,7 @@ def generate_action_plots(action_matrix, process_id):
     action_matrix = action_matrix / (action_matrix.sum(axis=1, keepdims=True) + 1e-10)
     hint_rows = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     play_cols = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    hint_play_action_matrix = action_matrix[jnp.array(hint_rows), :][
-        :, jnp.array(play_cols)
-    ]
+    hint_play_action_matrix = action_matrix[10:20, :10]
     fig, ax = plt.subplots(figsize=(10, 10))
     im = ax.imshow(hint_play_action_matrix, cmap="viridis", vmin=0, vmax=1)
     cbar = plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)

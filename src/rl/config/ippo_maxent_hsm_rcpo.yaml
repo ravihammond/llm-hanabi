@@ -51,7 +51,15 @@ ENV_KWARGS:
 WANDB_MODE: online
 WANDB_PROJECT: ""
 LOG_INTERVAL: 1000
-XP_LOGGING: false
+METRICS:
+  train: [policy_entropy, value_loss, clip_fraction, violation_rate, constraint_objective, constraint_multiplier]
+  eval: []
+  system: [steps_per_second]
+EVAL_GAME_SEED: 1000000
+FINAL_EVAL_GAME_SEED: 2000000
+EVAL_NUM_GAMES: 5000
+EVAL_PARTNERS: []
+TRAIN_PAIRWISE_XP: false
 GREEDY_EVAL: true
 SUFFIX: _HSM_RCPO
 CHECKPOINTS: false

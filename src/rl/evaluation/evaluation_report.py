@@ -1,14 +1,18 @@
 """Format the existing checkpoint-folder setup, progress, and score reports."""
 
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Sequence
 import itertools
+import math
 import os
 import re
 import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
 import jax
 import numpy as np
+
+from rl.metrics.selection import evaluation_game_count
 
 
 class _EvalTheme:
@@ -327,9 +331,9 @@ def print_eval_setup(
     num_checkpoints = len(checkpoint_paths)
     num_agents = _eval_num_agents(config)
     sp_count = num_checkpoints
-    xp_count = len(list(itertools.permutations(range(num_checkpoints), num_agents)))
+    xp_count = math.perm(num_checkpoints, num_agents)
     first_seed = int(config["EVAL_GAME_SEED"]) + int(config["EVAL_GAME_INDEX"])
-    num_games = int(config["EVAL_NUM_GAMES"])
+    num_games = int(evaluation_game_count(config))
     last_seed = first_seed + max(num_games - 1, 0)
     conventions = ", ".join(config.get("CONVENTIONS_STR", [])) or "<none>"
 
@@ -470,6 +474,9 @@ def _extract_score_raws(result: Sequence[Any]) -> tuple[Any | None, Any | None]:
         Optional raw self-play and cross-play scores.
     """
 
+    # Current folder evaluations name their samples explicitly.
+    if hasattr(result, "self_play_raw"):
+        return result.self_play_raw, result.cross_play_raw
     # Preserve the ten-field and nine-field layouts before accepting summaries without raw scores.
     if len(result) >= 10:
         return result[-2], result[-1]

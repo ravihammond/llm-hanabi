@@ -1,23 +1,20 @@
 """Evaluate trained policies through raw Hanabi authority and policy execution."""
 
-import argparse
+import os
+from functools import partial
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
-from hydra import initialize, compose
-from omegaconf import OmegaConf
-import os
-from rl.evaluation.cross_play import get_cross_play_scores
-from rl.evaluation.evaluation_plots import plot_xp_matrix, generate_action_plots
-from rl.evaluation.belief_evaluation import (
-    evaluate_belief_models,
-    build_belief_evaluation_state,
-)
-from rl.models.checkpoint_storage import load_model_parameters
-from rl.models.agent import Agent
-from rl.models.networks import ActorCritic
+
 from rl.envs.evaluation_environment import get_verifier, uses_raw_evaluation
-import time
+from rl.evaluation.cross_play import get_cross_play_scores, make_policy_evaluator
+from rl.metrics.selection import final_evaluation_config
+from rl.models.agent import Agent, configure_policy_inputs
+from rl.models.checkpoint_storage import load_policy_parameters
+from rl.models.networks import ActorCritic
+from rl.training.configuration import load_experiment, parse_experiment_args
 
 
 def _evaluation_environment(config):
@@ -37,25 +34,12 @@ def _evaluation_environment(config):
     if not isinstance(obs_shape, tuple):
         # Ensure we always treat observation as tuple-shaped.
         obs_shape = (int(obs_shape),)
-    # Configure OBL-specific behaviour.
-    if config["OBL"]:
-        # Public RNN is used so the recurrent state sees only public info.
-        config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            # For OBL_APO, discounting and GAE need to be 1.0.
-            assert config["k"] % env.num_agents == 0
-            config["GAMMA"] = 1
-            config["GAE_LAMBDA"] = 1
-    else:
-        # Without OBL, we always compute values for both acting and non-acting players.
-        config["ACTING_PLAYER_ONLY"] = (
-            False  # Necessary since GAE always uses values from the perspective of both acting and non-acting player
-        )
-
-    # If we use a public RNN, we also add FF streams with private info.
-    if config["PUBLIC_RNN"]:
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
+    configure_policy_inputs(config)
+    if config.get("ACTING_PLAYER_ONLY"):
+        if config["k"] % env.num_agents:
+            raise ValueError("OBL acting-player steps must align with players")
+        config["GAMMA"] = 1
+        config["GAE_LAMBDA"] = 1
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
     config["NUM_GPUS"] = jax.device_count()
 
@@ -72,7 +56,7 @@ def _initial_actor_parameters(config, env, obs_shape, rng):
         rng: Original configuration-seeded key used for policy initialization or evaluation.
 
     Returns:
-        Per-model parameter list and its stacked parameter tree.
+        Per-model parameter list.
     """
 
     # Build the original dummy inputs and recurrent carry before initializing and stacking parameters.
@@ -87,174 +71,99 @@ def _initial_actor_parameters(config, env, obs_shape, rng):
             (1, config["NUM_ACTORS"], env.action_space(env.agents[0]).n)
         ),  # avail_actions
     )
-    init_hidden_state_L1W_ = ActorCritic.initialize_hidden_state(
+    hidden = ActorCritic.initialize_hidden_state(
         config["RNN"],
         config["NUM_RNN_LAYERS"],
         config["NUM_ACTORS"],
         config["LAYER_WIDTH"],
     )
-    actor_critic_params_list = [
-        agent.initialize_params(rng, init_hidden_state_L1W_, init_x)
-    ] * config["NUM_GPUS"]
-    actor_critic_params_stacked = jax.tree.map(
-        lambda *xs: jnp.stack(xs), *actor_critic_params_list
-    )
-
-    return actor_critic_params_list, actor_critic_params_stacked
+    return [agent.initialize_params(rng, hidden, init_x)] * config["NUM_GPUS"]
 
 
-def _actor_parameters(config, env, obs_shape, rng):
-    """Load ordered actor checkpoints or retain the existing initialization path.
+def _checkpoint_parameters(folder):
+    """Load trained policies in filename order, independent of the device count.
 
     Args:
-        config: Mutable evaluation configuration and saved model locations.
-        env: Authority supplying the existing observation and action dimensions.
-        obs_shape: Tuple-shaped observation dimensions used by policy initialization.
-        rng: Original configuration-seeded key used for policy initialization or evaluation.
+        folder: Directory of exported policy weights.
 
     Returns:
-        Selected parameter list and its stacked parameter tree.
+        Actor parameters in the checkpoint order.
+
+    Raises:
+        ValueError: No trained model is available.
     """
-
-    # Preserve filename sorting and device slicing before reporting loaded checkpoint paths.
-    if config["ACTOR_CRITIC_FOLDER"] is not False:
-        actor_critic_filenames = sorted(
-            [
-                f
-                for f in os.listdir(config["ACTOR_CRITIC_FOLDER"])
-                if f.endswith(".safetensors")
-            ]
+    # Only archived commands can request random initialisation.
+    if not folder:
+        raise ValueError("Set ACTOR_CRITIC_FOLDER to assess the final trained policy.")
+    checkpoints = sorted(Path(folder).expanduser().glob("*.safetensors"))
+    if not checkpoints:
+        raise ValueError(
+            f"No .safetensors checkpoints in ACTOR_CRITIC_FOLDER {folder}."
         )
-        actor_critic_params_list = [
-            load_model_parameters(os.path.join(config["ACTOR_CRITIC_FOLDER"], f))
-            for f in actor_critic_filenames
-        ]
-        actor_critic_params_stacked = jax.tree.map(
-            lambda *xs: jnp.stack(xs), *actor_critic_params_list[: config["NUM_GPUS"]]
-        )
-        print("Loaded ActorCritic Weights from: ")
-        for f in actor_critic_filenames:
-            print(os.path.join(config["ACTOR_CRITIC_FOLDER"], f))
-    else:
-
-        actor_critic_params_list, actor_critic_params_stacked = (
-            _initial_actor_parameters(config, env, obs_shape, rng)
-        )
-    return actor_critic_params_list, actor_critic_params_stacked
+    for checkpoint in checkpoints:
+        print(f"Loaded ActorCritic weights from {checkpoint}")
+    return [load_policy_parameters(path) for path in checkpoints]
 
 
-def _print_policy_metrics(
-    config,
-    conv_idx,
-    conv_str_repr,
-    score_summary,
-    sp_play_card_knowledge,
-    sp_action_matrices,
-    sp_convention_metrics,
-):
-    """Print the existing per-model policy and convention summaries.
+def _report_final_policy(config, parameters):
+    """Present the selected policy results on independent final-test deals.
 
     Args:
-        config: Mutable evaluation configuration and saved model locations.
-        conv_idx: Selected legacy convention index, or -1 for aggregate evaluation.
-        conv_str_repr: Existing display label for the selected convention.
-        score_summary: Original average self-play, average cross-play, minimum, and maximum scores.
-        sp_play_card_knowledge: Original self-play card-knowledge fractions in public result order.
-        sp_action_matrices: Mean action-pair count matrices for each self-play policy.
-        sp_convention_metrics: Original self-play convention rates and counts.
+        config: Current settings for the selected checkpoint.
+        parameters: One tree for each deployed policy.
     """
+    from rl.metrics.reporting import rendered_report
 
-    # Report aggregate score and knowledge statistics, or the selected convention’s existing rates.
-    avg_sp_score, avg_xp_score, min_sp_score, max_sp_score = score_summary
-    for process_id in range(config["NUM_GPUS"]):
-
-        if conv_idx == -1:
-            print(f"Avg SP:", avg_sp_score)
-            print(f"Avg XP:", avg_xp_score)
-            print(f"Max SP:", max_sp_score)
-            print(f"Min SP:", min_sp_score)
-
-            print(
-                f"Seed {process_id} - FracNeitherKnown: {sp_play_card_knowledge[0][process_id]}"
-            )
-            print(
-                f"Seed {process_id} - FracColorKnown: {sp_play_card_knowledge[1][process_id]}"
-            )
-            print(
-                f"Seed {process_id} - FracRankKnown: {sp_play_card_knowledge[2][process_id]}"
-            )
-            print(
-                f"Seed {process_id} - FracBothKnown: {sp_play_card_knowledge[3][process_id]}"
-            )
-
-            fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-            save_dir = "./results/"
-            os.makedirs(save_dir, exist_ok=True)
-            fig.savefig(os.path.join(save_dir, f"action_matrix_{process_id}.png"))
-
-        else:
-            print(
-                f"{conv_str_repr} Seed {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}"
-            )
-            print(
-                f"{conv_str_repr} Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}"
-            )
-            print(
-                f"{conv_str_repr} Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}"
-            )
+    # Keep figures local to the command and close each one after it is saved.
+    evaluate = make_policy_evaluator(config, len(parameters))
+    with rendered_report({"eval": evaluate(parameters)}) as values:
+        for name, value in values.items():
+            if hasattr(value, "savefig"):
+                os.makedirs("results", exist_ok=True)
+                path = name.removeprefix("eval/").replace("/", "_")
+                value.savefig(f"results/{path}.png")
+            else:
+                print(f"{name}={value}")
 
 
-def _report_policy_metrics(
-    rng, actor_critic_params_list, conv_idx, conv_str_repr, config
-):
-    """Run and report one existing convention-specific evaluation.
+def _report_policy_metrics(rng, parameters, conv_idx, label, config):
+    """Present checkpoints saved before experiments selected metric names.
 
     Args:
-        rng: Original configuration-seeded key used for policy initialization or evaluation.
-        actor_critic_params_list: Loaded policy parameter trees in checkpoint filename order.
-        conv_idx: Selected legacy convention index, or -1 for aggregate evaluation.
-        conv_str_repr: Existing display label for the selected convention.
-        config: Mutable evaluation configuration and saved model locations.
+        rng: Game key used when the saved configuration omits explicit seeds.
+        parameters: Loaded checkpoints in filename order.
+        conv_idx: Historical convention column or -1 for overall game scores.
+        label: Display name from the historical verifier.
+        config: Saved settings used by the deployment actor.
     """
+    # Preserve the aggregate labels used by historical command-line consumers.
+    scores = get_cross_play_scores(rng, parameters, conv_idx, config)
+    if conv_idx < 0:
+        print("Avg SP:", scores.self_play.mean())
+        if scores.cross_play.size:
+            print("Avg XP:", scores.cross_play.mean())
+        return
 
-    # Time the original cross-play call before computing score summaries and emitting each model’s report.
-    print()
-    before_xp = time.time()
-    print(
-        f"[eval] starting get_cross_play_scores conv={conv_str_repr} conv_idx={conv_idx} "
-        f"CONV_PI_INJECTION={config.get('CONV_PI_INJECTION')} VERIFIER_TYPE={config.get('VERIFIER_TYPE')}",
-        flush=True,
-    )
-    (
-        sp_scores,
-        xp_scores,
-        sp_play_card_knowledge,
-        xp_play_card_knowledge,
-        sp_action_matrices,
-        xp_action_matrices,
-        sp_convention_metrics,
-        xp_convention_metrics,
-        _,
-    ) = get_cross_play_scores(rng, actor_critic_params_list, conv_idx, config)
-    print(
-        f"[eval] finished get_cross_play_scores conv={conv_str_repr} in {time.time()-before_xp:.2f}s",
-        flush=True,
-    )
-    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+    # Only the archived verifier can supply these individual convention columns.
+    for name in ("applies", "played", "broken"):
+        for index, value in enumerate(scores.conventions[name]):
+            print(f"{label} Seed {index} - FracConvention{name.title()}: {value}")
 
-    now = time.time()
-    print(f"{conv_str_repr} Time for XP:", now - before_xp)
 
-    _print_policy_metrics(
-        config,
-        conv_idx,
-        conv_str_repr,
-        (avg_sp_score, avg_xp_score, min_sp_score, max_sp_score),
-        sp_play_card_knowledge,
-        sp_action_matrices,
-        sp_convention_metrics,
-    )
+def evaluate_belief_models(*args, **kwargs):
+    """Run the legacy belief evaluator only when its measurements are requested.
+
+    Args:
+        *args: Belief state, actor parameters, convention index and settings.
+        **kwargs: Optional game keys for the legacy evaluator.
+
+    Returns:
+        Belief accuracy and convention adherence for each model.
+    """
+    # Keep the public entry point without importing belief rollouts for policy runs.
+    from rl.evaluation.belief_evaluation import evaluate_belief_models as evaluate_batch
+
+    return evaluate_batch(*args, **kwargs)
 
 
 def evaluate(config):
@@ -267,15 +176,27 @@ def evaluate(config):
         config: Mutable evaluation configuration and checkpoint locations.
     """
 
-    # Prepare existing model states before splitting evaluation keys and visiting conventions in order.
+    # A disabled policy evaluation does not need a game or a checkpoint.
+    raw_scores = uses_raw_evaluation(config)
+    if raw_scores and ("METRICS" in config or "EVAL_POLICY" not in config):
+        if not config.get("EVAL_POLICY", True):
+            return
+        config = final_evaluation_config(config)
+        if config is not None:
+            configure_policy_inputs(config)
+            parameters = _checkpoint_parameters(config.get("ACTOR_CRITIC_FOLDER"))
+            _report_final_policy(config, parameters)
+        return
+
+    # Only the historical interface needs dummy model inputs or split RNGs.
     env, obs_shape = _evaluation_environment(config)
     rng = jax.random.PRNGKey(config["SEED"])
-    raw_scores = uses_raw_evaluation(config)
-    actor_critic_params_list, actor_critic_params_stacked = _actor_parameters(
-        config, env, obs_shape, rng
+    folder = config.get("ACTOR_CRITIC_FOLDER")
+    actor_critic_params_list = (
+        _checkpoint_parameters(folder)
+        if folder
+        else _initial_actor_parameters(config, env, obs_shape, rng)
     )
-
-    rng = jax.random.PRNGKey(config["SEED"])
     rng, _rng = jax.random.split(rng)
 
     if config["EVAL_POLICY"]:
@@ -289,8 +210,13 @@ def evaluate(config):
         rng, _rng = jax.random.split(rng)
         _report_policy_metrics(_rng, actor_critic_params_list, -1, "All", config)
 
-    if config["EVAL_BELIEF_MODEL"] and not raw_scores:
+    if not raw_scores and config.get("EVAL_BELIEF_MODEL"):
+        from rl.evaluation.belief_evaluation import build_belief_evaluation_state
+
         # Only historical belief metrics require loading the companion model.
+        actor_critic_params_stacked = jax.tree.map(
+            lambda *xs: jnp.stack(xs), *actor_critic_params_list[: config["NUM_GPUS"]]
+        )
         bm_train_state = build_belief_evaluation_state(config, env)
         for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
             bm_acc, conv_played = evaluate_belief_models(
@@ -300,51 +226,19 @@ def evaluate(config):
             print(f"{conv_str_repr} Conv Played Mean:", conv_played)
 
 
-def parse_args() -> argparse.Namespace:
-    """Parse the existing experiment-name argument.
-
-    Returns:
-        Parsed checkpoint, convention, and evaluation command options.
-    """
-
-    # Keep the default IPPO experiment and the existing optional positional argument.
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "experiment",
-        nargs="?",
-        default="ippo",
-        help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
-    )
-    return parser.parse_args()
+parse_args = partial(parse_experiment_args, "eval")
 
 
 def main():
-    # Optional: enable compile logging to see if we're "stuck compiling".
-    # Run with: DEBUG_JAX_COMPILES=1 make eval-detached ...
-    """Compose the selected experiment and run its existing evaluation."""
+    """Measure the selected policies using the chosen experiment settings."""
+    # Compilation tracing is useful for timing a new workload locally.
+    if os.environ.get("DEBUG_JAX_COMPILES"):
+        jax.config.update("jax_log_compiles", True)
 
-    # Honor optional compile logging before composing Hydra configuration and entering evaluation.
-    if os.environ.get("DEBUG_JAX_COMPILES", ""):
-        try:
-            jax.config.update("jax_log_compiles", True)
-        except Exception:
-            pass
-
-    args = parse_args()
-    config_name = args.experiment
-
-    # Tell Hydra where configs live and compose the chosen one
-    # This will create a Hydra output directory automatically
-    with initialize(version_base=None, config_path="../config"):
-        cfg = compose(config_name=config_name)
-
-        print(OmegaConf.to_yaml(cfg))
-
-        cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-
-        # disable jit
-        with jax.disable_jit(False):
-            evaluate(cfg_dict)
+    # Both sources reach the same validation and deployment game selection.
+    config = load_experiment(parse_args(), "ippo")
+    with jax.disable_jit(False):
+        evaluate(config)
 
 
 if __name__ == "__main__":

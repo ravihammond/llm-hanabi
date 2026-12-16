@@ -32,7 +32,13 @@ defaults:
 "COLOR_AUGMENT": true
 
 # Self-play evaluation
-"EVAL_SELF_PLAY_INTERVAL": 5  # evaluate every N epochs; set to 0 to disable
+"EVAL_SELF_PLAY_INTERVAL": 5  # To disable, use 0 and remove self-play metrics.
+
+# Report validation every epoch and the deployment score on self-play epochs.
+METRICS:
+  train: [loss]
+  eval: [validation_non_noop_accuracy, best_val_acc, self_play_score]
+  system: []
 
 # HP Sweep
 "HP_TUNE": False

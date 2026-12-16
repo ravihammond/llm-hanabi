@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import importlib
 from functools import partial
 from pathlib import Path
-import importlib
 
 import jax
-import jaxmarl
 import jax.numpy as jnp
+import jaxmarl
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_dir
@@ -31,11 +31,14 @@ from rl.conventions.utils import get_verifier
 from rl.envs.wrappers import ConventionRewardLogWrapper
 from rl.evaluation import belief_evaluation
 from rl.training import training_loop, training_update
+from rl.training.algorithms import ppo
 
 train = importlib.import_module("rl.training.train")
 
 
-def _compose_constrained_ippo_config(experiment="ippo_maxent_adaptive_constraint", **overrides):
+def _compose_constrained_ippo_config(
+    experiment="ippo_maxent_adaptive_constraint", **overrides
+):
     """Compose the existing constrained IPPO experiment through Hydra.
 
     Args:
@@ -84,7 +87,6 @@ def _compose_tiny_training_config(**overrides):
         NUM_FF_LAYERS_DECODER=0,
         RNN=False,
         ANNEAL_LR=False,
-        XP_LOGGING=False,
         CHECKPOINTS=False,
         WANDB_MODE="disabled",
         INITIAL_LAMBDA=0.5,
@@ -165,6 +167,9 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     config.update(NUM_ENVS=2, NUM_STEPS=2, TOTAL_TIMESTEPS=4)
     config["ENV_KWARGS"] = {"num_agents": num_players}
+    config["METRICS"]["train"].extend(
+        ["hsm_follow", "hsm_violation", "hsm_unresolved", "hsm_capacity_overflow"]
+    )
     logged = []
     monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
@@ -182,17 +187,24 @@ def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) ->
     assert int(completed_updates) == 1
     assert int(runner[0].step) == 1
     assert all(np.isfinite(value).all() for value in jax.tree.leaves(runner[0].params))
-    assert runner[2].env_state.env_state.turn.tolist() == [2, 2]
+    assert runner.game.env_state.turn.tolist() == [2, 2]
     assert runner[2].hsm_state.hand_card_ids.shape == (
-        2, num_players, 5 if num_players <= 3 else 4
+        2,
+        num_players,
+        5 if num_players <= 3 else 4,
     )
     assert bool(runner[8].has_prev_j)
     summaries = {key: value for record in logged for key, value in record.items()}
-    for name in ("hsm_follow", "hsm_violation", "hsm_unresolved", "hsm_capacity_overflow"):
-        assert np.isfinite(summaries[f"0/{name}"])
+    for name in (
+        "hsm_follow",
+        "hsm_violation",
+        "hsm_unresolved",
+        "hsm_capacity_overflow",
+    ):
+        assert np.isfinite(summaries[f"train/{name}"])
     # A completed optimizer step must not hide unusable HSM classifications.
-    assert float(summaries["0/hsm_capacity_overflow"]) == 0.0
-    assert float(summaries["0/hsm_unresolved"]) == 0.0
+    assert float(summaries["train/hsm_capacity_overflow"]) == 0.0
+    assert float(summaries["train/hsm_unresolved"]) == 0.0
 
 
 def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) -> None:
@@ -206,14 +218,13 @@ def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) ->
     # Exercise HSM evaluation scheduling and check the emitted raw-score report.
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
-    config["XP_LOGGING"] = True
+    config["METRICS"]["eval"] = ["self_play_score"]
     config.update(
         {
             "EVAL_NUM_GAMES": 1,
         }
     )
     logged: list[dict] = []
-    monkeypatch.setattr(training_update, "log_global_metrics", lambda *args: None)
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr("wandb.log", lambda values: logged.append(values))
 
@@ -224,7 +235,8 @@ def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) ->
     )(jax.random.PRNGKey(0))
 
     output = capsys.readouterr().out
-    assert output.count("[eval] Joint policies") == 1
+    assert output.count("eval/self_play_score=") == 1
+    assert len(logged) == 1 and "eval/self_play_score" in logged[0]
     assert not any("FracConvention" in key for values in logged for key in values)
 
 
@@ -245,6 +257,7 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
             "TRAIN_POLICY": False,
             "TRAIN_BELIEF_MODEL": True,
             "BM_NUM_STEPS": 3,
+            "METRICS": {"train": ["belief_loss"]},
             "BM_TOTAL_TIMESTEPS": 3,
             "DEBUG": True,
         }
@@ -557,7 +570,8 @@ def _expected_constraint_facts(config, cost_call):
         cost_call: Recorded inputs and outputs of the production cost helper.
 
     Returns:
-        Raw costs, done mask, active rows, totals, controller settings, and objective."""
+        Raw costs, done mask, active rows, totals, controller settings, and objective.
+    """
 
     # Exclude finished and non-acting rows before computing the configured objective.
     raw_cost = cost_call["raw_cost"]
@@ -660,11 +674,11 @@ def _assert_training_result(
         config,
     )
     assert np.allclose(actor_call["actor_advantages"], np.asarray(expected_actor))
-    assert metric["constraint_selected_objective"] == pytest.approx(selected)
+    assert metric["constraint_objective"] == pytest.approx(selected)
     assert "lambda_before_update" in metric
     assert "lambda_clamped_after_update" in metric
-    assert jnp.isfinite(metric["loss"]["loss_actor"])
-    assert jnp.isfinite(metric["loss"]["total_loss"])
+    assert jnp.isfinite(metric["policy_loss"])
+    assert jnp.isfinite(metric["total_loss"])
 
 
 @pytest.mark.parametrize("controller", ["fixed_lambda", "rcpo", "pi"])
@@ -680,26 +694,32 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
 
     # Record the bounded rollout and actor update before checking controller feedback.
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER=controller)
+    config["METRICS"]["train"].extend(
+        [
+            "constraint_T",
+            "constraint_O",
+            "constraint_V",
+            "policy_loss",
+            "total_loss",
+            "lambda_before_update",
+            "lambda_clamped_after_update",
+        ]
+    )
     cost_calls, actor_calls, metrics = [], [], []
     original_cost = training_update.compute_training_cost_advantages
-    original_actor = training_update.normalize_and_combine_actor_advantages
+    original_actor = ppo.normalize_and_combine_actor_advantages
     monkeypatch.setattr(
         training_update,
         "compute_training_cost_advantages",
         partial(_spy_cost_advantages, cost_calls, original_cost),
     )
     monkeypatch.setattr(
-        training_update,
+        ppo,
         "normalize_and_combine_actor_advantages",
         partial(_spy_actor_advantages, actor_calls, original_actor),
     )
-    monkeypatch.setattr(
-        training_update,
-        "log_global_metrics",
-        lambda value, *args: metrics.append(value),
-    )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr("wandb.log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wandb.log", metrics.append)
     with jax.disable_jit(False):
         output = train.make_train(
             config, run_name="adaptive-smoke", wandb_run_name="adaptive-smoke"
@@ -709,7 +729,7 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
         controller,
         config,
         update_state[0][8],
-        metrics[-1],
+        {key.removeprefix("train/"): value for key, value in metrics[-1].items()},
         cost_calls[-1],
         actor_calls[-1],
         original_actor,

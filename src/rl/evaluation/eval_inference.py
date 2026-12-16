@@ -8,7 +8,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import yaml
-from rl.models.checkpoint_storage import load_model_parameters
+
+from rl.models.checkpoint_storage import load_policy_parameters
 
 
 @dataclass(frozen=True)
@@ -40,13 +41,8 @@ class EvalInferencePolicy:
             Initial recurrent carry with the saved architecture and requested batch size.
         """
 
-        # Use the saved recurrent type, layer count, and width for the requested policy batch.
-        return self.agent.initialize_hidden_state(
-            self.config["RNN"],
-            self.config["NUM_RNN_LAYERS"],
-            batch_size,
-            self.config["LAYER_WIDTH"],
-        )
+        # The deployment actor owns the shape of its memory.
+        return self.agent.initialize_carry(batch_size)
 
     def greedy_action(
         self,
@@ -153,18 +149,19 @@ def load_eval_inference_policy(
     # Resolve configuration and checkpoint selection before rebuilding the environment and policy wrapper.
 
     import jaxmarl
-    from rl.models.agent import Agent
+
+    from rl.models.agent import Agent, configure_policy_inputs
 
     model_dir = Path(checkpoint_dir).expanduser().resolve()
     config = load_saved_config(model_dir, config_path=config_path)
     config["GREEDY_EVAL"] = True
-    _apply_eval_derived_flags(config)
+    configure_policy_inputs(config)
     resolved_checkpoint_path = resolve_checkpoint_path(
         model_dir,
         checkpoint_path=checkpoint_path,
         model_seed=model_seed,
     )
-    params = load_model_parameters(resolved_checkpoint_path)
+    params = load_policy_parameters(resolved_checkpoint_path)
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     agent = Agent(config, env)
     return EvalInferencePolicy(
@@ -288,23 +285,3 @@ def _checkpoint_matches_model_seed(checkpoint: Path, model_seed: int) -> bool:
     stem = checkpoint.stem.lower()
     tokens = (f"seed_{model_seed}", f"seed{model_seed}")
     return stem in tokens or any(stem.endswith(f"_{token}") for token in tokens)
-
-
-def _apply_eval_derived_flags(config: dict[str, Any]) -> None:
-    """Apply the existing derived policy flags used during inference.
-
-    Args:
-        config: Saved policy configuration whose derived evaluation flags are applied.
-    """
-
-    # Retain the legacy OBL flags before adding streams required by a public recurrent state.
-    if config.get("OBL", False):
-        config["PUBLIC_RNN"] = True
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
-    else:
-        config["ACTING_PLAYER_ONLY"] = False
-
-    if config.get("PUBLIC_RNN", False):
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True

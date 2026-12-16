@@ -7,59 +7,47 @@ and formats aggregate score summaries without changing policy behavior.
 from __future__ import annotations
 
 import argparse
-import itertools
-import os
 import re
 import shlex
 import subprocess
-import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
-import jax
 import numpy as np
 import yaml
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
-from rl.models.checkpoint_storage import load_model_parameters
 
+from rl.envs.evaluation_environment import get_verifier
+from rl.evaluation import evaluation_report, game_render
+from rl.evaluation.cross_play import get_cross_play_scores
+from rl.evaluation.eval_inference import load_saved_config
+from rl.evaluation.evaluation_report import (
+    EvalSummary,
+    _checkpoint_model_seed,
+    _eval_color_enabled,
+    _eval_num_agents,
+    _eval_theme,
+    _extract_score_raws,
+    _format_eval_status,
+    _is_all_model_seed,
+    _score_sems_from_raws,
+    _to_float_list,
+    print_eval_setup,
+    print_summary,
+)
+from rl.evaluation.game_render import render_self_play_game
 from rl.game.game_seed import (
     game_seed_from_run_coordinates,
     validate_game_seed_range,
 )
+from rl.models.agent import configure_policy_inputs
+from rl.models.checkpoint_storage import load_policy_parameters
 
-from rl.envs.evaluation_environment import get_verifier
-from rl.evaluation.eval_inference import _apply_eval_derived_flags, load_saved_config
-from rl.evaluation.cross_play import get_cross_play_scores
-from rl.evaluation.game_render import format_render_action, render_self_play_game
-from rl.evaluation.evaluation_report import (
-    _EvalTheme,
-    EvalSummary,
-    print_summary,
-    print_eval_setup,
-    print_jax_backend_summary,
-    _jax_backend_summary,
-    _eval_color_enabled,
-    _eval_theme,
-    _format_eval_status,
-    _to_float_list,
-    _extract_score_raws,
-    _score_sems_from_raws,
-    _summary_sems,
-    _sem,
-    _eval_num_agents,
-    _model_selection_label,
-    _checkpoint_display_label,
-    _checkpoint_labels,
-    _xp_policy_labels,
-    _format_score,
-    _format_score_with_sem,
-    _format_score_list_with_sems,
-    _is_all_model_seed,
-    _checkpoint_model_seed,
-)
+# Keep the folder command's public formatting helpers available to existing callers.
+format_render_action = game_render.format_render_action
+print_jax_backend_summary = evaluation_report.print_jax_backend_summary
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 REMOTE_ROOTS = {
@@ -238,7 +226,7 @@ def load_eval_config(
     config["ACTOR_CRITIC_FOLDER"] = str(checkpoint_folder)
     config["GREEDY_EVAL"] = True
     config.setdefault("SEED", 0)
-    _apply_eval_derived_flags(config)
+    configure_policy_inputs(config)
     _normalize_eval_config(config)
     return config
 
@@ -315,7 +303,7 @@ def load_actor_critic_params(checkpoint_paths: Sequence[Path]) -> list[Any]:
     """
 
     # Visit selected paths in order and restore their comma-separated parameter keys.
-    return [load_model_parameters(path) for path in checkpoint_paths]
+    return [load_policy_parameters(path) for path in checkpoint_paths]
 
 
 def _selected_folder_checkpoints(folder, model_seed, all_models, render):

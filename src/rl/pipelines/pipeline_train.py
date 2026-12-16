@@ -13,12 +13,12 @@ Usage:
     uv run python -m rl.pipelines.pipeline_train src/rl/pipeline_configs/obl.yaml --gpu 0
 """
 
-import os
-import sys
-import glob
 import argparse
-from pathlib import Path
+import glob
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 import yaml
 from hydra import compose, initialize_config_dir
@@ -26,14 +26,15 @@ from hydra.core.global_hydra import GlobalHydra
 from omegaconf import OmegaConf
 
 from rl.training.configuration import (
+    training_entrypoint,
     validate_training_config,
     validate_training_overrides,
 )
 
-
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
+
 
 def obl_save_dir(cfg, level):
     """Return the policy checkpoint directory for one pipeline level.
@@ -49,6 +50,7 @@ def obl_save_dir(cfg, level):
     # Build the policy checkpoint directory from its configured label and pipeline level.
     return os.path.join(cfg["models_root"], f"{cfg['obl']['label']}_L{level}")
 
+
 def bm_save_dir(cfg, level):
     """Return the belief-model checkpoint directory for one level.
 
@@ -62,6 +64,7 @@ def bm_save_dir(cfg, level):
 
     # Build the belief checkpoint directory from its configured label and pipeline level.
     return os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L{level}")
+
 
 def has_checkpoint(path):
     """Check whether a directory contains a safetensors checkpoint.
@@ -80,6 +83,7 @@ def has_checkpoint(path):
 # ---------------------------------------------------------------------------
 # Config composition
 # ---------------------------------------------------------------------------
+
 
 def _coerce_numerics(obj):
     """Recursively convert numeric configuration strings to numbers.
@@ -119,8 +123,17 @@ def compose_config(experiment, overrides, config_dir):
     GlobalHydra.instance().clear()
     with initialize_config_dir(version_base=None, config_dir=config_dir):
         cfg = compose(config_name=experiment)
+        # Recurrent HDR reads lowercase trainer fields. Translate shared keys
+        # before applying the stage overrides so both update the same field.
+        aliases = {}
+        if "num_test_envs" in cfg:
+            aliases = {name.upper(): name for name in cfg if name.islower()}
+            aliases.update(SEED="seed", EVAL_NUM_GAMES="num_test_envs")
         for key, value in overrides.items():
-            OmegaConf.update(cfg, key, value, force_add=True)
+            key = aliases.get(key, key)
+            # A full selection replaces every preset phase. A dotted override
+            # such as METRICS.eval changes only that phase.
+            OmegaConf.update(cfg, key, value, merge=key != "METRICS", force_add=True)
         resolved = _coerce_numerics(OmegaConf.to_container(cfg, resolve=True))
 
     # Validate the precise settings that the training subprocess will receive.
@@ -132,7 +145,8 @@ def compose_config(experiment, overrides, config_dir):
 # Step generation
 # ---------------------------------------------------------------------------
 
-def _make_step(name, experiment, save_path, overrides, config_dir):
+
+def _make_step(name, experiment, save_path, overrides, config_dir, *, role=None):
     """Compose one step with its final checkpoint path.
 
     Args:
@@ -141,15 +155,56 @@ def _make_step(name, experiment, save_path, overrides, config_dir):
         save_path: Destination directory for the step.
         overrides: Experiment overrides keyed by configuration field.
         config_dir: Absolute directory containing Hydra configurations.
+        role: Required model for a linked stage, or None for a standalone run.
 
     Returns:
         Named step containing its save path and frozen configuration.
+
+    Raises:
+        ValueError: The stage cannot supply the required model.
     """
     # Keep dependency choices local to this stage's frozen settings.
     full_overrides = dict(overrides)
     full_overrides["SAVE_PATH"] = save_path
     frozen_cfg = compose_config(experiment, full_overrides, config_dir)
+
+    # Linked levels alternate a belief model with the OBL policy that uses it.
+    trainer = training_entrypoint(frozen_cfg)
+    shared = trainer == "rl.training.train"
+    if role == "bm" and not (shared and frozen_cfg.get("TRAIN_BELIEF_MODEL")):
+        raise ValueError(f"{name} requires a belief model in a multi-level pipeline.")
+    if role == "obl" and not (
+        shared and frozen_cfg.get("TRAIN_POLICY") and frozen_cfg.get("OBL")
+    ):
+        raise ValueError(f"{name} requires an OBL policy in a multi-level pipeline.")
+
+    # Each trainer must keep its recovery marker beside the stage's exports.
+    if trainer == "rl.training.bc":
+        if frozen_cfg.get("HP_TUNE"):
+            raise ValueError("Run HP_TUNE with rl.training.bc outside the pipeline.")
+        frozen_cfg["RECOVERY_PATH"] = save_path
+    elif trainer == "rl.training.hdr.ippo_hdr_ah2ac2":
+        if not frozen_cfg.get("save_last_policy"):
+            raise ValueError("Enable save_last_policy to guarantee a stage export.")
+        frozen_cfg["save_path"] = save_path
     return {"name": name, "save_path": save_path, "frozen_cfg": frozen_cfg}
+
+
+def _overlay(defaults, overrides):
+    """Preserve precedence between full mappings and dotted overrides.
+
+    Args:
+        defaults: Less specific settings inherited by this stage or level.
+        overrides: Fields set by the more specific scope.
+
+    Returns:
+        Settings in the order OmegaConf should apply them.
+    """
+    # A normal dictionary update leaves replaced keys in their original slot.
+    # Apply a new METRICS mapping after any inherited METRICS.eval setting.
+    inherited = {key: value for key, value in defaults.items() if key not in overrides}
+    inherited.update(overrides)
+    return inherited
 
 
 def _apply_stage_defaults(cfg):
@@ -163,6 +218,7 @@ def _apply_stage_defaults(cfg):
     for name in (
         "verifier_type",
         "reward_shaping_mode",
+        "wandb_mode",
         "wandb_project",
         "rnn",
         "num_rnn_layers",
@@ -173,6 +229,10 @@ def _apply_stage_defaults(cfg):
                 raise ValueError(f"Specify {name} only once in the pipeline.")
             shared[name.upper()] = shared.pop(name)
     validate_training_overrides(shared)
+    # METRICS.eval is a training setting just like the full METRICS mapping.
+    defaults = {
+        key: value for key, value in shared.items() if key.partition(".")[0].isupper()
+    }
 
     # Reject obsolete sweeps even if a stage would be skipped during resume.
     for section in (cfg["bm"], cfg["obl"]):
@@ -181,9 +241,23 @@ def _apply_stage_defaults(cfg):
         validate_training_overrides(overrides)
         for level in section.get("level_overrides", {}).values():
             validate_training_overrides(level)
-        for name, value in shared.items():
-            if name.isupper():
-                overrides.setdefault(name, value)
+        # Apply shared mappings before a stage adjusts a nested field.
+        section["overrides"] = _overlay(defaults, overrides)
+
+
+def _level_settings(section, level):
+    """Resolve one level of a belief or policy stage.
+
+    Args:
+        section: Stage carrying shared and stage-specific settings.
+        level: Index of the requested level.
+
+    Returns:
+        Independent settings ready for the checkpoint paths.
+    """
+    # Only the named level may replace fields inherited from its stage.
+    overrides = section.get("level_overrides", {}).get(level, {})
+    return _overlay(section["overrides"], overrides)
 
 
 def _obl_step(cfg, config_dir, level):
@@ -198,19 +272,22 @@ def _obl_step(cfg, config_dir, level):
         Frozen policy step.
     """
     # Level-specific values take precedence before linking prior checkpoints.
-    obl_overrides = dict(cfg["obl"].get("overrides", {}))
-    obl_overrides.update(cfg["obl"].get("level_overrides", {}).get(level, {}))
+    obl_overrides = _level_settings(cfg["obl"], level)
     # total_timesteps top-level key is a convenience alias for TOTAL_TIMESTEPS
     default_ts = cfg["obl"].get("total_timesteps")
     if default_ts is not None:
         obl_overrides.setdefault("TOTAL_TIMESTEPS", default_ts)
     obl_overrides["BELIEF_MODEL_FOLDER"] = bm_save_dir(cfg, level - 1)
-    obl_overrides["ACTOR_CRITIC_FOLDER"] = obl_save_dir(cfg, level - 1) if level > 1 else False
+    obl_overrides["ACTOR_CRITIC_FOLDER"] = (
+        obl_save_dir(cfg, level - 1) if level > 1 else False
+    )
     return _make_step(
         name=f"{cfg['obl']['label']}_L{level}",
         experiment=cfg["obl"]["experiment"],
         save_path=obl_save_dir(cfg, level),
-        overrides=obl_overrides, config_dir=config_dir,
+        overrides=obl_overrides,
+        config_dir=config_dir,
+        role="obl",
     )
 
 
@@ -230,30 +307,36 @@ def build_steps(cfg, config_dir):
     steps = []
 
     # BM_L0: no ACTOR_CRITIC_FOLDER unless level_overrides[0] specifies one (e.g. a BC model)
-    bm0_overrides = dict(cfg["bm"].get("overrides", {}))
-    bm0_overrides.update(cfg["bm"].get("level_overrides", {}).get(0, {}))
+    bm0_overrides = _level_settings(cfg["bm"], 0)
     bm0_overrides.setdefault("ACTOR_CRITIC_FOLDER", False)
-    steps.append(_make_step(
-        name=f"{cfg['bm']['label']}_L0",
-        experiment=cfg["bm"]["experiment"],
-        save_path=bm_save_dir(cfg, 0),
-        overrides=bm0_overrides, config_dir=config_dir,
-    ))
+    steps.append(
+        _make_step(
+            name=f"{cfg['bm']['label']}_L0",
+            experiment=cfg["bm"]["experiment"],
+            save_path=bm_save_dir(cfg, 0),
+            overrides=bm0_overrides,
+            config_dir=config_dir,
+            role="bm" if num_levels else None,
+        )
+    )
 
     for level in range(1, num_levels + 1):
         steps.append(_obl_step(cfg, config_dir, level))
 
         # BM_L{level} (not after the last OBL level)
         if level < num_levels:
-            bm_overrides = dict(cfg["bm"].get("overrides", {}))
-            bm_overrides.update(cfg["bm"].get("level_overrides", {}).get(level, {}))
+            bm_overrides = _level_settings(cfg["bm"], level)
             bm_overrides["ACTOR_CRITIC_FOLDER"] = obl_save_dir(cfg, level)
-            steps.append(_make_step(
-                name=f"{cfg['bm']['label']}_L{level}",
-                experiment=cfg["bm"]["experiment"],
-                save_path=bm_save_dir(cfg, level),
-                overrides=bm_overrides, config_dir=config_dir,
-            ))
+            steps.append(
+                _make_step(
+                    name=f"{cfg['bm']['label']}_L{level}",
+                    experiment=cfg["bm"]["experiment"],
+                    save_path=bm_save_dir(cfg, level),
+                    overrides=bm_overrides,
+                    config_dir=config_dir,
+                    role="bm",
+                )
+            )
 
     return steps
 
@@ -308,6 +391,7 @@ def freeze_configs(steps, *, resume=False):
 # Start index
 # ---------------------------------------------------------------------------
 
+
 def find_start_idx(steps, start_level, start_type, bm_label, obl_label):
     """Locate the named level and model type in the prepared pipeline.
 
@@ -323,7 +407,11 @@ def find_start_idx(steps, start_level, start_type, bm_label, obl_label):
     """
 
     # Resolve the requested resume point against the existing ordered pipeline steps.
-    target = f"{bm_label}_L{start_level}" if start_type == "bm" else f"{obl_label}_L{start_level}"
+    target = (
+        f"{bm_label}_L{start_level}"
+        if start_type == "bm"
+        else f"{obl_label}_L{start_level}"
+    )
     for i, step in enumerate(steps):
         if step["name"] == target:
             return i
@@ -360,6 +448,7 @@ def validate_prerequisites(steps, start_idx):
 # ---------------------------------------------------------------------------
 # Execution
 # ---------------------------------------------------------------------------
+
 
 def _is_policy_step(name):
     """Identify policy steps that receive proxy evaluation.
@@ -416,8 +505,8 @@ def _training_command(step, resume):
     Returns:
         Argument vector for the training subprocess.
     """
-    # Keep the launch target separate so namespace activation changes one prefix.
-    entrypoint = ["-m", "rl.training.train"]
+    # Resume with the original trainer. Legacy policy steps passed only a path.
+    entrypoint = ["-m", training_entrypoint(step.get("frozen_cfg", {}))]
     if resume:
         return [sys.executable, *entrypoint, "--resume", step["save_path"]]
     return [sys.executable, *entrypoint, "--config-file", step["config_file"]]
@@ -507,12 +596,15 @@ def run_proxy_eval(step, gpu, dry_run, num_rollouts):
 
     result = subprocess.run(cmd)
     if result.returncode != 0:
-        print(f"WARNING: proxy eval failed for '{step['name']}' (exit {result.returncode}), continuing.")
+        print(
+            f"WARNING: proxy eval failed for '{step['name']}' (exit {result.returncode}), continuing."
+        )
 
 
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
 
 def parse_args():
     """Parse training-pipeline command arguments.
@@ -522,12 +614,27 @@ def parse_args():
     """
 
     # Read command options before resolving configuration or starting any work.
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("config", help="Path to pipeline YAML config")
-    parser.add_argument("--gpu", default=None, help="CUDA_VISIBLE_DEVICES to pass to each step")
-    parser.add_argument("--dry-run", action="store_true", help="Print steps without running")
-    parser.add_argument("--proxy-eval", action="store_true", help="Run proxy eval after each OBL/IPPO step")
-    parser.add_argument("--proxy-eval-rollouts", type=int, default=None, help="Number of rollouts for proxy eval (default: 4096)")
+    parser.add_argument(
+        "--gpu", default=None, help="CUDA_VISIBLE_DEVICES to pass to each step"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print steps without running"
+    )
+    parser.add_argument(
+        "--proxy-eval",
+        action="store_true",
+        help="Run proxy eval after each OBL/IPPO step",
+    )
+    parser.add_argument(
+        "--proxy-eval-rollouts",
+        type=int,
+        default=None,
+        help="Number of rollouts for proxy eval (default: 4096)",
+    )
     return parser.parse_args()
 
 
@@ -617,7 +724,7 @@ def main():
 
     config_dir = _prepare_run_config(cfg)
 
-    print(f"Composing and freezing all step configs...")
+    print("Composing and freezing all step configs...")
     steps = build_steps(cfg, config_dir)
     resume = cfg.get("resume", False)
     freeze_configs(steps, resume=resume)
@@ -636,6 +743,7 @@ def main():
     proxy_eval_rollouts = args.proxy_eval_rollouts or cfg.get("proxy_eval_num_rollouts")
 
     _execute_steps(args, steps_to_run, resume, proxy_eval, proxy_eval_rollouts)
+
 
 if __name__ == "__main__":
     main()

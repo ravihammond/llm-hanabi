@@ -2,69 +2,39 @@
 
 import itertools
 import time
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
-from rl.models.agent import Agent
+
 from rl.envs.evaluation_environment import build_evaluation_environment
-from rl.game.game_seed import keys_from_game_seed_range
-from rl.evaluation.game_render import _console_theme
 from rl.evaluation.cross_play_rollout import (
     CrossPlayContext,
     make_joint_policy_evaluator,
 )
+from rl.evaluation.game_render import _console_theme
+from rl.game.game_seed import keys_from_game_seed_range
+from rl.metrics.episodes import MEAN_SCORE, policy_scores
+from rl.metrics.selection import (
+    CROSS_PLAY,
+    EVALUATION,
+    PARTNER_METRICS,
+    evaluation_game_count,
+    policy_evaluation_names,
+    validate_evaluation,
+    validate_names,
+)
+from rl.models.agent import Agent
 
-_BATCH_FIELDS = (
-    "scores",
-    "percent_neither_known",
-    "percent_color_known",
-    "percent_rank_known",
-    "percent_both_known",
-    "percent_conv_slot_rank_known",
-    "percent_conv_slot_color_known",
-    "percent_conv_slot_both_known",
-    "percent_conv_slot_neither_known",
-    "action_matrix",
-    "percent_convention_applies",
-    "percent_convention_played",
-    "percent_convention_broken",
-    "cum_convention_action_taken",
-)
-_KNOWLEDGE_FIELDS = (
-    "percent_neither_known",
-    "percent_color_known",
-    "percent_rank_known",
-    "percent_both_known",
-    "percent_conv_slot_rank_known",
-    "percent_conv_slot_color_known",
-    "percent_conv_slot_both_known",
-    "percent_conv_slot_neither_known",
-)
-_CONVENTION_FIELDS = (
-    "percent_convention_applies",
-    "percent_convention_played",
-    "percent_convention_broken",
-    "cum_convention_action_taken",
-)
-_SP_KNOWLEDGE_ORDER = (
-    "percent_neither_known",
-    "percent_color_known",
-    "percent_rank_known",
-    "percent_both_known",
-    "percent_conv_slot_neither_known",
-    "percent_conv_slot_color_known",
-    "percent_conv_slot_rank_known",
-    "percent_conv_slot_both_known",
-)
-_XP_KNOWLEDGE_ORDER = (
-    "percent_neither_known",
-    "percent_color_known",
-    "percent_rank_known",
-    "percent_both_known",
-    "percent_conv_slot_rank_known",
-    "percent_conv_slot_color_known",
-    "percent_conv_slot_both_known",
-    "percent_conv_slot_neither_known",
-)
+
+class PolicyScores(NamedTuple):
+    """Checkpoint-folder results in roster order with optional raw samples."""
+
+    self_play: jax.Array
+    cross_play: jax.Array
+    conventions: dict
+    self_play_raw: jax.Array | None
+    cross_play_raw: jax.Array | None
 
 
 def _rollout_keys(rng, joint_policy_index_tuples, config):
@@ -80,11 +50,7 @@ def _rollout_keys(rng, joint_policy_index_tuples, config):
     """
 
     # Choose the rollout count before constructing keys with the existing seed and split rules.
-    num_rollouts = int(config.get("EVAL_NUM_GAMES", 5000))
-    if config.get("DEBUG_EVAL", False):
-        # Small debug run to see progress quickly.
-        num_rollouts = int(config.get("DEBUG_EVAL_NUM_ROLLOUTS", 10))
-        print(f"[eval][debug] overriding num_rollouts={num_rollouts}", flush=True)
+    num_rollouts = int(evaluation_game_count(config))
     use_explicit_game_seed = "EVAL_GAME_SEED" in config or "EVAL_GAME_INDEX" in config
     seed_coordinates = None
     if use_explicit_game_seed:
@@ -158,48 +124,6 @@ def _print_evaluation_setup(
     return theme
 
 
-def _record_batch(batches, cum_reward, metrics_result):
-    """Append one compiled batch to the existing metric collections.
-
-    Args:
-        batches: Output lists indexed by the existing score and metric names.
-        cum_reward: Game scores returned by the current compiled batch.
-        metrics_result: Original ordered metric tuple returned by the compiled batch.
-    """
-
-    # Unpack the original metric order before appending each named output.
-    (
-        percent_neither_known,
-        percent_color_known,
-        percent_rank_known,
-        percent_both_known,
-        percent_conv_slot_neither_known,
-        percent_conv_slot_color_known,
-        percent_conv_slot_rank_known,
-        percent_conv_slot_both_known,
-        action_matrix,
-        percent_convention_applies,
-        percent_convention_played,
-        percent_convention_broken,
-        cum_convention_action_taken,
-    ) = metrics_result
-
-    batches["scores"].append(cum_reward)
-    batches["percent_neither_known"].append(percent_neither_known)
-    batches["percent_color_known"].append(percent_color_known)
-    batches["percent_rank_known"].append(percent_rank_known)
-    batches["percent_both_known"].append(percent_both_known)
-    batches["percent_conv_slot_rank_known"].append(percent_conv_slot_rank_known)
-    batches["percent_conv_slot_color_known"].append(percent_conv_slot_color_known)
-    batches["percent_conv_slot_both_known"].append(percent_conv_slot_both_known)
-    batches["percent_conv_slot_neither_known"].append(percent_conv_slot_neither_known)
-    batches["action_matrix"].append(action_matrix)
-    batches["percent_convention_applies"].append(percent_convention_applies)
-    batches["percent_convention_played"].append(percent_convention_played)
-    batches["percent_convention_broken"].append(percent_convention_broken)
-    batches["cum_convention_action_taken"].append(cum_convention_action_taken)
-
-
 def _run_policy_batches(
     rngs,
     all_agents_params,
@@ -224,7 +148,7 @@ def _run_policy_batches(
 
     # Stack each policy batch, record its outputs, and report progress before concatenation.
     J = rngs.shape[0]
-    batches = {name: [] for name in _BATCH_FIELDS}
+    batches = []
     print(f"  {theme.muted('Progress:')}", flush=True)
     for start in range(0, J, joint_policy_batch_size):
         time_before_batch = time.time()
@@ -238,10 +162,7 @@ def _run_policy_batches(
         joint_policies_batch = jax.tree.map(
             lambda *xs: jnp.stack(xs), *joint_policies_list_batch
         )
-        cum_reward, metrics_result = evaluate_joint_policies_batch(
-            rngs_batch, joint_policies_batch
-        )
-        _record_batch(batches, cum_reward, metrics_result)
+        batches.append(evaluate_joint_policies_batch(rngs_batch, joint_policies_batch))
         time_after_batch = time.time()
         elapsed = time_after_batch - time_before_batch
         print(
@@ -252,82 +173,37 @@ def _run_policy_batches(
             flush=True,
         )
 
-    return {name: jnp.concatenate(values, axis=0) for name, values in batches.items()}
-
-
-def _average_metrics(outputs, sp_len, fields, axis):
-    """Compute existing self-play and cross-play means in field order.
-
-    Args:
-        outputs: Concatenated score and metric arrays in joint-policy order.
-        sp_len: Number of leading self-play joint policies.
-        fields: Metric names in their original calculation order.
-        axis: Original rollout axis over which each metric is averaged.
-
-    Returns:
-        Self-play and cross-play metric means.
-    """
-
-    # Split each metric at the self-play boundary before applying its original mean axis.
-    means = {}
-    for name in fields:
-        value = outputs[name]
-        means[name] = (value[:sp_len].mean(axis=axis), value[sp_len:].mean(axis=axis))
-    return means
-
-
-def _ordered_means(means, names, side):
-    """Project mean pairs into the established public result order.
-
-    Args:
-        means: Self-play/cross-play mean pairs indexed by metric name.
-        names: Metric names in the established public result order.
-        side: Zero for self-play or one for cross-play.
-
-    Returns:
-        Metric means in the established public result order.
-    """
-
-    # Select one side of each named metric without changing its array values.
-    return tuple(means[name][side] for name in names)
+    # Every batch has the same selected fields, even for a shorter final group.
+    return jax.tree.map(lambda *parts: jnp.concatenate(parts), *batches)
 
 
 def _summarize_results(outputs, sp_len, config):
-    """Assemble the existing evaluation result and optional raw scores.
+    """Collect offline policy scores and any historical convention evidence.
 
     Args:
-        outputs: Concatenated score and metric arrays in joint-policy order.
-        sp_len: Number of leading self-play joint policies.
-        config: Evaluation configuration used by the existing policy and environment.
+        outputs: Completed games grouped by roster.
+        sp_len: Number of leading self-play rosters.
+        config: Settings for the checkpoint-folder report.
 
     Returns:
-        Evaluation result tuple with optional raw scores.
+        Named samples for standard errors and means in the original roster order.
     """
-
-    # Average scores first, then knowledge and convention metrics in their original order.
-    scores = outputs["scores"]
-    sp_scores_raw = scores[:sp_len]
-    xp_scores_raw = scores[sp_len:]
-    sp_scores = sp_scores_raw.mean(axis=-1)
-    xp_scores = xp_scores_raw.mean(axis=-1)
-    means = _average_metrics(outputs, sp_len, _KNOWLEDGE_FIELDS, -1)
-    means.update(
-        _average_metrics(outputs, sp_len, ("action_matrix", *_CONVENTION_FIELDS), 1)
+    # Keep raw samples only for callers that calculate standard errors.
+    raw = config.get("EVAL_RETURN_SCORE_RAWS", False)
+    scores = outputs["score"]
+    means = scores.mean(axis=1)
+    conventions = {
+        name: value[:sp_len].mean(axis=1)
+        for name, value in outputs.items()
+        if name != "score"
+    }
+    return PolicyScores(
+        means[:sp_len],
+        means[sp_len:],
+        conventions,
+        scores[:sp_len] if raw else None,
+        scores[sp_len:] if raw else None,
     )
-    result = (
-        sp_scores,
-        xp_scores,
-        _ordered_means(means, _SP_KNOWLEDGE_ORDER, 0),
-        _ordered_means(means, _XP_KNOWLEDGE_ORDER, 1),
-        means["action_matrix"][0],
-        means["action_matrix"][1],
-        _ordered_means(means, _CONVENTION_FIELDS, 0),
-        _ordered_means(means, _CONVENTION_FIELDS, 1),
-        sp_scores_raw,
-    )
-    if config.get("EVAL_RETURN_SCORE_RAWS", False):
-        result = (*result, xp_scores_raw)
-    return result
 
 
 def cross_play_rosters(num_policies: int, players: int, *, pairwise: bool = False):
@@ -347,12 +223,107 @@ def cross_play_rosters(num_policies: int, players: int, *, pairwise: bool = Fals
     # Match the row-major off-diagonal order used by the training score matrix.
     return [
         (focal,) + (partner,) * (players - 1)
-        for focal, partner in itertools.permutations(range(num_policies), 2)
+        for focal in range(num_policies)
+        for partner in range(num_policies)
+        if focal != partner
     ]
 
 
+def _deployment_context(config, names):
+    """Match the actor architecture and game layout of the saved experiment.
+
+    Args:
+        config: Resolved settings for a policy assessment.
+        names: Frozen choices for the first group of rosters.
+
+    Returns:
+        Environment and actor sharing the standard deployment rollout.
+    """
+    # The specialised recurrent preset stores only the player count and uses
+    # a different actor. All policies still play the same raw physical game.
+    if "num_test_envs" in config:
+        from rl.models.recurrent import ActorCriticRNN
+
+        config = dict(
+            config, ENV_NAME="hanabi", ENV_KWARGS={"num_agents": config["num_players"]}
+        )
+        policy = ActorCriticRNN.from_config(config["network"])
+    else:
+        policy = None
+    env, verifier, _ = build_evaluation_environment(config, log_episodes=False)
+    if policy is None:
+        policy = Agent(config, env)
+    return CrossPlayContext(env, policy, verifier, config, -1, names)
+
+
+def make_policy_evaluator(config, num_policies):
+    """Build a reusable evaluator for the current deployment policies.
+
+    Args:
+        config: Resolved policy settings and evaluation requests.
+        num_policies: Number of independently trained policies.
+
+    Returns:
+        A callable accepting the current parameter trees in policy order.
+    """
+    # Capture one fixed set of deals and reuse the compiled game across periods.
+    requests = config["METRICS"].get("eval", ())
+    validate_names({"eval": requests}, train=set(), evaluation=EVALUATION, system=set())
+    names = policy_evaluation_names(config, num_policies)
+    if not names:
+        return lambda parameters: {}
+    first, count = validate_evaluation(config)
+    keys = keys_from_game_seed_range(first, count)
+    own = names - PARTNER_METRICS
+    if "cross_play_matrix" in names:
+        own = own | {"self_play_score"}
+    context = _deployment_context(config, own or names)
+    players = context.env.num_agents
+    self_play = [(i,) * players for i in range(num_policies)] if own else []
+    pairs = []
+    if names & CROSS_PLAY:
+        pairs = cross_play_rosters(num_policies, players, pairwise=True)
+    partners = []
+    if "held_out_score" in names:
+        from rl.models.checkpoint_storage import load_policy_parameters
+
+        partners = [load_policy_parameters(path) for path in config["EVAL_PARTNERS"]]
+    # Score all mixed rosters with the same executable, including fixed partners.
+    play = make_joint_policy_evaluator(context)
+    mixed = play
+    if (pairs or partners) and own - (MEAN_SCORE - {"score_std"}):
+        mixed = make_joint_policy_evaluator(
+            context._replace(measurements=names & PARTNER_METRICS)
+        )
+
+    def evaluate(parameters):
+        """Score the supplied checkpoints on identical deals.
+
+        Args:
+            parameters: Current policy parameter trees.
+
+        Returns:
+            Selected measurements shared across policies.
+        """
+        # Reuse each policy's parameters by reference across partner assignments.
+        scores = [play(keys, [parameters[i] for i in roster]) for roster in self_play]
+        scores.extend(mixed(keys, [parameters[i] for i in roster]) for roster in pairs)
+        for policy in parameters:
+            for partner in partners:
+                scores.append(mixed(keys, [policy] + [partner] * (players - 1)))
+        return policy_scores(names, jax.device_get(scores), len(self_play), pairs)
+
+    return evaluate
+
+
 def get_cross_play_scores(
-    rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1, *, pairwise=False
+    rng,
+    all_agents_params,
+    conv_idx,
+    config,
+    joint_policy_batch_size=1,
+    *,
+    pairwise=False,
 ):
     """Evaluate policy parameters in self-play and ordered cross-play.
 
@@ -369,17 +340,18 @@ def get_cross_play_scores(
         pairwise: Fill all partner seats with copies of the same policy.
 
     Returns:
-        Aggregate self-play/cross-play scores, policy-behavior metrics, and any
+        Aggregate self-play and cross-play scores, legacy evidence, and any
         requested raw per-game scores.
     """
 
     # Build the existing environment and policy ordering before evaluating and summarizing batches.
-    env, verifier, _ = build_evaluation_environment(config)
-    play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
+    env, verifier, _ = build_evaluation_environment(config, log_episodes=False)
 
     n = len(all_agents_params)
     sp_joint_policy_index_tuples = [(i,) * env.num_agents for i in range(n)]
-    xp_joint_policy_index_tuples = cross_play_rosters(n, env.num_agents, pairwise=pairwise)
+    xp_joint_policy_index_tuples = cross_play_rosters(
+        n, env.num_agents, pairwise=pairwise
+    )
     joint_policy_index_tuples = (
         sp_joint_policy_index_tuples + xp_joint_policy_index_tuples
     )
@@ -398,9 +370,7 @@ def get_cross_play_scores(
         conv_idx,
     )
     agent = Agent(config, env)
-    context = CrossPlayContext(
-        env, agent, verifier, config, conv_idx, play_action_range
-    )
+    context = CrossPlayContext(env, agent, verifier, config, conv_idx)
     evaluate_joint_policies_batch = make_joint_policy_evaluator(context)
     outputs = _run_policy_batches(
         rngs,

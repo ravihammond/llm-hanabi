@@ -15,6 +15,9 @@ defaults:
 # Logging Parameters
 "LOG_INTERVAL": 1000
 "WANDB_MODE": "online"
+METRICS:
+  train: [belief_loss]
+  eval: []
 
 # DEBUG
 "DEBUG": False
