@@ -28,26 +28,33 @@ __all__ = [
 ]
 
 
-def run_chunks(completed: int, outer_count: int, inner_count: int):
+def run_chunks(
+    completed: int,
+    outer_count: int,
+    inner_count: int,
+    *,
+    total_updates: int | None = None,
+):
     """Divide training into interruptible scans.
 
     Args:
         completed: Number of optimizer updates already finished.
         outer_count: Original number of logging and evaluation periods.
-        inner_count: Updates in each period.
+        inner_count: Updates in a full period.
+        total_updates: Exact training horizon when the last period can be shorter.
 
     Yields:
         The period index, scan length and whether evaluation is due.
     """
-    # Split only between updates, keeping the original evaluation and LR schedules.
-    index, offset = divmod(completed, inner_count)
-    while index < outer_count:
-        count = min(32, inner_count - offset)
-        offset += count
-        yield index, count, offset == inner_count
-        if offset == inner_count:
-            index += 1
-            offset = 0
+    # End each scan at the next report, the final rollout or the 32-update limit.
+    if total_updates is None:
+        total_updates = outer_count * inner_count
+    for index in range(completed // inner_count, outer_count):
+        boundary = min((index + 1) * inner_count, total_updates)
+        while completed < boundary:
+            count = min(32, boundary - completed)
+            completed += count
+            yield index, count, completed == boundary
 
 
 def advance_updates(step, state, count):

@@ -28,6 +28,9 @@ def configure_training_flags(config: Any, env: Any) -> None:
     Args:
         config: Mutable training configuration normalized during setup.
         env: Configured environment exposing player and action dimensions.
+
+    Raises:
+        ValueError: The horizon or reporting interval cannot fit one update.
     """
 
     # Resolve model mode first, then derive rollout and update dimensions.
@@ -54,14 +57,20 @@ def configure_training_flags(config: Any, env: Any) -> None:
         config["ACTOR_FF_STREAM"] = True
         config["CRITIC_FF_STREAM"] = True
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
-    updates = int(float(config["TOTAL_TIMESTEPS"])) // config["NUM_STEPS"]
-    config["NUM_UPDATES"] = updates // config["NUM_ENVS"]
+
+    # Count full rollouts first. Reporting only sets the spacing between evaluations.
+    rollout = config["NUM_STEPS"] * config["NUM_ENVS"]
+    updates = int(float(config["TOTAL_TIMESTEPS"])) // rollout
+    interval = config["LOG_INTERVAL"]
+    if updates < 1 or interval < 1:
+        raise ValueError(
+            "TOTAL_TIMESTEPS and LOG_INTERVAL must allow at least one update"
+        )
+    config["NUM_UPDATES"] = updates
+    config["NUM_OUTER_UPDATES"] = (updates + interval - 1) // interval
+    config["NUM_UPDATES_PER_INNER_LOOP"] = min(interval, updates)
     config["MINIBATCH_SIZE"] = (
         config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
-    )
-    config["NUM_OUTER_UPDATES"] = config["NUM_UPDATES"] // config["LOG_INTERVAL"]
-    config["NUM_UPDATES_PER_INNER_LOOP"] = (
-        config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     )
     config["NUM_GPUS"] = jax.device_count()
 

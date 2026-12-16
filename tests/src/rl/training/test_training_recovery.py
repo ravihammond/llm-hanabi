@@ -5,6 +5,38 @@ import pytest
 from tests.src.rl.training.test_training_modes import tiny_config
 
 
+def test_training_horizon_is_independent_of_logging(tmp_path):
+    """Keep every full rollout, including a short final evaluation period.
+
+    Args:
+        tmp_path: Local destination for the composed policy settings.
+    """
+    from types import SimpleNamespace
+
+    from rl.training.recovery import run_chunks
+    from rl.training.training_setup import configure_training_flags
+
+    # The standard MaxEnt run has 293 updates left after its 76th evaluation.
+    config = tiny_config(tmp_path, "ippo_maxent")
+    config.update(NUM_ENVS=1024, NUM_STEPS=128, LOG_INTERVAL=1000)
+    env = SimpleNamespace(num_agents=5)
+    config["TOTAL_TIMESTEPS"] = 10_000_000_000
+    configure_training_flags(config, env)
+    assert config["NUM_UPDATES"] == 76_293
+    assert config["NUM_OUTER_UPDATES"] == 77
+    assert config["NUM_UPDATES_PER_INNER_LOOP"] == 1000
+
+    # Resume just before that boundary and check both remaining evaluations.
+    chunks = run_chunks(75_999, 77, 1000, total_updates=config["NUM_UPDATES"])
+    assert list(chunks) == [(75, 1, True)] + [(76, 32, False)] * 9 + [(76, 5, True)]
+
+    # A single complete rollout still needs a final export.
+    config["TOTAL_TIMESTEPS"] = 131_072
+    configure_training_flags(config, env)
+    assert config["NUM_OUTER_UPDATES"] == 1
+    assert list(run_chunks(0, 1, 1000, total_updates=1)) == [(0, 1, True)]
+
+
 @pytest.mark.jax
 @pytest.mark.parametrize(
     "experiment",

@@ -165,11 +165,12 @@ def run_update_chunks(outputs, state, step, session):
     # A warning can arrive after the optimizer but before evaluation. Finish that
     # evaluation exactly once before consuming another rollout key.
     if state["evaluation_due"]:
-        index = completed // inner - 1
+        index = (completed - 1) // inner
         started = _report_period(outputs, state, index, started)
         if index + 1 == outer:
             session.save(state, final=True)
-    for index, count, end_outer in run_chunks(completed, outer, inner):
+    chunks = run_chunks(completed, outer, inner, total_updates=config["NUM_UPDATES"])
+    for index, count, end_outer in chunks:
         if not config["DEBUG"]:
             state["updates"] = update(state["updates"], devices, count)
         jax.block_until_ready(state["updates"])
