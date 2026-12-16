@@ -263,11 +263,12 @@ def build_steps(cfg, config_dir):
 # ---------------------------------------------------------------------------
 
 
-def freeze_configs(steps):
+def freeze_configs(steps, *, resume=False):
     """Write each frozen config beside its eventual checkpoints.
 
     Args:
         steps: Ordered pipeline steps with frozen configurations.
+        resume: Preserve settings beside previously exported legacy models.
 
     Returns:
         None. Each step receives its written config path.
@@ -291,7 +292,7 @@ def freeze_configs(steps):
                 raise ValueError(
                     f"Frozen settings for {step['name']} differ from this pipeline."
                 )
-        else:
+        elif _stage_action(directory, resume) == "RUN":
             pending.append(step)
 
     # Started stages keep the exact input file used by their first allocation.
@@ -385,12 +386,19 @@ def _stage_action(path, resume):
         RUN for a new stage, RESUME after interruption, or SKIP after completion.
 
     Raises:
-        ValueError: A completed stage lost its exported model.
+        ValueError: A managed stage lost its metadata or a completed model export.
     """
     # Inference weights may appear before the final training update.
     recovery = Path(path) / "recovery"
-    if not resume or not (recovery / "run.json").is_file():
+    if not resume:
         return "RUN"
+    if not (recovery / "run.json").is_file():
+        # Older stages recorded completion only by exporting their weights.
+        if not has_checkpoint(path):
+            return "RUN"
+        if recovery.exists():
+            raise ValueError(f"Missing recovery metadata for existing model at {path}")
+        return "SKIP"
     if not (recovery / "complete").is_file():
         return "RESUME"
     if not has_checkpoint(path):
@@ -611,7 +619,8 @@ def main():
 
     print(f"Composing and freezing all step configs...")
     steps = build_steps(cfg, config_dir)
-    freeze_configs(steps)
+    resume = cfg.get("resume", False)
+    freeze_configs(steps, resume=resume)
 
     # Determine start point
     start_level = cfg.get("start_level", 0)
@@ -623,7 +632,6 @@ def main():
     validate_prerequisites(steps, start_idx)
 
     steps_to_run = steps[start_idx:]
-    resume = cfg.get("resume", False)
     proxy_eval = args.proxy_eval or cfg.get("proxy_eval", False)
     proxy_eval_rollouts = args.proxy_eval_rollouts or cfg.get("proxy_eval_num_rollouts")
 

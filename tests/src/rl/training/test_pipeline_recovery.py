@@ -54,6 +54,46 @@ def test_pipeline_skips_only_completed_stages(tmp_path, monkeypatch, capsys):
     assert f"--resume {root / 'OBL_L1'}" in plan
 
 
+def test_resume_preserves_legacy_exports_and_settings(tmp_path, monkeypatch):
+    """Keep an older stage without recovery metadata out of the launch plan.
+
+    Args:
+        tmp_path: Root containing the original model and its settings.
+        monkeypatch: Supplies the CLI settings and captures planned launches.
+    """
+    root = _pipeline(tmp_path, monkeypatch)
+    stage = root / "BM_L0"
+    stage.mkdir(parents=True)
+    (stage / "model.safetensors").write_bytes(b"existing weights")
+    settings = stage / "pipeline_config.yaml"
+    settings.write_text("original: true\n")
+
+    # Even a dry run used to rewrite the old stage's settings before execution.
+    launches = []
+    monkeypatch.setattr(
+        pipeline_train, "run_step", lambda step, *a, **kw: launches.append(step["name"])
+    )
+    pipeline_train.main()
+    assert launches == ["OBL_L1"]
+    assert settings.read_text() == "original: true\n"
+    assert (stage / "model.safetensors").read_bytes() == b"existing weights"
+
+
+def test_resume_rejects_missing_metadata_for_managed_exports(tmp_path, monkeypatch):
+    """Prevent a broken recovery directory from looking like a legacy stage.
+
+    Args:
+        tmp_path: Root containing the interrupted training stage.
+        monkeypatch: Supplies the CLI settings for a resumed run.
+    """
+    stage = _pipeline(tmp_path, monkeypatch) / "BM_L0"
+    (stage / "recovery").mkdir(parents=True)
+    (stage / "model.safetensors").touch()
+    with pytest.raises(ValueError, match="Missing recovery metadata"):
+        pipeline_train.main()
+    assert not (stage / "pipeline_config.yaml").exists()
+
+
 @pytest.mark.jax
 def test_pipeline_pauses_before_using_unfinished_belief_weights(tmp_path, monkeypatch):
     """Continue the interrupted trainer before launching the next level.
