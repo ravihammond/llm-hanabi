@@ -234,7 +234,7 @@ def build_training_loop(
             "elapsed": 0.0,
         }
         if session is not None:
-            state = session.restore(state)
+            state = session.restore(state, target=config.num_updates)
 
         # Release the template's large game and optimizer arrays before the first
         # rollout. Only the active state needs to stay on the accelerator.

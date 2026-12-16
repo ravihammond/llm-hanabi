@@ -25,7 +25,28 @@ __all__ = [
     "resume_config",
     "run_chunks",
     "record_metrics",
+    "remaining_hours",
 ]
+
+
+def remaining_hours(completed, target, elapsed, initial=0):
+    """Estimate time still needed from work performed in active training time.
+
+    Args:
+        completed: Total updates through the latest observation.
+        target: Full training horizon in the same units.
+        elapsed: Active seconds since the observation window began.
+        initial: Updates already complete at the start of that window.
+
+    Returns:
+        Hours left, or None before the first new update.
+    """
+    # A resumed allocation can finish a pending evaluation before any new rollout.
+    if completed >= target:
+        return 0.0
+    if completed <= initial:
+        return None
+    return elapsed * (target - completed) / (completed - initial) / 3600
 
 
 def run_chunks(
@@ -233,6 +254,7 @@ class TrainingSession:
         self.cursor = 0
         self.history = None
         self.generation = 0
+        self.target = None
         if resume:
             # Setup may be interrupted before its first save. Missing committed
             # snapshots must still fail closed once the first one was published.
@@ -282,21 +304,97 @@ class TrainingSession:
         # Restore the saved partner even if its original file has moved.
         return self.data["frozen"]
 
-    def restore(self, template):
+    def restore(self, template, *, target=None, batches_per_epoch=None):
         """Bind stored numerical state to the current model and optimizer functions.
 
         Args:
             template: Initial trainer state with matching static Flax functions.
+            target: Full training horizon in updates or cloning batches.
+            batches_per_epoch: Training and validation batches for a cloning epoch.
 
         Returns:
             The initial state on first launch or the restored state on restart.
+
+        Raises:
+            ValueError: The supplied horizon cannot fit one update or batch.
         """
-        # Flax keeps static callables out of the serialized state dictionary.
+        # Each trainer supplies its resolved horizon once, outside the device loop.
+        if target is not None and target < 1:
+            raise ValueError("Training must include at least one update or batch")
+        self.target = target
+        self.batches_per_epoch = batches_per_epoch
+        self.started = time.monotonic()
+        self.initial = 0
         if not self.resume:
+            if target is not None:
+                self._report_summary(0)
             return template
+
+        # Flax keeps static callables out of the serialized state dictionary.
         restored = serialization.from_state_dict(template, self.data)
         self.data = None
-        return jax.tree.map(_recover_leaf, template, restored)
+        state = jax.tree.map(_recover_leaf, template, restored)
+
+        # Reconcile the small progress file with the generation actually restored.
+        self._publish_progress(restored, restoring=True)
+        return state
+
+    def _publish_progress(self, host, *, restoring=False):
+        """Describe the latest durable state without another device transfer.
+
+        Args:
+            host: Numerical state already copied to the host for a save or restore.
+            restoring: Whether this checkpoint starts the current allocation.
+        """
+        # A session with no scientific horizon can still use the recovery store.
+        if self.target is None:
+            return
+        if self.batches_per_epoch is None:
+            # Parallel policies advance together. Recurrent HDR also stores its
+            # step count first, followed by the best evaluation score.
+            completed = int(host["updates"][1][0])
+            unit = "updates"
+        else:
+            completed = (
+                host.epoch * self.batches_per_epoch
+                + host.training.completed
+                + host.validation.completed
+            )
+            unit = "batches"
+
+        # Only the complete marker also confirms that tracking has been flushed.
+        status = "paused" if self.stopping else "running"
+        progress = {
+            "completed": completed,
+            "target": self.target,
+            "unit": unit,
+            "checkpoint_generation": self.generation,
+            "status": "completed" if self.finished else status,
+        }
+        _publish(self.root / "progress.json", json.dumps(progress).encode())
+        if restoring:
+            self.initial = completed
+        self._report_summary(completed)
+
+    def _report_summary(self, completed):
+        """Update W&B without inserting extra rows in the indexed metric stream.
+
+        Args:
+            completed: Work committed by the latest checkpoint.
+        """
+        # Only this allocation's elapsed time and new updates contribute to its ETA.
+        elapsed = time.monotonic() - self.started
+        self.run.summary.update(
+            {
+                "Training/CompletedUpdates": completed,
+                "Training/TargetUpdates": self.target,
+                "Training/Progress": 100 * completed / self.target,
+                "Training/Completed": self.finished,
+                "Training/RemainingHours": remaining_hours(
+                    completed, self.target, elapsed, self.initial
+                ),
+            }
+        )
 
     def request_stop(self, signum, frame):
         """Flag an upcoming timeout without performing I/O inside a signal handler.
@@ -335,9 +433,10 @@ class TrainingSession:
             _publish(self.root / "started", b"1")
         for old in sorted(self.root.glob("state-*.msgpack"))[:-2]:
             old.unlink()
+        self.finished = final
+        self._publish_progress(host)
         print(f"Saved training checkpoint {path}", flush=True)
         self.deadline = time.monotonic() + 300
-        self.finished = final
         return self.stopping and not final
 
 
@@ -432,6 +531,7 @@ def _allocation(session, trainer, config, resume, settings):
         raise ValueError("Finish the active W&B run before resuming a saved run")
     settings["config"] = {**config, "source_revision": identity["revision"]}
     run = wandb.init(**settings) if owned else wandb.run
+    session.run = run
     if not resume:
         identity["tracking"] = dict(id=run.id, entity=run.entity, project=run.project)
         session.identity = json.dumps(identity).encode()

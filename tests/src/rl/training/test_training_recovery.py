@@ -123,6 +123,61 @@ def test_concurrent_training_cannot_replace_a_running_experiment(tmp_path):
             pytest.fail("A new trainer replaced a previous run")
 
 
+def test_durable_progress_distinguishes_pauses_and_completion(tmp_path, monkeypatch):
+    """Report durable progress and exclude time in the queue from the ETA.
+
+    Args:
+        tmp_path: Directory shared by both allocations.
+        monkeypatch: Control the clock across allocations.
+    """
+    import json
+    import time
+
+    import wandb
+    from rl.training.recovery import training_session
+
+    # Four policies train together. Two updates in one hour leave four hours to go.
+    now = [time.monotonic()]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    root = tmp_path / "recovery"
+    with training_session("train", {}, tmp_path, resume=False, mode="disabled") as run:
+        run.restore({"updates": ((), [0] * 4)}, target=10)
+        now[0] += 3600
+        run.request_stop(None, None)
+        assert run.save({"updates": ((), [2] * 4)})
+        assert wandb.run.summary["Training/CompletedUpdates"] == 2
+        assert wandb.run.summary["Training/TargetUpdates"] == 10
+        assert wandb.run.summary["Training/Progress"] == 20
+        assert wandb.run.summary["Training/Completed"] is False
+        assert wandb.run.summary["Training/RemainingHours"] == 4
+    assert json.loads((root / "progress.json").read_text()) == {
+        "completed": 2,
+        "target": 10,
+        "unit": "updates",
+        "checkpoint_generation": 1,
+        "status": "paused",
+    }
+    assert not (root / "complete").exists()
+
+    # A day later, four more updates in one hour leave only one hour to go.
+    now[0] += 86_400
+    with training_session("train", {}, tmp_path, resume=True, mode="disabled") as run:
+        state = run.restore({"updates": ((), [0] * 4)}, target=10)
+        assert state["updates"][1] == [2] * 4
+        assert json.loads((root / "progress.json").read_text())["status"] == "running"
+        now[0] += 3600
+        run.save({"updates": ((), [6] * 4)})
+        assert wandb.run.summary["Training/RemainingHours"] == 1
+        now[0] += 3600
+        run.save({"updates": ((), [10] * 4)}, final=True)
+        assert wandb.run.summary["Training/RemainingHours"] == 0
+        assert wandb.run.summary["Training/Completed"] is True
+    progress = json.loads((root / "progress.json").read_text())
+    assert progress["completed"] == 10 and progress["checkpoint_generation"] == 3
+    assert progress["status"] == "completed"
+    assert (root / "complete").is_file()
+
+
 def test_recover_after_kill_or_corruption(tmp_path):
     """Use only committed generations after a sudden exit or damaged file.
 

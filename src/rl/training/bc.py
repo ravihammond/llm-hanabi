@@ -618,6 +618,8 @@ def _run_training(config, session):
     rng = jax.random.PRNGKey(config["SEED"])
     rng, dataset, train_loader, val_loader = _load_datasets(config, rng)
     rng, model, replay = _initialize_training(config, rng, dataset, train_loader)
+    # A checkpoint can fall inside either split, even during the first epoch.
+    batches = len(train_loader) + len(val_loader)
     progress = session.restore(
         CloningProgress(
             model,
@@ -629,7 +631,9 @@ def _run_training(config, session):
             _empty_batches(),
             -float("inf"),
             -float("inf"),
-        )
+        ),
+        target=config["NUM_EPOCHS"] * batches,
+        batches_per_epoch=batches,
     )
 
     # Initialization consumed one dummy batch. Resume from the saved keys instead.

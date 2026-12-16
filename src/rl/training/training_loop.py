@@ -8,7 +8,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from rl.training.recovery import record_metrics, run_chunks
+from rl.training.recovery import record_metrics, remaining_hours, run_chunks
 
 from rl.game.game_seed import keys_from_game_seed_range
 from rl.training.training_setup import initialize_update_state
@@ -68,35 +68,34 @@ def _save_checkpoints(
             )
 
 
-def _finish_outer_update(context, index, rng, update_states, last_call_time):
-    """Keep the original evaluation and weight export boundaries across restarts.
+def _report_period(context, state, index, baseline):
+    """Finish a scheduled evaluation and export before clearing the pending flag.
 
     Args:
         context: Model names and resolved evaluation settings.
+        state: Mutable training state and the next evaluation key.
         index: Zero-based period completed by the optimizer.
-        rng: Key for the next scheduled evaluation.
-        update_states: Current per-device carry and update counters.
-        last_call_time: Time of the preceding evaluation boundary.
-
-    Returns:
-        The following evaluation key and the new period start time.
+        baseline: Completed updates and host clock at allocation start.
     """
-    # Advance the host key exactly once for each scheduled evaluation.
-    now = time.time()
-    projection = project_devices(context, update_states)
+    # Order device callbacks before the host records, advancing the key only once.
+    jax.effects_barrier()
+    projection = project_devices(context, state["updates"])
     document: dict[str, Any] = {}
     if context.config["XP_LOGGING"] and not context.config["TRAIN_BELIEF_MODEL"]:
-        rng = log_eval_policy_metrics(context, rng, projection, document)
+        state["rng"] = log_eval_policy_metrics(
+            context, state["rng"], projection, document
+        )
     _save_checkpoints(context, index, projection)
-    elapsed = now - last_call_time
-    remaining = (
-        elapsed * (context.config["NUM_OUTER_UPDATES"] - index + 1) / 3600
-        if index >= 2
-        else 0
+
+    # Include evaluation and export time, counting only the actual final updates.
+    initial, started = baseline
+    target = context.config["NUM_UPDATES"]
+    completed = min((index + 1) * context.config["NUM_UPDATES_PER_INNER_LOOP"], target)
+    document["Time remaining in hours"] = remaining_hours(
+        completed, target, time.monotonic() - started, initial
     )
-    document["Time remaining in hours"] = remaining
     record_metrics(document)
-    return rng, time.time()
+    state["evaluation_due"] = False
 
 
 def run_training(
@@ -136,7 +135,7 @@ def run_training(
     outputs = RunOutputs(context.config, context.run_name, context.wandb_run_name)
     state = {"updates": update_states, "rng": rng, "evaluation_due": False}
     if session is not None:
-        state = session.restore(state)
+        state = session.restore(state, target=context.config["NUM_UPDATES"])
     return run_update_chunks(outputs, state, partial(update_agents, context), session)
 
 
@@ -160,13 +159,13 @@ def run_update_chunks(outputs, state, step, session):
     update = jax.pmap(step, axis_name="devices", in_axes=(0, 0, None))
     completed = int(state["updates"][1][0])
     print(f"Starting at update {completed} on {jax.devices()}", flush=True)
-    started = time.time()
+    baseline = completed, time.monotonic()
 
     # A warning can arrive after the optimizer but before evaluation. Finish that
     # evaluation exactly once before consuming another rollout key.
     if state["evaluation_due"]:
         index = (completed - 1) // inner
-        started = _report_period(outputs, state, index, started)
+        _report_period(outputs, state, index, baseline)
         if index + 1 == outer:
             session.save(state, final=True)
     chunks = run_chunks(completed, outer, inner, total_updates=config["NUM_UPDATES"])
@@ -179,29 +178,8 @@ def run_update_chunks(outputs, state, step, session):
                 state["evaluation_due"] = True
                 session.save(state)
                 break
-            started = _report_period(outputs, state, index, started)
+            _report_period(outputs, state, index, baseline)
         final = end_outer and index + 1 == outer
         if session is not None and session.save(state, final=final):
             break
     return {"update_states": state["updates"]}
-
-
-def _report_period(outputs, state, index, started):
-    """Complete a scheduled evaluation before resetting the saved progress flag.
-
-    Args:
-        outputs: Model names and evaluation settings.
-        state: Mutable training and evaluation state.
-        index: Completed outer period.
-        started: Time of the previous evaluation boundary.
-
-    Returns:
-        Start time for the next evaluation period.
-    """
-    # Order all device callback records before the evaluation rows on the host.
-    jax.effects_barrier()
-    state["rng"], now = _finish_outer_update(
-        outputs, index, state["rng"], state["updates"], started
-    )
-    state["evaluation_due"] = False
-    return now

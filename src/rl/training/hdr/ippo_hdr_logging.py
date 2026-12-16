@@ -60,7 +60,7 @@ def build_training_loop(
             "evaluation_due": False,
         }
         if session is not None:
-            state = session.restore(state)
+            state = session.restore(state, target=config["NUM_UPDATES"])
 
         # The KL reference is fixed for all updates in this allocation.
         step = build_update_agents(state["frozen"], config, env, runtime)

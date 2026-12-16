@@ -5,7 +5,7 @@ from pathlib import Path
 from jaxmarl.wrappers.baselines import save_params
 from omegaconf import OmegaConf
 
-from rl.training.metric_history import record_metrics
+from rl.training.recovery import record_metrics, remaining_hours
 
 
 def _export_policy(config, params, score, *, recent):
@@ -60,7 +60,6 @@ def record_update(config, previous, metric, index, elapsed):
             _export_policy(config, runner[0].params, score, recent=True)
 
     # Preserve the original step label counting games before this rollout.
-    remaining = (config.num_updates - index) * elapsed / max(index, 1)
     record_metrics(
         {
             "returns": metric["returns"],
@@ -68,6 +67,8 @@ def record_update(config, previous, metric, index, elapsed):
             **metric["loss"],
             "greedy_metrics": metric["greedy_metrics"],
             "time_elapsed_hours": elapsed / 3600,
-            "time_remaining_hours": remaining / 3600,
+            "time_remaining_hours": remaining_hours(
+                index + 1, config.num_updates, elapsed
+            ),
         }
     )
