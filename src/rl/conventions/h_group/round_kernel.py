@@ -11,7 +11,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
-from . import clue_sources, duplicates, join_kernel
+from . import clue_sources, duplicates, join_kernel, prompt_waits
 from . import scope_wave, supplier_kernel as suppliers
 from .matching_kernel import union
 
@@ -76,6 +76,7 @@ class _Program(NamedTuple):
     physical: jax.Array
     withdrawn: jax.Array | None
     imports: _Imports | None
+    active: jax.Array | None
 
 
 class _Order:
@@ -132,6 +133,30 @@ def _coordinates():
     return jnp.minimum(slots, 19), slots < 20
 
 
+def _counts(donors):
+    """Count all twenty-five identities with five independent warp sums.
+
+    Args:
+        donors: One identity word per physical slot, zero for padding.
+
+    Returns:
+        One integer count per identity followed by zero padding.
+    """
+    # A fixed rank occupies every fifth bit. The next four bits are free to
+    # hold its count because even an inconsistent hand has at most twenty
+    # original cards. No sum can carry into a neighbouring colour.
+    identity = jnp.arange(32)
+    ranks = identity % 5
+    packed = jnp.zeros_like(donors)
+    for rank in range(5):
+        units = (donors >> jnp.uint32(rank)) & jnp.uint32(prompt_waits.ONES)
+        packed |= jnp.where(ranks == rank, jnp.sum(units), 0)
+
+    # Each identity lane reads its own digit of the appropriate rank total.
+    shift = (identity - ranks).astype(jnp.uint32)
+    return ((packed >> shift) & jnp.uint32(31)).astype(jnp.int32)
+
+
 def _closure(reader, row):
     """Prepare the two concealed hands directly from their physical seats.
 
@@ -167,7 +192,7 @@ def _closure(reader, row):
     ids = jnp.arange(32)
     bits = jnp.uint32(1) << ids.astype(jnp.uint32)
     copies = scope.capacity[row, jnp.minimum(ids, 24)]
-    count = jnp.sum(((donors[:, None] & bits[None, :]) != 0).astype(jnp.int32), 0)
+    count = _counts(donors)
     twice = union(jnp.where(count > 1, bits, 0), 0)
     levels = tuple(union(jnp.where((ids < 25) & test, bits, 0), 0)
                    for test in (copies <= 0, copies == 1, copies == 2, copies == 3))
@@ -221,8 +246,7 @@ def _count_sources(scope, row, output):
     slots = jnp.arange(32)
     bits = jnp.uint32(1) << slots.astype(jnp.uint32)
     capacity = scope.capacity[row, jnp.minimum(slots, 24)]
-    present = ((ground[:, None] & bits[None, :]) != 0) & visible[:, None]
-    available = capacity + jnp.sum(present.astype(jnp.int32), 0)
+    available = capacity + _counts(jnp.where(visible, ground, 0))
     public = union(jnp.where((slots < 25) & (available > 0), bits, 0), 0)
     local = union(jnp.where((slots < 25) & (capacity > 0), bits, 0), 0)
     useful = scope.strong[row, cards] & ((scope.positive[row, cards] & raw & ground) != 0)
@@ -259,10 +283,16 @@ def _narrow(previous, next_words, donors, evidence):
     # its stable card, even if the same identity appeared at another position.
     words, low, high = previous
     changed = words ^ next_words
-    contributes = (changed[:, None] & donors[None, :]) != 0
-    low |= union(jnp.where(contributes, evidence[0][None, :], 0), 1)
-    high |= union(jnp.where(contributes, evidence[1][None, :], 0), 1)
-    return next_words, low, high
+
+    def attach(_):
+        """Read only the evidence of the identities lost in this step."""
+        # A duplicate can have more than one donor. Keep their whole union.
+        contributes = (changed[:, None] & donors[None, :]) != 0
+        first = union(jnp.where(contributes, evidence[0][None, :], 0), 1)
+        second = union(jnp.where(contributes, evidence[1][None, :], 0), 1)
+        return next_words, low | first, high | second
+
+    return jax.lax.cond(union(changed, 0) != 0, attach, lambda _: previous, None)
 
 
 def _sweep(scope, row, incoming):
@@ -284,8 +314,7 @@ def _sweep(scope, row, incoming):
     donors = jnp.where(hidden & duplicates.singleton(words), words, 0)
     index = jnp.arange(32)
     bits = jnp.uint32(1) << index.astype(jnp.uint32)
-    matches = (bits[:, None] & donors[None, :]) != 0
-    counts = jnp.sum(matches.astype(jnp.int32), 1)
+    counts = _counts(donors)
     full = counts >= scope.capacity[row, jnp.minimum(index, 24)]
     spent = union(jnp.where(full & (index < 25), bits, 0), 0)
     candidate = words & ~spent
@@ -297,8 +326,7 @@ def _sweep(scope, row, incoming):
     words, low, high = counted
     strong = valid & scope.strong[row, cards]
     donors = jnp.where(strong & duplicates.singleton(words), words & ~scope.dead[row], 0)
-    repeated = jnp.sum((donors[:, None] == donors[None, :]).astype(jnp.int32), 1) > 1
-    twice = union(jnp.where(repeated, donors, 0), 0)
+    twice = union(jnp.where(_counts(donors) > 1, bits, 0), 0)
     excluded = (union(donors, 0) & ~donors) | twice
     target = jnp.where(strong, words & ~excluded, words)
     evidence = low | scope.bits[row, cards, 0], high | scope.bits[row, cards, 1]
@@ -632,9 +660,12 @@ def _kernel(program, words, proof, output, counts):
     if counts is not None:
         _count_sources(reader.scope, row, counts)
     withdrawn = jnp.bool_(False) if program.withdrawn is None else program.withdrawn[row]
+    # An unused question has no observer to consume its answer. Keep the
+    # original premises in every output slot without advancing those rows.
+    active = jnp.bool_(True) if program.active is None else program.active[row]
     initial = _Current(reader.support[row, cards], reader.proof[row, cards, 0],
                        reader.proof[row, cards, 1], suppliers._empty((32,)),
-                       withdrawn, jnp.bool_(True))
+                       withdrawn, active)
 
     def step(number, previous):
         """Retain all later snapshots of an owner that has already settled."""
@@ -680,7 +711,7 @@ def _shape(rows, stages):
     return words, pairs, history, _Counts(words, pairs) if stages == 4 else None
 
 
-def _execute(reader, bank, geometry, physical, imports, withdrawn=None):
+def _execute(reader, bank, geometry, physical, imports, withdrawn=None, active=None):
     """Run every prepared owner together, keeping the four rounds local.
 
     Args:
@@ -690,6 +721,7 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None):
         physical: Per-game physical feasibility.
         imports: None for SELF, otherwise four donor stages and exclusions.
         withdrawn: Pre-existing withdrawals when conditioning a clue.
+        active: One flag per owner row, or None for an unconditional sweep.
 
     Returns:
         In-order history for every participating owner.
@@ -699,7 +731,7 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None):
     game, seat = reader.game, reader.observer
     agenda = suppliers._Agenda(game, seat, None, None, None, bank.focus_card_ids, geometry)
     program = _Program(reader, None, None, agenda, bank.accepted,
-                       bank.save_routes, physical, withdrawn, imports)
+                       bank.save_routes, physical, withdrawn, imports, active)
     count = reader.support.shape[0]
     output = _shape(count, 4 if imports is None else 1)
     name = "hsm_four_self" if imports is None else "hsm_four_foreign"
@@ -852,7 +884,7 @@ def _changed_readers(queue):
     return _flatten(reader, 2)
 
 
-def condition(original, queue, bank, imports):
+def condition(original, queue, bank, imports, active=None):
     """Advance the affected scopes using the same two complete GPU passes.
 
     Args:
@@ -860,6 +892,7 @@ def condition(original, queue, bank, imports):
         queue: Recipient SELF and the eight affected foreign readers.
         bank: Unmodified earlier group histories.
         imports: Permitted donor imports aligned with the foreign scopes.
+        active: Games asking a real question, or None to run every game.
 
     Returns:
         Changed support, evidence, complete sources and withdrawal decisions.
@@ -873,11 +906,14 @@ def condition(original, queue, bank, imports):
     first = conditioning._slice_queue(queue, slice(0, 1))
     rest = conditioning._slice_queue(queue, slice(1, None))
     own = _changed_readers(first)
-    updated, counts = _execute(own, bank, original.geometry, physical, None, initial[:, 0])
+    updated, counts = _execute(
+        own, bank, original.geometry, physical, None, initial[:, 0], active)
     donors = _donors(original, updated, counts, imports, rest)
     readers = _changed_readers(rest)
+    # One SELF row has eight foreign readers. All nine follow the same clue.
+    enabled = None if active is None else active[readers.game]
     foreign, _ = _execute(readers, bank, original.geometry, physical, donors,
-                          initial[:, 1:].ravel())
+                          initial[:, 1:].ravel(), enabled)
 
     # The existing matching and final recovery still consume the same nine
     # ordered outputs. The four-round scratch rows end inside these kernels.
@@ -887,7 +923,7 @@ def condition(original, queue, bank, imports):
                         own_values, other_values)
 
 
-def actor(original, queue, history, imports):
+def actor(original, queue, history, imports, active=None):
     """Read the original full observer bank for every discard alternative.
 
     Args:
@@ -895,6 +931,7 @@ def actor(original, queue, history, imports):
         queue: One changed recipient scope per candidate.
         history: Shared bank and each candidate's actual game position.
         imports: Immutable donor exceptions for this question.
+        active: Enabled compact candidates, or None for every candidate.
 
     Returns:
         Final candidate words, evidence, absent sources and withdrawal flags.
@@ -907,6 +944,7 @@ def actor(original, queue, history, imports):
     frozen = _History(original.self_support[:, :, 0], original.self_dependencies[:, :, 0],
                       None, None, None)
     donors = _Imports(frozen, None, None, _flatten(imports, 2), None, None)
-    result, _ = _execute(rows, history.original, original.geometry, physical, donors, start)
+    result, _ = _execute(
+        rows, history.original, original.geometry, physical, donors, start, active)
     words, proof, _, withdrawn = _results(result, queue.games.shape)
     return words[0], proof[0], None, withdrawn[0]

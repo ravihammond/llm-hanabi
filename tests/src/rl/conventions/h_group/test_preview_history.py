@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import knowledge, preview_history, records, response_preview, storage, workers
+from rl.conventions.h_group import knowledge, preview_history, prompt_waits, records
+from rl.conventions.h_group import response_preview, storage, workers
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -163,6 +164,14 @@ def test_every_predecessor_round_trips_in_the_private_layout():
     np.testing.assert_array_equal(packed[:-1, -1], 65535)
     np.testing.assert_array_equal(storage.decode(masks, packed), words)
 
+    # The GPU reader decodes one attempted predecessor at a time. Exercise
+    # both intact and lost evidence with the same colours and predecessor bits.
+    for sources in (words, jnp.zeros_like(words)):
+        arguments = (words << 1, masks[:, None], jnp.zeros_like(words))
+        direct = prompt_waits.attempt(*arguments, words, sources)
+        restored = prompt_waits.attempt(*arguments, packed, sources)
+        jax.tree.map(np.testing.assert_array_equal, restored, direct)
+
 
 @pytest.mark.jax
 def test_packed_training_ledger_preserves_originals_and_reset_padding():
@@ -189,7 +198,6 @@ def test_packed_training_ledger_preserves_originals_and_reset_padding():
     jax.tree.map(np.testing.assert_array_equal, storage.publish(private), full)
 
     # Resetting the other game must leave that wait intact. Then clear both.
-
     for reset, expected in (([False, True], full), ([True, True], initial)):
         cleared = records.reset(private.clues, jnp.asarray(reset), runtime.topology)
         published = storage.publish(private.replace(clues=cleared))

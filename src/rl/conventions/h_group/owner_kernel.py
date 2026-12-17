@@ -349,23 +349,32 @@ def _conditions(frame, row, hand, group, stages, votes):
     active &= frame.cards[row, jnp.maximum(votes.target, 0)] != group.focus
     active &= group.accepted
 
-    def pairs(_):
-        """Compare only the existing stage pairs and no other card pairs."""
-        # Each alternative must account for that precise target and blocker.
-        targets = jnp.maximum(votes.target.reshape((64,)), 0)
-        blockers = votes.blocker.reshape((64,))
-        same = (votes.target[:, :, None] == targets) & (votes.blocker[:, :, None] == blockers)
-        valid = same & active[:, :, None]
-        words = union(jnp.where(valid, stages.mask[:, :, None], 0), 1)
-        domains = owner_stage.domains(frame, row, group, targets[None, :])
-        bad = union(jnp.where(group.possible[:, None], domains & ~words, 0), 0)
-        live = frame.support[row, targets] & ~frame.dead[row] & ~bad
-        paired = (union(words, 0) != 0) & (live != 0)
-        return _any((hand.positions[:, None] == targets) & paired, 1)
+    # Each valid pair originated in one of the first twenty Play stages.
+    # Iterate exactly those positions that can affect this particular hand.
+    # There are no current stages in Save alternatives or register padding.
+    positions = jnp.arange(16)[:, None] * 4 + jnp.arange(4)[None, :]
+    active &= _any(votes.target[:, :, None] == hand.positions, 2)
+    slots = union(union(jnp.where(active, _bit(positions), 0), 1), 0)
 
-    # Ordinary clues have no conditional pairs to compare.
-    return jax.lax.cond(_any(_any(active, 1), 0), pairs,
-                        lambda _: jnp.zeros((4,), jnp.bool_), None)
+    def pairs(_, carry):
+        """Check the exact target and blocker against every possible sibling."""
+        # This stage contributes one candidate pair. Retain the original
+        # universal condition across sibling domains, including empty claims.
+        remaining, result = carry
+        bit = remaining & (jnp.uint32(0) - remaining)
+        here = active & (_bit(positions) == bit)
+        target = jnp.max(jnp.max(jnp.where(here, votes.target, 0), 1), 0)
+        blocker = jnp.max(jnp.max(jnp.where(here, votes.blocker, 0), 1), 0)
+        same = active & (votes.target == target) & (votes.blocker == blocker)
+        words = union(jnp.where(same, stages.mask, 0), 1)
+        bad = jnp.where(group.possible[:, None], group.domains & ~words[:, None], 0)
+        live = hand.support & ~frame.dead[row] & ~union(bad, 0)
+        paired = (union(words, 0) != 0) & (live != 0)
+        return remaining ^ bit, result | ((hand.positions == target) & paired)
+
+    count = jax.lax.population_count(slots.astype(jnp.int32))
+    initial = slots, jnp.zeros((4,), jnp.bool_)
+    return jax.lax.fori_loop(0, count, pairs, initial)[1]
 
 
 def _claims(frame, row, group, stages, votes, evidence):

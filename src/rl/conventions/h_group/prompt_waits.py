@@ -228,6 +228,12 @@ def attempt(words, required, available, recorded_mask, sources):
     Returns:
         Preserved words, hypothetical frontier and original-wait validity.
     """
+    # Restore just this candidate's recorded wait. Every owner and supplier
+    # uses this same operation, including a dense chronological fallback.
+    if getattr(recorded_mask, "dtype", None) == jnp.uint16:
+        from . import storage
+        recorded_mask = storage.decode(required, recorded_mask)
+
     # A lost Yellow One cannot turn an ambiguous Yellow/Green Two into Green Two.
     needed = _outside_predecessors(words, required, available) & recorded_mask
     valid = (needed & ~sources) == 0

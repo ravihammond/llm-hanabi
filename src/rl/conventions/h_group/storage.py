@@ -28,9 +28,11 @@ def below_suit(masks):
     Returns:
         A mask over four-bit colour fields before the named colour.
     """
-    # An absent stage has no predecessor requirements and may use colour zero.
-    identity = 31 - jax.lax.clz(jnp.maximum(masks, jnp.uint32(1)))
-    return ((jnp.uint32(1) << (4 * (identity // 5))) - 1)[..., None]
+    # A 25-bit identity also fits the signed leading-zero instruction shared
+    # by ordinary JAX and Triton. Empty stages can use the first colour.
+    identity = 31 - jax.lax.clz(jnp.maximum(masks.astype(jnp.int32), 1))
+    shift = (4 * (identity // 5)).astype(jnp.uint32)
+    return (jnp.uint32(1) << shift) - jnp.uint32(1)
 
 
 def encode(masks, words):
@@ -48,7 +50,7 @@ def encode(masks, words):
     packed = jnp.zeros_like(words)
     for suit in range(5):
         packed |= ((words >> (5 * suit)) & 15) << (4 * suit)
-    below = below_suit(masks)
+    below = below_suit(masks)[..., None]
     return ((packed & below) | ((packed >> 4) & ~below)).astype(jnp.uint16)
 
 
@@ -62,13 +64,17 @@ def decode(masks, words):
     Returns:
         All retained predecessor words in the canonical identity numbering.
     """
-    # Reinsert the omitted colour before restoring the fifth-rank gaps.
+    # A live attempt reads one entry. Publication asks for every attempt in
+    # the stage at once, so all those entries share the same omitted colour.
     words = words.astype(jnp.uint32)
     below = below_suit(masks)
-    packed = (words & below) | ((words & ~below) << 4)
+    if words.ndim > masks.ndim:
+        below = below[..., None]
+    packed = (words & below) | ((words & ~below) << jnp.uint32(4))
     result = jnp.zeros_like(words)
     for suit in range(5):
-        result |= ((packed >> (4 * suit)) & 15) << (5 * suit)
+        field = (packed >> jnp.uint32(4 * suit)) & jnp.uint32(15)
+        result |= field << jnp.uint32(5 * suit)
     return result
 
 

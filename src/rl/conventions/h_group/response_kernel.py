@@ -493,7 +493,7 @@ def _defer(bank, evidence, lookup, event, key, focus, permitted, future):
         future: Later pending conditional Finesse stages.
 
     Returns:
-        The original or independently narrowed stage memberships.
+        A nonzero stage and original membership vote when narrowing is allowed.
     """
     # The first later stage wins even if it is already playable.
     play = bank.play
@@ -522,9 +522,10 @@ def _defer(bank, evidence, lookup, event, key, focus, permitted, future):
     competing = (possible & ~supplied & (~hidden | earlier)) != 0
     allowed = permitted & ((required & ~event.playable) != 0)
     allowed &= duplicates.singleton(supplied) & ~competing
-    update = allowed[:, :, None] & (jnp.arange(4) == selected[:, :, None])
-    original = play.candidate_enabled[_stages(key)].astype(jnp.uint32)
-    return jnp.where(update, supplied[:, :, None], original)
+    # A nonzero membership distinguishes a real deferral at stage zero
+    # from the no-change vote, without allocating a four-stage record.
+    code = (supplied << jnp.uint32(2)) | selected.astype(jnp.uint32)
+    return jnp.where(allowed & (selected < 4), code, jnp.uint32(0))
 
 
 def _refusal(play, index, window, required, ready, meaning):
@@ -607,76 +608,137 @@ def _meaning(routes, key):
     return jnp.where(identity >= 0, _bit(identity), 0)
 
 
-def _resolve(bank, evidence, lookup, event, key, permitted, source):
-    """Read all original explanations before publishing any response update.
+def _attribution(bank, evidence, lookup, events, simplified, trusted, sources, output):
+    """Apply cross-group authority once and retain one vote per original lane.
 
     Args:
-        bank: Frozen live observer records.
-        evidence: Original independent card knowledge.
-        lookup: Stable-card membership, literal readers and priorities.
-        event: Selected public move.
-        key: Original observer and lookup coordinates.
-        permitted: Valid lanes and frozen evidence gates.
-        source: Actor's independently certified answer.
-
-    Returns:
-        Six original mutable fields after any permitted withdrawal.
+        bank: Frozen observer ledger before the actual public event.
+        evidence: Independent action and deferral evidence.
+        lookup: Immutable original membership and readiness.
+        events: Public selected actions.
+        simplified: Operational withdrawal flags.
+        trusted: Already frozen Follow judgments.
+        sources: Actor's four-field independent attribution.
+        output: Per-lane survival, withdrawal and optional deferral.
     """
-    # Keep a trusted nonresponse separate from another observer's refusal.
-    valid, trusted, complete = permitted
-    pending, first = _pending(bank.play, key)
-    explanation = _explain(bank, key, first, lookup, event, valid, source)
-    alive, saved, withdrawn = _retain(
-        bank, evidence, lookup, event, source, key, valid, explanation, trusted)
-    accepted = bank.accepted[key[:3]]
-    focus = bank.focus[key[:3]].astype(jnp.int32)
-    allowed = trusted & bank.play.evidence_allowed[key]
-    refusal = complete & event.usable & accepted & (event.observer != event.actor)
-    refusal &= bank.play.evidence_allowed[key]
-
-    # Only a real earlier Play can narrow a future conditional response.
-    index = _stages(key)
-    future = pending & (jnp.arange(4) > first[:, :, None])
-    future &= bank.play.conditional[index] & (bank.play.stage_roles[index] == 3)
-    answered = alive & allowed & accepted & event.successful & explanation.answered
-    membership = _defer(bank, evidence, lookup, event, key, focus, answered, future)
-    frozen = alive, focus, pending, first, _meaning(bank.play, key)
-    alive, cursor, done, cards = _respond(
-        bank.play, key, membership, lookup, event, frozen, allowed, refusal)
-
-    # Release the disproved Prompt only after retaining the public completion.
-    current = jnp.arange(4) == first[:, :, None]
-    release = (withdrawn & alive)[:, :, None] & current & done & (cards == event.card)
-    enabled = jnp.where(release, jnp.uint32(hsm_types.SUPPLIER_WITHDRAWN), membership)
-    return alive, saved, cursor, done, cards, enabled
-
-
-def _commit(bank, evidence, lookup, events, simplified, decisions, sources, *outputs):
-    """Publish every response and public retirement field for one observer.
-
-    Args:
-        bank: Frozen physical observer records.
-        evidence: Independent original card explanations.
-        lookup: Frozen literal and readiness lookups.
-        events: Batched public moves.
-        simplified: Original operational permissions.
-        decisions: Frozen trust, completion, departure and retirement flags.
-        sources: Actor-side certificates without concealed faces.
-        *outputs: Original route fields in physical observer order.
-    """
-    # One observer owns each original record and writes exactly its final value.
+    # Every interpretation reads the same original groups. Only a successful
+    # trusted play can remove explanations or change the supplier list.
     game = pl.program_id(0)
     event = _event(events, lookup, simplified, game, pl.program_id(1))
-    trusted, complete, departed, dead = (field[game] for field in decisions)
     key, valid = _rows(bank.play, event)
-    group, focus, required, enabled = (field[game] for field in sources)
-    source = group, focus, required, enabled != 0
-    permitted = valid, trusted & event.usable, complete
-    result = _resolve(bank, evidence, lookup, event, key, permitted, source)
-    alive, saved, cursor, done, cards, membership = result
+    allowed = trusted[game] & event.usable
 
-    # Publicly exhausted identities stop being duties. Existing identity
-    # support persists unless the actual revealed focus contradicted it.
+    def inspect():
+        """Check the entire observer's explanations before advancing responses."""
+        # Keep actor evidence frozen, including any mistaken earlier pass.
+        group, card, mask, certified = (field[game] for field in sources)
+        source = group, card, mask, certified != 0
+        pending, first = _pending(bank.play, key)
+        explanation = _explain(bank, key, first, lookup, event, valid, source)
+        alive, saved, withdrawn = _retain(
+            bank, evidence, lookup, event, source, key, valid, explanation, allowed)
+
+        # A real earlier answer can change only the first later Finesse.
+        index = _stages(key)
+        future = pending & (jnp.arange(4) > first[:, :, None])
+        future &= bank.play.conditional[index] & (bank.play.stage_roles[index] == 3)
+        answered = alive & bank.play.evidence_allowed[key] & bank.accepted[key[:3]]
+        answered &= explanation.answered
+        focus = bank.focus[key[:3]].astype(jnp.int32)
+        later = _defer(bank, evidence, lookup, event, key, focus, answered, future)
+        flags = alive.astype(jnp.uint32) | (saved.astype(jnp.uint32) << jnp.uint32(1))
+        flags |= withdrawn.astype(jnp.uint32) << jnp.uint32(2)
+        return flags | (later << jnp.uint32(3))
+
+    def unchanged():
+        """Keep both original alternatives without withdrawal or deferral."""
+        # A later public completion remains possible under this original vote.
+        alive = bank.play.alive[key].astype(jnp.uint32)
+        return alive | (bank.save.alive[key].astype(jnp.uint32) << jnp.uint32(1))
+
+    votes = jax.lax.cond(allowed & event.successful, inspect, unchanged)
+    _write(output, event, votes)
+
+
+def _progress(bank, lookup, event, key, votes, trusted, complete):
+    """Advance only original lanes with a pending response in this block.
+
+    Args:
+        bank: Original stage and focus permissions.
+        lookup: Frozen literal and membership facts.
+        event: Actual public action.
+        key: Original game, observer, group and lane coordinates.
+        votes: Equal-priority alternatives from the whole observer.
+        trusted: Frozen usable Follow verdict.
+        complete: Frozen resolved permission for real refusals.
+
+    Returns:
+        Progress for every retained lane, including any corrected supplier.
+    """
+    # A zero deferral leaves every original attempt in place.
+    play = bank.play
+    stage = _stages(key)
+    original = play.candidate_enabled[stage].astype(jnp.uint32)
+    selected = (votes >> jnp.uint32(3)) & jnp.uint32(3)
+    changed = votes >> jnp.uint32(5)
+    later = (jnp.arange(4, dtype=jnp.uint32) == selected[:, :, None])
+    membership = jnp.where(later & (changed[:, :, None] != 0), changed[:, :, None], original)
+    alive = (votes & jnp.uint32(1)) != 0
+    pending, first = _pending(play, key)
+
+    def respond():
+        """Preserve every possible completion, including a lower fallback."""
+        # The current stage is frozen before any response changes the route.
+        focus = bank.focus[key[:3]].astype(jnp.int32)
+        allowed = trusted & play.evidence_allowed[key]
+        refusal = complete & event.usable & (event.observer != event.actor)
+        refusal &= bank.accepted[key[:3]] & play.evidence_allowed[key]
+        frozen = alive, focus, pending, first, _meaning(play, key)
+        return _respond(play, key, membership, lookup, event, frozen, allowed, refusal)
+
+    def unchanged():
+        """Skip only a block without any active original response."""
+        # Public duty retirement still runs independently below.
+        return (alive, play.cursor[stage].astype(jnp.int32), play.done[stage],
+                play.fulfilled_by[stage].astype(jnp.int32))
+
+    active = pending & alive[:, :, None]
+    enabled = event.active & (jnp.max(active.astype(jnp.int32)) != 0)
+    alive, cursor, done, cards = jax.lax.cond(enabled, respond, unchanged)
+    current = jnp.arange(4) == first[:, :, None]
+    withdrawn = (votes & jnp.uint32(4)) != 0
+    release = (withdrawn & alive)[:, :, None] & current & done & (cards == event.card)
+    membership = jnp.where(release, jnp.uint32(hsm_types.SUPPLIER_WITHDRAWN), membership)
+    return alive, cursor, done, cards, membership
+
+
+def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
+    """Commit independent lane results without a second cross-group reduction.
+
+    Args:
+        bank: Original observer ledger.
+        lookup: Frozen literal and readiness tables.
+        events: Public moves for every physical game.
+        simplified: Observer permissions before the response.
+        decisions: Frozen trust, completion, departure and retirement flags.
+        votes: Whole-observer authority for each original Play and Save.
+        *outputs: Original mutable fields in physical observer order.
+    """
+    # Map consecutive original lanes onto one block of threads. Input padding
+    # borrows a real address but has no vote or write in the resulting ledger.
+    game, observer = pl.program_id(1), pl.program_id(2)
+    event = _event(events, lookup, simplified, game, observer)
+    trusted, complete, departed, dead = (field[game] for field in decisions)
+    offsets = (pl.program_id(0) * 32 + jnp.arange(32))[:, None]
+    groups = votes.shape[2]
+    key = game, observer, jnp.minimum(offsets // 5, groups - 1), offsets % 5
+    flags = votes[key].astype(jnp.uint32)
+    saved = (flags & jnp.uint32(2)) != 0
+    alive, cursor, done, cards, membership = _progress(
+        bank, lookup, event, key, flags, trusted & event.usable, complete)
+
+    # A real departure can disprove a focus. Ordinary exhaustion ends only
+    # the original duty and the prerequisite stages that depend on it.
     gone = departed & (bank.focus[key[:3]] == event.card)
     alive &= ~gone | (bank.play.identities[key] == event.identity)
     saved &= ~gone | (bank.save.identities[key] == event.identity)
@@ -688,8 +750,12 @@ def _commit(bank, evidence, lookup, events, simplified, decisions, sources, *out
     spent = (ranks != 0) & ((ranks & ~dead) == 0)
     finished = bank.play.stage_retired[stage] | spent | exhausted[:, :, None]
     fields = alive, cursor, done, cards, membership, retired, finished, saved, protected
-    for output, value in zip(outputs, fields):
-        _write(output, event, value)
+    dest = game, observer, offsets // 5, offsets % 5
+    valid = offsets < groups * 5
+    for output, value in zip(outputs, fields, strict=True):
+        index = _stages(dest) if value.ndim == 3 else dest
+        mask = valid[:, :, None] if value.ndim == 3 else valid
+        pl.store(output, index, value.astype(output.dtype), mask=mask)
 
 
 def _shape(reference):
@@ -798,15 +864,21 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
         _actor, out_shape=(integer, integer, shape(batch, jnp.uint32), integer),
         grid=batch, name="hsm_actor_response",
         compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})(*shared)
+    votes = pl.pallas_call(
+        _attribution, out_shape=shape(play.alive.shape, jnp.uint16),
+        grid=play.alive.shape[:2], name="hsm_attribution",
+        compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})(
+            *shared, trusted, source)
     fields = (play.alive, play.cursor, play.done, play.fulfilled_by, play.candidate_enabled,
               play.retired, play.stage_retired, save.alive, save.retired)
     outputs = tuple(_shape(field) for field in fields)
+    grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
     run = pl.pallas_call(
-        _commit, out_shape=outputs, grid=play.alive.shape[:2], name="hsm_commit_response",
-        compiler_params={"triton": {"num_warps": 8, "num_stages": 1}})
+        _commit, out_shape=outputs, grid=grid, name="hsm_commit_response",
+        compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     decisions = (trusted, jnp.broadcast_to(complete, batch), departed, dead)
     alive, cursor, done, cards, enabled, retired, finished, saved, protected = run(
-        *shared, decisions, source)
+        bank, lookup, events, state.ready.simplified, decisions, votes)
     play = play.replace(alive=alive, cursor=cursor, done=done, fulfilled_by=cards,
                         candidate_enabled=enabled, retired=retired, stage_retired=finished)
     save = save.replace(alive=saved, retired=protected)

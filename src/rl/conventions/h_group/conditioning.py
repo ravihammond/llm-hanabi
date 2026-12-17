@@ -296,7 +296,7 @@ def _condition_actor(state, authority, clue, original):
     queue = _compact_actor_queue(state, clue, original, pair, ledger)
     imports = _foreign_imports(queue, original.inputs)
     words, proof, _, simplified = _replay_stages(
-        original, queue, state.clues, imports, support_only=True)
+        original, queue, state.clues, imports, support_only=True, active=clue.active)
     words, _, feasible = _match_actor(original, queue, words, proof, imports)
     support, feasible, simplified = _actor_owner_output(
         state, original, queue, words, feasible & ~simplified, literal_feasible
@@ -629,7 +629,7 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     return jax.lax.cond(jnp.any(active), advance, lambda: current)
 
 
-def _replay_stages(original, queue, bank, imports, *, support_only=False):
+def _replay_stages(original, queue, bank, imports, *, support_only=False, active=None):
     """Replay all four original rounds with independent scopes side by side.
 
     Args:
@@ -638,6 +638,7 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
         bank: Original clue records, unchanged by this question.
         imports: SELF permissions for the foreign scopes.
         support_only: Whether the actor consumes support without source packets.
+        active: Which clue questions need a result from the packed GPU path.
 
     Returns:
         Support, proof, optional source packets and four-round recovery flags.
@@ -649,14 +650,14 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
             and queue.inputs.raw.shape[1:] == (1, 20)
             and knowledge.packed_rounds(bank.original, original.geometry)):
         from . import round_kernel
-        return round_kernel.actor(original, queue, bank, imports)
+        return round_kernel.actor(original, queue, bank, imports, active)
 
     # The recipient contributes one new SELF frame and four dependent hands.
     # Each other observer can keep its frozen SELF and update just one hand.
     if (full and not support_only and queue.inputs.raw.shape[1:] == (9, 20)
             and knowledge.packed_rounds(bank, original.geometry)):
         from . import round_kernel
-        return round_kernel.condition(original, queue, bank, imports)
+        return round_kernel.condition(original, queue, bank, imports, active)
 
     foreign = _slice_queue(queue, slice(1, None)) if full else queue
     words = queue.inputs.raw & queue.inputs.ground
@@ -817,7 +818,8 @@ def _condition_context(state, authority, clue, original, physical, ledger):
     else:
         queue = _queue(state, original, inputs, clue)
         imports = _foreign_imports(_slice_queue(queue, slice(1, None)), inputs)
-        words, evidence, sources, simplified = _replay_stages(original, queue, state.clues, imports)
+        words, evidence, sources, simplified = _replay_stages(
+            original, queue, state.clues, imports, active=clue.active)
         words, evidence, feasible, simplified = _match_final(
             original, queue, words, evidence, simplified, imports)
     retained = base.retained[queue.games, queue.columns]

@@ -5,7 +5,19 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, lifecycle, preview_history, workers
+from . import hsm_types, lifecycle, preview_history, storage, workers
+
+
+class WaitRows(NamedTuple):
+    """Map prospective readers to their unchanged original Prompt witnesses.
+
+    Attributes:
+        rows: Physical game index of each committed or hypothetical reader.
+        original: Unmodified outside suppliers and their original proof words.
+    """
+
+    rows: jax.Array
+    original: hsm_types.PromptWaits
 
 
 class Boundary(NamedTuple):
@@ -79,6 +91,32 @@ def _expand(real, passed, indices):
     return jax.tree.map(lambda x, y: jnp.concatenate((x, y[indices])), real, passed)
 
 
+def _records(state, passed, source):
+    """Share immutable outside suppliers across all prospective readers.
+
+    Args:
+        state: Committed public state immediately after the selected action.
+        passed: Its prospective response with changed compatibility and cursors.
+        source: Original game supplying each additional reader.
+
+    Returns:
+        Records in reader order with the original Prompt evidence shared.
+    """
+    # Small CPU tiles and external callers keep their ordinary complete bank.
+    batch = state.hand_card_ids.shape[0]
+    if batch <= 128 or not storage.packed(state.clues):
+        return _expand(state, passed, source)
+
+    # Passing a response cannot change any clue's original outside suppliers.
+    # Keep stage and candidate arrays in reader order for SELF observations.
+    rows = jnp.concatenate((jnp.arange(batch), source))
+    waits = WaitRows(rows, state.clues.prompt_waits)
+    real = state.replace(clues=state.clues.replace(prompt_waits=None))
+    preview = passed.replace(clues=passed.clues.replace(prompt_waits=None))
+    records = _expand(real, preview, source)
+    return records.replace(clues=records.clues.replace(prompt_waits=waits))
+
+
 def _split(values, indices, batch):
     """Restore both sets of readings to the original physical game order.
 
@@ -119,7 +157,7 @@ def expand(state, physical, topology):
     width = min(96, batch)
     indices = jnp.nonzero(affected, size=width, fill_value=batch)[0]
     source = jnp.minimum(indices, batch - 1)
-    records = _expand(state, passed, source)
+    records = _records(state, passed, source)
     deals = _expand(physical, physical, source)
     routes = passed.clues.play_routes
     return records, deals, (indices, routes.alive, routes.cursor)
