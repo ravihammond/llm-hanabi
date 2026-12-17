@@ -102,11 +102,11 @@ def stage(words, proof, sources, inputs, simplified, physical, failures=False):
     valid = physical.reshape(physical.shape + (1,) * (failed.ndim - 1))
     simplified = (simplified | failed | failures) & valid
 
-    # Detection still runs at every original barrier. Healthy queued phases
-    # reuse their live scan carry without materializing unchanged proof arrays.
+    # Keep each owner's recovery decision next to its words. A batch-wide
+    # conditional would make the host wait for the last healthy owner at
+    # every barrier before deciding whether to launch the same selection.
     values = (words, proof, sources, inputs.ground, simplified)
-    updated = jax.lax.cond(jnp.any(simplified), _stage_replacement,
-                           lambda current: current[:3], values)
+    updated = _stage_replacement(values)
     return (*updated, simplified)
 
 

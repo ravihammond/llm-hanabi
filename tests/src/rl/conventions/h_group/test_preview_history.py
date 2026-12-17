@@ -140,6 +140,9 @@ def test_response_preview_requires_the_same_cursor_and_a_covered_game():
         history, state, changed, physical, actual.ready)
 
     np.testing.assert_array_equal(stale, changed.at[0].set(False))
+    # A rejected prediction lost its committed donor and must be rebuilt.
+    # An uncovered game still has its original donor even when the hand is empty.
+    np.testing.assert_array_equal(selected.valid, [True, False, True])
     np.testing.assert_array_equal(selected.support[:, 0, 0, 0], [15, 0, 0])
     expected = state.ready.support_masks.at[0, 0].set(31)
     np.testing.assert_array_equal(ready.support_masks, expected)
