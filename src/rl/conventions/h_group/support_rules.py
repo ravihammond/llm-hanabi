@@ -6,6 +6,38 @@ import jax.numpy as jnp
 from . import duplicates, provenance
 
 
+def _combine_donors(donors, width, merge):
+    """Join card contributions with the same rule in either storage layout.
+
+    Args:
+        donors: Identity words in a card array or a tuple of individual cards.
+        width: Packed counter words carried for each group of donors.
+        merge: Associative count or useful-copy operation for two groups.
+
+    Returns:
+        Packed counters after joining all donor cards once.
+    """
+    # A full scope uses an ordinary card-axis reduction. Each donor starts
+    # with its identity word in the low bits and no repeats or carries.
+    if not isinstance(donors, tuple):
+        blank = jnp.zeros_like(donors)
+        zero = jnp.asarray(0, donors.dtype)
+        values = (donors,) + (blank,) * (width - 1)
+        return jax.lax.reduce(values, (zero,) * width, merge, (0,))
+
+    # Short concealed hands already have separate words. Trace the same
+    # balanced reduction without stacking and splitting them on every pass.
+    empty = (jnp.uint32(0),) * (width - 1)
+    level = [(word, *empty) for word in donors]
+    while len(level) > 1:
+        pairs = zip(level[::2], level[1::2])
+        reduced = [merge(left, right) for left, right in pairs]
+        if len(level) % 2:
+            reduced.append(level[-1])
+        level = reduced
+    return level[0]
+
+
 def _add_counts(left, right):
     """Add physical copy counts for all identities in three packed words.
 
@@ -40,10 +72,7 @@ def _donor_thresholds(donors):
 
     # A card contributes either zero or one. One associative reduction keeps
     # the original card axis intact, even when a hand has empty slots.
-    blank = jnp.zeros_like(donors)
-    zero = jnp.asarray(0, donors.dtype)
-    low, pairs, four = jax.lax.reduce(
-        (donors, blank, blank), (zero,) * 3, _add_counts, (0,))
+    low, pairs, four = _combine_donors(donors, 3, _add_counts)
     two = pairs | four
     return low | two, two, four | (low & pairs), four
 
@@ -77,9 +106,7 @@ def _repeated_donors(donors):
 
     # Each card starts with no repeats. Let XLA join whole sets directly
     # without padding or slicing the card axis at each level.
-    zero = jnp.asarray(0, donors.dtype)
-    return jax.lax.reduce(
-        (donors, jnp.zeros_like(donors)), (zero,) * 2, _merge_donors, (0,))
+    return _combine_donors(donors, 2, _merge_donors)
 
 
 def proof_for_changes(changed, donor_masks, dependencies):

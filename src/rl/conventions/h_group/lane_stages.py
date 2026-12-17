@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, prompt_waits, record_geometry, workers
+from . import duplicates, prompt_waits, provenance, record_geometry, workers
 
 FIVES = sum(1 << (5 * color + 4) for color in range(5))
 
@@ -42,40 +42,65 @@ def prepare(indices, cards):
     )
 
 
-def _read(words, positions, support, geometry):
-    """Read mutable concealed words or immutable visible singleton words.
+def _restrict_slots(words, slots, restricted):
+    """Intersect each hidden slot with all of its original candidate words.
 
     Args:
-        words: Mutable identity words at the prepared adjustable positions.
-        positions: Current positions of the stage's original candidates, in
-            response order.
-        support: Current shared identity words [C] before this local deduction.
-        geometry: Shared inverse current-position map for the concealed
-            workspace.
+        words: Hidden card domains before this stage.
+        slots: Hidden slot per candidate, or a sentinel for visible cards.
+        restricted: Candidate domains after Prompt and supplier restrictions.
 
     Returns:
-        Identity words for the requested positions from the appropriate mutable
-        or fixed reader.
+        Concealed card domains after applying every matching restriction.
     """
+    # The GPU can combine a few candidate masks in one elementwise operation.
+    # The sentinel matches no concealed slot, so visible words remain fixed.
+    indices = jnp.arange(words.shape[0])
+    identity = jnp.uint32(0xFFFFFFFF)
+    if workers.parallel_tiles():
+        for slot, domain in zip(slots, restricted):
+            words &= jnp.where(indices == slot, domain, identity)
+        return words
 
-    # Hidden cards read their current lane word; visible cards keep the shared
-    # fixed word.
-    slots = geometry.slots[positions]
-    return jnp.where(
-        slots < words.shape[0],
-        words[jnp.minimum(slots, words.shape[0] - 1)],
-        support[positions],
-    )
+    # Keep the same intersections on the CPU's candidate axis.
+    changes = jnp.where(slots[:, None] == indices, restricted[:, None], identity)
+    return words & jax.lax.reduce(changes, identity, jax.lax.bitwise_and, (0,))
 
 
-def _prompt(
-    words, positions, valid, mask, playable, enabled, support, geometry,
-    wait_masks=None, wait_sources=0,
-):
-    """Retain original attempts while publishing only concealed changes.
+def _project(words, slots, card_bits, initial, candidates, first, mask, narrow):
+    """Publish concealed restrictions and identify the card used by the stage.
 
     Args:
-        words: Mutable identity words at the prepared adjustable positions.
+        words: Concealed identity words before this stage.
+        slots: Concealed slot per candidate, with visible positions past the end.
+        card_bits: One current-position bit per candidate.
+        initial: Original candidate domains read before the Prompt.
+        candidates: Domains after applying the ordered safe replies.
+        first: Flags selecting the earliest surviving original supplier.
+        mask: Required identities for this stage.
+        narrow: Whether a unique supplier must take the required identity.
+
+    Returns:
+        Updated concealed domains and the consumed position bit, or zero.
+    """
+    # Prompt restrictions preserve every required bit. Apply the final forced
+    # narrowing to that same candidate before writing to its concealed slot.
+    restricted = jnp.where(first & narrow, candidates & mask, candidates)
+    words = _restrict_slots(words, slots, restricted)
+
+    # Every alias of the first supplier has seen the same safe replies. We
+    # already have its final word here. Visible cards keep their original word.
+    final = jnp.where(slots < words.shape[0], restricted, initial)
+    used = first & ((final & ~mask) == 0)
+    return words, provenance.union(jnp.where(used, card_bits, 0), 0)
+
+
+def _prompt(initial, positions, valid, mask, playable, enabled,
+            wait_masks=None, wait_sources=0):
+    """Keep the ordered Prompt restrictions in their original candidate slots.
+
+    Args:
+        initial: Original candidate domains read before the Prompt.
         positions: Current positions of the stage's original candidates, in
             response order.
         valid: Flags for surviving enabled original candidates in that response
@@ -84,27 +109,24 @@ def _prompt(
         playable: Packed identities currently available for a safe response.
         enabled: Whether this stage currently requires the ordered Prompt
             attempt.
-        support: Current shared identity words [C] before this local deduction.
-        geometry: Shared inverse current-position map for the concealed
-            workspace.
         wait_masks: Outside predecessors permitted for these original attempts.
         wait_sources: Current independently established outside identities.
 
     Returns:
-        Restricted hidden words, advanced playable identities, prefix
-        compatibility and one bit per original supplier position.
+        Candidate words, advanced playable identities, prefix compatibility,
+        the supplier word and flags selecting its first original position.
     """
 
     # A safe attempt always preserves the required bits, even for aliases.
     # Mark suppliers once in response order before narrowing incidental ranks.
-    initial = _read(words, positions, support, geometry)
     bits = jnp.uint32(1) << jnp.arange(positions.shape[0], dtype=jnp.uint32)
-    suppliers = jnp.sum(
-        jnp.where(valid & ((initial & mask) != 0), bits, 0), dtype=jnp.uint32)
+    supplier = valid & ((initial & mask) != 0)
+    suppliers = jnp.sum(jnp.where(supplier, bits, 0), dtype=jnp.uint32)
 
     # Visit through the first supplier. An attempted reply advances the stack
     # unless it is the sole supplier and no later original can need its rank.
-    attempted = enabled & valid & ((suppliers & (bits - jnp.uint32(1))) == 0)
+    prefix = (suppliers & (bits - jnp.uint32(1))) == 0
+    attempted = enabled & valid & prefix
     advances = attempted & (suppliers != bits)
 
     def visit(index, current):
@@ -126,9 +148,13 @@ def _prompt(
         wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
         safe, future, wait_valid = prompt_waits.attempt(
             candidates[index], mask, available, wait, wait_sources)
-        candidates = jnp.where(
-            attempt & (positions == positions[index]), safe, candidates
-        )
+
+        def restrict_alias(position, word):
+            """Keep every original occurrence of this same card in agreement."""
+            # A repeated card must see the earlier reply on its next attempt.
+            return jnp.where(attempt & (position == positions[index]), safe, word)
+
+        candidates = jax.tree.map(restrict_alias, positions, candidates)
         possible &= ~attempt | wait_valid
         remaining = jnp.where(
             duplicates.singleton(safe), future & ~safe, future
@@ -137,26 +163,20 @@ def _prompt(
         available = jnp.where(advances[index], advanced, available)
         return candidates, available, possible
 
-    result = jax.lax.fori_loop(
-        0,
-        positions.shape[0],
-        visit,
-        (initial, playable, jnp.bool_(True)),
-        # Keep the short, ordered window inside the enclosing GPU stage.
-        unroll=workers.parallel_tiles(),
-    )
-    # Any visible restriction either retains its singleton or makes possible
-    # false. A failed lane cannot donate a domain, role or certificate.
-    destinations = (
-        geometry.slots[positions, None] == jnp.arange(words.shape[0])[None]
-    )
-    restrictions = jnp.where(
-        destinations, result[0][:, None], jnp.uint32(0xFFFFFFFF)
-    )
-    words &= jax.lax.reduce(
-        restrictions, jnp.uint32(0xFFFFFFFF), jax.lax.bitwise_and, (0,)
-    )
-    return words, result[1], result[2], suppliers
+    # Trace the short GPU window with fixed offsets so each reply reads a
+    # known candidate. The CPU shares one copy of the same transition.
+    # Each GPU attempt updates a few individual words. Keep them separate
+    # until all later aliases have read the earlier restrictions.
+    if workers.parallel_tiles():
+        positions = tuple(positions)
+        result = (tuple(initial), playable, jnp.bool_(True))
+        for index in range(len(positions)):
+            result = visit(index, result)
+        result = (jnp.stack(result[0]), result[1], result[2])
+    else:
+        result = (initial, playable, jnp.bool_(True))
+        result = jax.lax.fori_loop(0, positions.shape[0], visit, result)
+    return (*result, suppliers, supplier & prefix)
 
 
 def _discharged(route, stage, revealed, mask):
@@ -222,14 +242,23 @@ def _stage(
     words, possible, certified, consumed, playable = current
     mask = route.stage_identity_masks[stage]
     active = route.stage_roles[stage] != 0
+    # Read the original membership first. All current hand positions fit in
+    # one word, so only the candidates need to check earlier consumption.
     positions, valid = support_lanes.candidate_positions(
-        route, stage, cards, consumed, lookup, candidate_geometry,
-        focus_id=focus_id,
-    )
-    prompt = active & (route.stage_roles[stage] == 2)
-    prompt &= ~route.done[stage] & ~route.stage_retired[stage]
-    words, playable, prefix_possible, suppliers = _prompt(
-        words, positions, valid, mask, playable, prompt, support, geometry,
+        route, stage, cards, jnp.zeros_like(cards, jnp.bool_), lookup,
+        candidate_geometry, focus_id=focus_id)
+    card_bits = jnp.uint32(1) << positions.astype(jnp.uint32)
+    valid &= (card_bits & consumed) == 0
+    slots = geometry.slots[positions]
+    initial = jnp.where(
+        slots < words.shape[0], words[jnp.minimum(slots, words.shape[0] - 1)],
+        support[positions])
+
+    # Keep the first original supplier even if a second position aliases it.
+    prompt = (route.stage_roles[stage] == 2) & ~route.done[stage]
+    prompt &= ~route.stage_retired[stage]
+    candidates, playable, prefix_possible, suppliers, first = _prompt(
+        initial, positions, valid, mask, playable, prompt,
         *prompt_waits.stage(candidate_geometry, stage),
     )
     discharged = (
@@ -237,23 +266,13 @@ def _stage(
         if candidate_geometry is None
         else ((candidate_geometry.flags[stage] >> jnp.uint8(6)) & 1) != 0
     )
-    # The lowest supplier bit names the earliest original. With no suppliers
-    # choose index zero as a safe placeholder and leave consumption disabled.
-    lowest = suppliers & -suppliers
-    first = positions[jnp.uint32(31) - jax.lax.clz(lowest | jnp.uint32(1))]
     certain = duplicates.singleton(suppliers) & ~route.conditional[stage]
-    narrow = active & ~discharged & certain
-    words &= jnp.where(
-        narrow & (geometry.indices == first), mask, jnp.uint32(0xFFFFFFFF)
-    )
+    words, used = _project(
+        words, slots, card_bits, initial, candidates, first, mask,
+        active & ~discharged & certain)
+    consumed |= jnp.where(active, used, jnp.uint32(0))
     possible &= ~active | (prefix_possible & (discharged | (suppliers != 0)))
     certified &= ~active | discharged | certain
-    consuming = (
-        active
-        & (suppliers != 0)
-        & ((_read(words, first, support, geometry) & ~mask) == 0)
-    )
-    consumed |= (jnp.arange(cards.shape[0]) == first) & consuming
     playable = (playable & ~mask) | (
         (mask & ~jnp.uint32(FIVES)) << jnp.uint32(1)
     )
@@ -371,7 +390,7 @@ def restrict_words(
         words,
         possible,
         jnp.bool_(True),
-        jnp.zeros_like(cards, jnp.bool_),
+        jnp.uint32(0),
         playable,
     )
 
@@ -462,7 +481,7 @@ def restrict(
         words,
         possible,
         jnp.bool_(True),
-        jnp.zeros_like(cards, jnp.bool_),
+        jnp.uint32(0),
         playable,
     )
 

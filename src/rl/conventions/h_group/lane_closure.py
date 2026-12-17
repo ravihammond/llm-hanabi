@@ -80,13 +80,27 @@ def prepare(indices, cards, support, strong, hidden, capacity, dead):
     )
 
 
-def _count(words, geometry):
+def _singleton(word, eligible):
+    """Return a card's sole identity when it qualifies as a donor.
+
+    Args:
+        word: Candidate identities of a single card or an array of cards.
+        eligible: Cards participating in the current deduction.
+
+    Returns:
+        Singleton words, with zero for every other card.
+    """
+    # A certain identity can contribute one copy. An uncertain card cannot.
+    return jnp.where(eligible & duplicates.singleton(word), word, 0)
+
+
+def _count(words, hidden, capacity_words):
     """Apply exact ordinary exhaustion only to adjustable concealed cards.
 
     Args:
         words: Mutable identity words at the prepared adjustable positions.
-        geometry: Shared adjustable positions, capacity words and fixed visible
-            donor facts.
+        hidden: Concealed cards participating in the physical count.
+        capacity_words: Identity words for each remaining physical count.
 
     Returns:
         Words after count exhaustion, preserving each old word if narrowing
@@ -95,23 +109,28 @@ def _count(words, geometry):
 
     # Singleton donors remove exhausted choices without turning an ordinary
     # count into a contradiction.
-    donors = jnp.where(geometry.hidden & duplicates.singleton(words), words, 0)
+    donors = jax.tree.map(_singleton, words, hidden)
     one, two, three, _ = support_rules._donor_thresholds(donors)
-    zero, first, second, third = geometry.capacity_words
+    zero, first, second, third = capacity_words
     ordinary = zero | (first & one) | (second & two) | (third & three)
-    # A removed singleton becomes zero and is restored by the same safeguard.
-    # Non-singletons have no own donor, so ordinary exhaustion is sufficient.
-    proposed = words & ~ordinary
-    return jnp.where(geometry.hidden & (proposed != 0), proposed, words)
+
+    def narrow(word, concealed):
+        """Keep the last alternative when ordinary exhaustion would empty it."""
+        # A removed singleton would become empty and is restored here too.
+        proposed = word & ~ordinary
+        return jnp.where(concealed & (proposed != 0), proposed, word)
+
+    return jax.tree.map(narrow, words, hidden)
 
 
-def _strong(words, possible, geometry):
+def _strong(words, possible, strong, geometry):
     """Include fixed visible donors and detect their useful-copy conflicts.
 
     Args:
         words: Mutable identity words at the prepared adjustable positions.
         possible: Whether this original alternative remains compatible with its
             readers.
+        strong: Cards that carry a useful-copy promise.
         geometry: Shared adjustable positions, capacity words and fixed visible
             donor facts.
 
@@ -122,14 +141,23 @@ def _strong(words, possible, geometry):
 
     # Combine hidden and visible promises before deciding whether a useful copy
     # was spent twice.
-    donors = jnp.where(
-        geometry.strong & duplicates.singleton(words), words & ~geometry.dead, 0
-    )
+    def useful(word, promised):
+        """Count only a promised singleton whose identity remains useful."""
+        # Check certainty before removing dead alternatives from the word.
+        return _singleton(word, promised) & ~geometry.dead
+
+    donors = jax.tree.map(useful, words, strong)
     once, twice = support_rules._repeated_donors(donors)
     repeated = twice | geometry.external_twice | (once & geometry.external_once)
     all_donors = once | geometry.external_once
-    remove = (all_donors & ~donors) | repeated
-    words = jnp.where(geometry.strong, words & ~remove, words)
+
+    def exclude(word, donor, promised):
+        """Keep a card's own promise unless another card needs it as well."""
+        # A repeat can refute the entire lane, so keep an empty result here.
+        remove = (all_donors & ~donor) | repeated
+        return jnp.where(promised, word & ~remove, word)
+
+    words = jax.tree.map(exclude, words, donors, strong)
     # A fixed visible singleton can only be retained or refuted. Refutation
     # makes the lane impossible before any of its domains can be consumed.
     possible &= (repeated & geometry.external_once) == 0
@@ -147,6 +175,13 @@ def close_words(words, possible, geometry):
     Returns:
         Updated adjustable words and the remaining compatibility flag.
     """
+    # Keep every game and alternative batched. Only the short card axis is
+    # split on GPU, allowing adjacent deductions to share scalar expressions.
+    hidden, strong = geometry.hidden, geometry.strong
+    split = workers.parallel_tiles() and words.shape[0] > 0
+    if split:
+        words, hidden, strong = tuple(words), tuple(hidden), tuple(strong)
+
     def propagate(_, current):
         """Preserve the original physical-then-useful pass order.
 
@@ -161,12 +196,14 @@ def close_words(words, possible, geometry):
         # Apply physical exhaustion before useful-copy exclusion in this fixed
         # pass.
         words, valid = current
-        return _strong(_count(words, geometry), valid, geometry)
+        counted = _count(words, hidden, geometry.capacity_words)
+        return _strong(counted, valid, strong, geometry)
 
     # Both lane layouts use this exact sequence. On GPU expose all four passes
     # to the compiler so it can fuse adjacent work inside each clue group.
-    return jax.lax.fori_loop(
-        0, 4, propagate, (words, possible), unroll=workers.parallel_tiles())
+    words, possible = jax.lax.fori_loop(
+        0, 4, propagate, (words, possible), unroll=split)
+    return (jnp.stack(words) if split else words), possible
 
 
 def close(domains, possible, certified, cards, geometry):
