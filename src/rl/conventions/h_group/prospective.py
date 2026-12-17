@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, knowledge, lifecycle, literal, scope_recovery
+from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, workers
 
 
 class PreparedClues(NamedTuple):
@@ -17,6 +17,26 @@ class PreparedClues(NamedTuple):
     state: hsm_types.HSMState
     prepared: knowledge.PreparedContext
     original_ready: hsm_types.ReadyFacts
+
+
+def changed_observers(state, passed, failed):
+    """Identify observers whose previous projection needs another calculation.
+
+    Args:
+        state: The committed ready boundary before a possible response.
+        passed: The same boundary after passing outstanding responses.
+        failed: Physical failures, including individual discarded actor frames.
+
+    Returns:
+        A flag for each game and observer whose prior answers cannot be reused.
+    """
+    # A clue pass can retire a reading or move its cursor. Other observers
+    # keep the same cards, evidence and public facts as the committed boundary.
+    before = state.clues.play_routes
+    after = passed.clues.play_routes
+    changed = jnp.any(before.alive != after.alive, axis=(2, 3))
+    changed |= jnp.any(before.cursor != after.cursor, axis=(2, 3, 4))
+    return changed | (state.unresolved | failed)[:, None]
 
 
 def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask=None):
@@ -53,7 +73,32 @@ def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask
     # A hypothetical response cannot revive assumptions withdrawn at this
     # boundary. Only a real later boundary reconsiders the original records.
     context = scope_recovery.repair(context, original.simplified)
-    facts = knowledge.project_ready(context, passed.clues, topology)
+    # Direct component calls may already have new records. Only the shared
+    # training queue is known to start with a complete committed projection.
+    reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
+    failed = jnp.any(~context.physical.feasible, axis=-1)
+    changed = changed_observers(state, passed, failed) if reuse else None
+
+    def project():
+        """Refresh the changed readings from their original clue indices."""
+        # Hide unchanged histories only from this temporary role projection.
+        bank = passed.clues
+        if reuse:
+            bank = bank.replace(
+                count=jnp.where(jnp.any(changed, -1), bank.count, 0),
+                accepted=bank.accepted & changed[..., None],
+                interpreted=bank.interpreted & changed[..., None])
+        result = knowledge.project_ready(context, bank, topology)
+        if not reuse:
+            return result
+        ready = workers.select_lanes(changed, result.ready, original)
+        return result._replace(ready=ready)
+
+    if reuse:
+        frozen = knowledge.KnowledgeResult(original, failed)
+        facts = jax.lax.cond(jnp.any(changed), project, lambda: frozen)
+    else:
+        facts = project()
     context = scope_recovery.repair(context, facts.ready.simplified)
     passed = passed.replace(ready=facts.ready, unresolved=passed.unresolved | facts.unresolved)
     return PreparedClues(passed, context, original)

@@ -308,6 +308,12 @@ def test_shared_clue_and_discard_work_is_charged_once_per_game():
     np.testing.assert_array_equal(shared.logical, [[20, 34, 25], [5, 5, 5], [0, 0, 0]])
     np.testing.assert_array_equal(shared.inactive, [35, 63, 45])
 
+    # When a clue passes no old responses, all collective facts are reusable.
+    # No real or unused row enters that graph, even alongside a discard.
+    reused = work_counts.preparation(actors, clues, 5, projected=False)
+    np.testing.assert_array_equal(reused.logical, [[20, 34, 0], [5, 5, 0], [0, 0, 0]])
+    np.testing.assert_array_equal(reused.inactive, [35, 63, 0])
+
     # Without selected clues the same queue uses only the acting observer.
     alone = work_counts.preparation(actors, jnp.zeros_like(clues), 5)
     np.testing.assert_array_equal(alone.logical, [[0, 0, 0], [5, 5, 5], [0, 0, 0]])

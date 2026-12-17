@@ -6,7 +6,7 @@
 import jax
 import jax.numpy as jnp
 
-from . import provenance
+from . import provenance, workers
 
 
 def current_finesse_masks(facts):
@@ -89,7 +89,8 @@ def _retain(facts, lanes, eligible, promises, reserved, protected):
     # Both passes retain the existing fixed five-route ordering. A rejected
     # route contributes no reservation to either its peers or the later pass.
     values = (bits[::-1], eligible[::-1], promises[::-1])
-    reserved, retained = jax.lax.scan(retain, reserved, values)
+    reserved, retained = jax.lax.scan(
+        retain, reserved, values, unroll=workers.parallel_tiles())
     return retained[::-1], reserved
 
 

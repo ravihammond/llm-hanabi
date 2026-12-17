@@ -79,13 +79,14 @@ def record(work, enabled, stage, players):
         inactive=work.inactive + jnp.sum(~enabled, dtype=jnp.uint32) * counts)
 
 
-def preparation(actors, clues, players):
+def preparation(actors, clues, players, projected=True):
     """Count one prospective batch with separate clue and discard consumers.
 
     Args:
         actors: Games asking for alternative clues after a discard.
         clues: Selected clue games sharing this batch, or None for actors alone.
         players: Standard number of players.
+        projected: Whether the batch refreshed its collective copy permissions.
 
     Returns:
         Logical jobs by game and the unconsumed jobs in the executed batch.
@@ -102,7 +103,10 @@ def preparation(actors, clues, players):
     logical = work.logical + clues[:, None] * counts
     unused = counts * actors.size - logical.sum(axis=0, dtype=jnp.uint32)
     inactive = jnp.where(jnp.any(clues), unused, work.inactive)
-    return work._replace(logical=logical, inactive=inactive)
+    # Reusing the committed projection avoids the whole cohort queue,
+    # including the scheduled padding. Physical and semantic work remains.
+    executed = jnp.asarray([True, True, projected], dtype=jnp.uint32)
+    return work._replace(logical=logical * executed, inactive=inactive * executed)
 
 
 def scatter(work, indices, tile):

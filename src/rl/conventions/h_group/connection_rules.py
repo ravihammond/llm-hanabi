@@ -8,7 +8,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import connection_qualification, connection_timing, hsm_types, identity_witness, prompt_waits, provenance, records, workers
+from . import connection_qualification, connection_timing, hsm_types, identity_witness
+from . import prompt_waits, provenance, record_geometry, records, workers
 
 
 class Inputs(NamedTuple):
@@ -47,7 +48,11 @@ class Inputs(NamedTuple):
 
 
 class Supplier(NamedTuple):
-    """Separate original response geometry from the giver's own certificate."""
+    """Separate original response geometry from the giver's own certificate.
+
+    Clued suppliers compete on current-card membership. Once the rule has
+    chosen a window, its candidates become the original IDs in response order.
+    """
 
     role: jax.Array
     candidates: jax.Array
@@ -143,6 +148,27 @@ def _singleton(domain):
     return (domain != 0) & ((domain & (domain - jnp.uint32(1))) == 0)
 
 
+def _first_five(mask, padding):
+    """Read up to five set positions in their original order.
+
+    Args:
+        mask: Eligible positions in a response window or focus identity word.
+        padding: Position to return once every remaining bit is clear.
+
+    Returns:
+        Five ascending positions, with padding after the last eligible one.
+    """
+    # Each selection clears the earliest remaining position. A zero word
+    # contributes only padding, even when a later stage reads the whole row.
+    positions = []
+    for _ in range(5):
+        first = mask & -mask
+        index = 31 - jax.lax.clz(first).astype(jnp.int32)
+        positions.append(jnp.where(first != 0, index, padding))
+        mask ^= first
+    return jnp.stack(positions)
+
+
 def _candidates(cards, eligible):
     """Pack eligible original IDs in their supplied order with explicit padding.
 
@@ -153,8 +179,14 @@ def _candidates(cards, eligible):
     Returns:
         Five original IDs, with absent positions represented by minus one.
     """
-    # Standard hand and clockwise response windows each contain at most five.
-    positions = jnp.nonzero(eligible, size=5, fill_value=cards.size)[0]
+    # Standard tables have at most twenty current positions. Their original
+    # response order fits in one word, including any gaps between candidates.
+    if workers.parallel_tiles() and cards.size <= 32:
+        bits = jnp.uint32(1) << jnp.arange(cards.size, dtype=jnp.uint32)
+        positions = _first_five(
+            provenance.union(jnp.where(eligible, bits, 0), 0), cards.size)
+    else:
+        positions = jnp.nonzero(eligible, size=5, fill_value=cards.size)[0]
     return jnp.where(positions < cards.size, cards[jnp.minimum(positions, cards.size - 1)], -1)
 
 
@@ -310,7 +342,7 @@ def _retained_supplier(facts, required, established, eligible):
     owner_choices = jnp.any(choices.reshape((players, -1)), axis=-1)
     unique = jnp.sum(owner_choices) == 1
     owner = jnp.argmax(owner_choices)
-    candidates = _candidates(facts.cards[::-1], (choices & (facts.owners == owner))[::-1])
+    candidates = choices & (facts.owners == owner)
 
     # A partial observer reading remains a hypothesis: an existing visible
     # blind source can still take precedence. Recipient and independently
@@ -392,13 +424,12 @@ def _shared_play_supplier(facts, guaranteed, preferred, count, possible):
     # Keep every witnessed original so either copy may leave or complete it.
     copies = guaranteed & preferred[facts.owners]
     owners = jnp.any(copies.reshape((possible.size, -1)), axis=-1)
-    candidates = _candidates(facts.cards[::-1], copies[::-1])
     # Standard identities have at most three copies. Explicitly guard the
     # existing hand-sized workspace rather than truncate an oversized premise.
     bounded = jnp.sum(copies) <= facts.cards.size // possible.size
     shared = (jnp.sum(owners) > 1) & bounded
     independent = jnp.any(copies & ~facts.conditions)
-    supplier = Supplier(jnp.int32(1), candidates, jnp.bool_(False), count,
+    supplier = Supplier(jnp.int32(1), copies, jnp.bool_(False), count,
                         independent, jnp.bool_(True), possible, jnp.bool_(False))
     return shared, supplier
 
@@ -447,19 +478,18 @@ def _clued_supplier(facts, identity, established, committed=False):
     retained = jnp.any(guaranteed & selected)
     retained = jnp.where(collective[owner], jnp.all(~(eligible & selected) | old_play), retained)
     chosen = jnp.where(retained, old_play, eligible) & selected
-    candidates = _candidates(facts.cards[::-1], chosen[::-1])
     guarantee_basis = guaranteed & selected
     guarantee_basis = jnp.where(collective[owner], eligible & selected & retained,
                                 guarantee_basis)
     independent = retained & ~jnp.any(guarantee_basis & facts.conditions)
-    direct = Supplier(jnp.where(retained, 1, 2), candidates, jnp.bool_(False),
+    direct = Supplier(jnp.where(retained, 1, 2), chosen, jnp.bool_(False),
                        count, independent, jnp.bool_(True), possible, jnp.bool_(False))
 
     # Other observers retain compatible hidden explanations of a trusted event.
     own = facts.owners == facts.observer
     infer = (facts.observer != facts.giver) & jnp.any(eligible & own)
     inferred_play = jnp.any(old_play & own)
-    hidden = _candidates(facts.cards[::-1], (jnp.where(inferred_play, old_play, eligible) & own)[::-1])
+    hidden = jnp.where(inferred_play, old_play, eligible) & own
     inferred = Supplier(jnp.where(inferred_play, 1, 2), hidden, jnp.bool_(False),
                          count, jnp.bool_(False), jnp.bool_(True), possible, jnp.bool_(True))
     fallback = _retained_supplier(facts, required, established, eligible)
@@ -471,7 +501,11 @@ def _clued_supplier(facts, identity, established, committed=False):
     resolved = jax.tree.map(lambda a, b: jnp.where(jnp.sum(preferred) == 1, a, b), direct, alternative)
     shared, copies = _shared_play_supplier(facts, guaranteed, preferred, count, possible)
     selected = jax.tree.map(lambda a, b: jnp.where(shared, a, b), copies, resolved)
-    return selected._replace(structural_possible=jnp.any(possible) | (selected.role != 0))
+    # All four candidate sets have the same newest-first order. Only the
+    # selected window needs to turn its membership into five original IDs.
+    cards = _candidates(facts.cards[::-1], selected.candidates[::-1])
+    possible_route = jnp.any(possible) | (selected.role != 0)
+    return selected._replace(candidates=cards, structural_possible=possible_route)
 
 
 def _blind_supplier(facts, identity, supplier, allow_fallback, cutoff):
@@ -586,7 +620,7 @@ def _clued_stages(facts, identities, active, saved):
 
     initial = (jnp.bool_(True), jnp.bool_(False), jnp.bool_(True), jnp.zeros_like(facts.gotten))
     (_, refined, _, _), (suppliers, cutoffs, certified) = jax.lax.scan(
-        stage, initial, (identities, active))
+        stage, initial, (identities, active), unroll=workers.parallel_tiles())
     return suppliers, refined, cutoffs, certified
 
 
@@ -923,44 +957,87 @@ def _next_playable(unavailable):
     return live & (~(live << 1) | first_ranks)
 
 
-def _prompt_prefix(facts, candidates, required, consumed, unavailable, outside):
-    """Check every original Prompt attempt before the first matching supplier.
+def _prefix_inputs(facts, lane):
+    """Prepare the existing original readers before ordered prefix consumption.
 
     Args:
-        facts: Candidate-conditioned supplier reader words.
-        candidates: Five original attempts in newest-first owner order.
-        required: Current prerequisite identity word.
-        consumed: Original cards used by earlier stages.
-        unavailable: Public Trash and the completed prefix.
-        outside: Shared word of independently established outside source ranks.
+        facts: Current card IDs, original permissions and conditioned identities.
+        lane: One proposed connection with the original candidate windows.
 
     Returns:
-        Consumed originals, completed ranks, safety and outside wait words.
+        One bit per held candidate, its Prompt and ordinary eligibility inputs,
+        and the current positions already carrying useful-copy guarantees.
     """
-    # A later correct connector cannot excuse an earlier foreseeable misplay.
-    def attempt(carry, card):
-        """Consume a harmless attempt or stop at the required original card."""
-        used, matched, completed, safe = carry
-        here = facts.cards == card
-        index = jnp.argmax(here)
-        active = (card >= 0) & jnp.any(here) & ~used[index] & ~matched
-        actual = facts.conditioned_sources[index]
+    # Each physical original has a unique current slot. Repeated attempts at
+    # the same original share its bit and an absent card consumes no position.
+    lookup = record_geometry.current_positions(facts.cards)
+    located = lookup[jnp.maximum(lane.candidates, 0)]
+    present = (lane.candidates >= 0) & (located > 0)
+    indices = jnp.maximum(located - 1, 0)
+    bits = jnp.uint32(1) << jnp.arange(facts.cards.size, dtype=jnp.uint32)
+    slots = jnp.where(present, bits[indices], 0)
+
+    # A giver keeps its original knowledge during an ordinary response. The
+    # Prompt rule reads the conditioned source at exactly the same position.
+    restored = jnp.where(facts.owners == facts.giver, facts.support,
+                         jnp.where(facts.owners == facts.target,
+                                   facts.conditioned, facts.conditioned_sources))
+    ordinary = (restored[indices] & lane.masks[:, None]) != 0
+    promised = provenance.union(jnp.where(facts.useful_copy_guaranteed, bits, 0), 0)
+    return (slots, facts.conditioned_sources[indices], ordinary), promised
+
+
+def _prompt_prefix(candidates, required, consumed, unavailable, outside):
+    """Check the ordered replies and retain the first ordinary alternative.
+
+    Args:
+        candidates: Current positions, Prompt words and ordinary eligibility.
+        required: Identity bit for the current prerequisite.
+        consumed: Current positions used by earlier stages.
+        unavailable: Public Trash and completed ranks of the earlier prefix.
+        outside: Independently established outside source ranks.
+
+    Returns:
+        Original Prompt consumption, completed ranks, safety, per-attempt
+        waits and the first eligible ordinary response, if any.
+    """
+    # The first ordinary response depends only on earlier stages. A Prompt
+    # must also respect its own previous attempts, including repeated cards.
+    def attempt(carry, candidate):
+        """Check one original card against both existing response rules.
+
+        Args:
+            carry: Used cards, match, completed ranks, safety and ordinary reply.
+            candidate: Current slot bit, Prompt identity word and ordinary fit.
+
+        Returns:
+            Updated responses and any outside wait needed for this attempt.
+        """
+        # Keep these two outcomes separate until the role is known.
+        used, matched, completed, safe, first = carry
+        slot, actual, ordinary = candidate
+        choose = (first == 0) & ordinary & ((consumed & slot) == 0)
+        first = jnp.where(choose, slot, first)
+        active = (slot != 0) & ((used & slot) == 0) & ~matched
         permitted, _, waiting = prompt_waits.admit(
             actual, required, _next_playable(completed), outside)
         correct = (actual & required) != 0
         harmless = (permitted & ~required) != 0
         safe &= ~active | correct | harmless
-        used |= here & active
-        # A certainly safe earlier play advances its colour for later attempts
-        # and stages. An ambiguous identity does not invent completed ranks.
+        used |= jnp.where(active, slot, 0)
+
+        # Only a certain incidental play advances its colour for later attempts.
         advances = active & ~correct & harmless & _singleton(actual)
         future = actual | prompt_waits.completed_prefix(waiting)
         completed |= jnp.where(advances, future, jnp.uint32(0))
-        return (used, matched | (active & correct), completed, safe), jnp.where(active, waiting, 0)
+        matched |= active & correct
+        return (used, matched, completed, safe, first), jnp.where(active, waiting, 0)
 
-    initial = consumed, jnp.bool_(False), unavailable, jnp.bool_(True)
-    (consumed, matched, completed, safe), waiting = jax.lax.scan(attempt, initial, candidates)
-    return consumed, completed, matched & safe, waiting
+    initial = consumed, jnp.bool_(False), unavailable, jnp.bool_(True), jnp.uint32(0)
+    final, waiting = jax.lax.scan(
+        attempt, initial, candidates, unroll=workers.parallel_tiles())
+    used, matched, completed, safe, first = final
+    return used, completed, matched & safe, waiting, first
 
 
 def _prefix_safe(facts, lane, outside):
@@ -974,56 +1051,46 @@ def _prefix_safe(facts, lane, outside):
     Returns:
         Route safety, new useful-copy flags and original outside wait words.
     """
-    # The giver keeps original self-knowledge while the recipient reads the clue.
-    restored = jnp.where(facts.owners == facts.giver, facts.support,
-                         jnp.where(facts.owners == facts.target,
-                                   facts.conditioned, facts.conditioned_sources))
+    # The current hand stays fixed through every stage of this admission.
+    candidates, promised = _prefix_inputs(facts, lane)
 
     def stage(carry, values):
         """Check one rank before making it available to the next stage.
 
         Args:
-            carry: Already consumed originals, unavailable ranks and safety.
-            values: Required identity, role, ordered candidates and provisional
-                hidden useful-copy assumption for this stage.
+            carry: Consumed originals, unavailable ranks and safety so far.
+            values: Required rank, role, response window and proposed promise.
 
         Returns:
-            Updated consumption and safety, plus this stage's new-promise flag.
+            Updated carry, new promise flag and outside waits for this rank.
         """
-        # Earlier stages keep their original cards; this rank can consume only
-        # an available candidate that is safe in its own response order.
+        # Each stage sees exactly the cards left by the preceding stages.
         consumed, unavailable, safe = carry
-        required, role, candidates, assumed = values
-        prompt_used, prompt_ranks, prompt_safe, waiting = _prompt_prefix(
-            facts, candidates, required, consumed, unavailable, outside)
-        # Reusing an already useful original may infer its identity and Prompt
-        # role without promising another useful copy. Earlier stages have spent
-        # their originals; every newly attempted card needs its own guarantee.
+        required, role, window, assumed = values
+        prompt_used, prompt_ranks, prompt_safe, waiting, first = _prompt_prefix(
+            window, required, consumed, unavailable, outside)
+
+        # Every original attempted in this Prompt needs an old guarantee to
+        # let the stage reuse its existing useful-copy promise.
         used = prompt_used & ~consumed
-        already_promised = prompt_safe & jnp.any(used)
-        already_promised &= jnp.all(~used | facts.useful_copy_guaranteed)
-        member = candidates[:, None] == facts.cards[None, :]
-        eligible = member & ~consumed[None, :] & ((restored[None, :] & required) != 0)
-        choices = jnp.any(eligible, axis=-1) & (candidates >= 0)
-        found = jnp.any(choices)
-        index = jnp.argmax(choices)
-        other_used = consumed | (member[index] & found)
+        already_promised = prompt_safe & (used != 0) & ((used & ~promised) == 0)
         is_prompt = role == 2
-        consumed = jnp.where(is_prompt, prompt_used, other_used)
+        consumed = jnp.where(is_prompt, prompt_used, consumed | first)
         unavailable = jnp.where(is_prompt, prompt_ranks, unavailable)
-        stage_safe = jnp.where(is_prompt, prompt_safe, (role != 1) | found)
+        stage_safe = jnp.where(is_prompt, prompt_safe, (role != 1) | (first != 0))
         safe &= (role == 0) | stage_safe
         return (consumed, unavailable | required, safe), (
             assumed & ~already_promised, jnp.where(is_prompt, waiting, 0))
 
-    initial = jnp.zeros(facts.cards.shape, jnp.bool_), facts.dead, jnp.bool_(True)
+    # Try certificates inside this same traversal. The stored ordinary roles
+    # remain intact until the complete proposed connection passes.
+    initial = jnp.uint32(0), facts.dead, jnp.bool_(True)
     assumed = jnp.broadcast_to(lane.assumed, lane.roles.shape)
-    # Try the certificates only inside this one existing traversal. Stored
-    # ordinary roles remain intact until the proposed connection passes.
     certified = (lane.proposal_stage >= 0) & lane.finesse_prerequisites
     roles = jnp.where(certified, jnp.uint8(1), lane.roles)
-    values = (lane.masks, roles, lane.candidates, assumed)
-    (_, _, safe), (assumed, waiting) = jax.lax.scan(stage, initial, values)
+    values = (lane.masks, roles, candidates, assumed)
+    (_, _, safe), (assumed, waiting) = jax.lax.scan(
+        stage, initial, values, unroll=workers.parallel_tiles())
     return safe, assumed, waiting
 
 
@@ -1113,9 +1180,13 @@ def _build_observer(saved_masks, *values):
     """
     # A color or rank clue permits at most five identities by game structure.
     facts = Inputs(*values)
-    identities = jnp.arange(25, dtype=jnp.int32)
-    allowed = (facts.domain & (jnp.uint32(1) << identities)) != 0
-    selected = jnp.sort(jnp.where(allowed, identities, 25))[:5]
+    if workers.parallel_tiles():
+        allowed = facts.domain & jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+        selected = _first_five(allowed, 25)
+    else:
+        identities = jnp.arange(25, dtype=jnp.int32)
+        allowed = (facts.domain & (jnp.uint32(1) << identities)) != 0
+        selected = jnp.sort(jnp.where(allowed, identities, 25))[:5]
     lanes = jax.vmap(_lane, in_axes=(None, 0, None))(facts, selected, saved_masks)
     bits = jnp.uint32(1) << lanes.identity.astype(jnp.uint32)
 

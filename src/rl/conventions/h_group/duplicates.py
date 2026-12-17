@@ -143,19 +143,20 @@ def _additional_physical_copies(words, capacity, eligible, identity_bits):
     contains = (words[:, None] & identity_bits) != 0
     fixed = jnp.sum(eligible & exact[None, :, None] & contains[None], axis=1)
 
-    def include_group(index, greatest):
-        """Keep the largest original-domain need for every requested target."""
-        # Every pass reads one existing domain, never a choice of card faces.
-        members = (words == words[index]) & ~exact
-        count = jnp.sum(eligible & members[None, :, None], axis=1)
-        allowed = contains[index]
-        other = jnp.sum(jnp.where(allowed, capacity, 0)) - capacity
-        needed = jnp.where(allowed[None], jnp.maximum(count - other[None], 0), 0)
-        return jnp.maximum(greatest, needed)
+    # At most 20 current hand positions share a frame. Pack those positions
+    # separately from stable IDs so a late draw still fits in one word.
+    slots = jnp.uint32(1) << jnp.arange(words.size, dtype=jnp.uint32)
+    same = (words[:, None] == words[None]) & ~exact[None]
+    members = provenance.union(jnp.where(same, slots, 0), -1)
+    allowed = provenance.union(jnp.where(eligible, slots[None, :, None], 0), 1)
 
-    # Different ambiguous groups are not added; the largest is a safe bound.
-    greatest = jax.lax.fori_loop(0, words.shape[0], include_group, jnp.zeros_like(fixed))
-    return fixed + greatest
+    # Intersect each domain with the independent positions for this target
+    # and identity. Equal domains repeat the same lower bound, so take a max.
+    count = jax.lax.population_count(allowed[:, None] & members[None, :, None])
+    total = jnp.sum(jnp.where(contains, capacity, 0), axis=-1)
+    other = total[:, None] - capacity
+    needed = jnp.maximum(count.astype(jnp.int32) - other, 0)
+    return fixed + jnp.max(jnp.where(contains, needed, 0), axis=1)
 
 
 def project(support, raw, ground, positive, strong, dependencies, card_bits,

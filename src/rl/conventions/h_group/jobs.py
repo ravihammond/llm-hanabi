@@ -502,7 +502,15 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
     initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
-    work = work_counts.preparation(active, clues, topology.num_players) if record_work else None
+    work = None
+    if record_work:
+        # Charge the collective graph only when the preview ran its projection.
+        # The actor packet retains the passed bank for every original observer.
+        projected = True
+        if clues is not None and state.ready.receiver is not None:
+            changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
+            projected = ~jnp.any(clues) | jnp.any(changed)
+        work = work_counts.preparation(active, clues, topology.num_players, projected)
     progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
 
     def pending(carry):
