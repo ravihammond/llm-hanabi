@@ -986,7 +986,8 @@ def _retained_meanings(state, authority, result):
     return accepted, interpreted, routes, saves, unresolved
 
 
-def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None):
+def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
+            history=None):
     """Classify compact selected-clue jobs and plan their observer-local records.
 
     Args:
@@ -996,6 +997,7 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None):
         legal: Authority legality [B], false for padded jobs.
         topology: Static standard game dimensions.
         actor_mask: Optional games asking about discard alternatives.
+        history: Optional training donors from the committed pre-clue boundary.
 
     Returns:
         Frozen actual-giver classification and each observer's retained meanings.
@@ -1005,7 +1007,8 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None):
     """
     # Decode public geometry once, then share one candidate support preparation.
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
-    shared = prospective.prepare(state, authority, clue.active, topology, actor_mask=actor_mask)
+    shared = prospective.prepare(
+        state, authority, clue.active, topology, actor_mask=actor_mask, history=history)
     result = _interpret(shared.state, authority, clue, topology,
                          shared.prepared, shared.original_ready)
     context, touch, connected, saved = result[:4]

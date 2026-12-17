@@ -77,7 +77,7 @@ def reset_environment(env, runtime, game_seed_keys):
     if runtime is not None:
         from rl.conventions.h_group import HGroupTrainingState
 
-        state = HGroupTrainingState(state, runtime.initialize(state))
+        state = HGroupTrainingState.initialize(runtime, state)
     return observations, state
 
 
@@ -147,15 +147,13 @@ def step_environment(
         after = normalize_authority(after)
         roster, rows = acting if acting is not None else acting_players(before)
         selected = actions[rows].astype(jnp.int32)
-        update = runtime.step_selected(
-            state.hsm_state,
-            before,
+        next_state, update = state.advance(
+            runtime,
             after,
             selected,
             available_actions[rows, selected].astype(jnp.bool_),
             dones["__all__"],
         )
-        next_state = state.replace(env_state=after, hsm_state=update.next_state)
         feedback = runtime.project_acting_metrics(update, roster)
         info.update(
             jax.tree.map(lambda value: value.swapaxes(0, 1).reshape(actors), feedback)

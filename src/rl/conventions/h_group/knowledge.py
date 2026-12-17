@@ -27,6 +27,7 @@ from . import (
     clue_sources,
     observed_sources,
     observer_scopes,
+    preview_history,
     record_geometry,
     role_projection,
     scope_records,
@@ -1027,7 +1028,7 @@ def _actor_pairs(physical, authority, topology, actor_mask):
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
 def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None,
-                    changes=None):
+                    changes=None, history=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -1038,6 +1039,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
             seats shaped [B, 1]. Other observer profiles are unsupported.
         actor_mask: Games using only the actor row in a shared full batch.
         changes: Observer changes and requested games for committed previews.
+        history: Previous training donors for shared full-observer previews.
 
     Returns:
         Shared temporary scopes with the exact four original SELF stages.
@@ -1060,34 +1062,54 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     ground = _scoped_ground(state, authority, physical, observer_ids)
     inputs = working_inputs(
         state, authority, base, ground, physical, observer_ids)
-    support = ground & inputs.raw
-    proof = inputs.original_dependencies
-    physical_valid = jnp.all(physical.feasible, -1)
-    needed = None
-    if changes is not None:
-        needed = observer_scopes.needed_owners(
-            changes, state, _owner_hands(support, topology.hand_size),
-            observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid,
-            geometry, base.retained)
-    final, stages, ordinary_sources, imports = _deduction_rounds(
-        state, inputs, observer_ids, geometry, support, proof, physical_valid, needed)
-    words, evidence, sources, simplified = final
-    words, evidence, feasible, simplified = _semantic_jobs(
-        words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
-    retained = base.retained[:, :, None, None]
-    if needed is not None:
-        # Unchanged owners read only their original hand and its proofs.
-        # All changed owners and the original giver keep the complete packet.
-        retained &= needed[..., None]
-        simplified = jnp.where(needed, simplified, state.ready.simplified)
-        feasible |= ~needed
-        sources = scope_recovery.clear_sources(sources, ~needed)
-    words = jnp.where(retained, words, support)
-    evidence = jnp.where(retained[..., None], evidence, proof)
-    context = PreparedContext(physical, base, inputs, words, evidence, sources,
-                              stages[0], stages[1], stages[2], ordinary_sources,
-                              feasible, observer_ids, simplified, geometry)
-    return validate_context(context)
+
+    def derive(state, physical, base, inputs, geometry, observer_ids):
+        """Run the full original deduction on the selected game rows.
+
+        Args:
+            state: Current immutable records and committed facts.
+            physical: Solved physical frames for these games.
+            base: Unary facts after any prospective response.
+            inputs: Grounded and original numerical premises.
+            geometry: Prepared original group positions.
+            observer_ids: Physical seats of each reader.
+
+        Returns:
+            Validated owner hands, proofs and SELF stages.
+        """
+        # A sparse refresh must derive every owner of its selected games.
+        # Without history, keep the existing per-owner preparation policy.
+        support, proof = inputs.ground & inputs.raw, inputs.original_dependencies
+        physical_valid = jnp.all(physical.feasible, -1)
+        needed = None
+        if changes is not None and history is None:
+            needed = observer_scopes.needed_owners(
+                changes, state, _owner_hands(support, topology.hand_size),
+                observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid,
+                geometry, base.retained)
+        final, stages, ordinary_sources, imports = _deduction_rounds(
+            state, inputs, observer_ids, geometry, support, proof, physical_valid, needed)
+        words, evidence, sources, simplified = final
+        words, evidence, feasible, simplified = _semantic_jobs(
+            words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
+        retained = base.retained[:, :, None, None]
+        if needed is not None:
+            # The original giver and every changed owner keep a full packet.
+            retained &= needed[..., None]
+            simplified = jnp.where(needed, simplified, state.ready.simplified)
+            feasible |= ~needed
+            sources = scope_recovery.clear_sources(sources, ~needed)
+        words = jnp.where(retained, words, support)
+        evidence = jnp.where(retained[..., None], evidence, proof)
+        context = PreparedContext(physical, base, inputs, words, evidence, sources,
+                                  *stages, ordinary_sources, feasible, observer_ids,
+                                  simplified, geometry)
+        return validate_context(context)
+
+    data = state, physical, base, inputs, geometry, observer_ids
+    if history is None or changes is None:
+        return derive(*data)
+    return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive)
 
 
 def supplier_readers(context):
@@ -1499,16 +1521,17 @@ def project_ready(context, bank, topology):
     return KnowledgeResult(facts, failed)
 
 
-def prepare_ready(state, authority, topology):
+def prepare_ready(state, authority, topology, *, capture=False):
     """Prepare and project the next complete ready boundary exactly once.
 
     Args:
         state: Original literal ledger and accepted observer clue records.
         authority: Matching batched physical authority.
         topology: Static standard player and hand dimensions.
+        capture: Whether the training loop will consume next-turn donor inputs.
 
     Returns:
-        Compact facts and explicit inference failure for all observers.
+        Ready facts and failure flags, optionally paired with preview donors.
     """
 
     # Each game expands into P squared observer-owner scopes. Gather a bounded
@@ -1522,12 +1545,16 @@ def prepare_ready(state, authority, topology):
                 events.
 
         Returns:
-            Ready facts and inference-failure flags for these games.
+            Ready facts, inference-failure flags and any requested donor inputs.
         """
         # Four SELF/foreign rounds and original group order stay inside the
         # unchanged producer; neighboring games never exchange evidence.
         context = prepare_context(current, physical, topology)
-        return project_ready(context, current.clues, topology)
+        projected = project_ready(context, current.clues, topology)
+        if not capture:
+            return projected
+        giver = jnp.argmax(physical.cur_player_idx, -1)
+        return projected, preview_history.capture(context, giver)
 
     width = 128 // (topology.num_players**2)
     return workers.map_batches(prepare_tile, state, authority, width=width)

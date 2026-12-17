@@ -1,0 +1,130 @@
+# Copyright (c) 2026 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check preview evidence through reset, missed responses and training adapters."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
+from rl.conventions.h_group import knowledge, preview_history, workers
+from tests.src.rl.conventions.h_group import scenario_support
+
+
+def _deal(visible_five):
+    """Give the other player a unique five in an otherwise unchanged deal.
+
+    Args:
+        visible_five: Physical identity of the other player's first card.
+
+    Returns:
+        A batched two-player authority with seat zero acting first.
+    """
+    # Moving this visible singleton changes the acting player's ordinary
+    # possibilities even though the new game uses exactly the same card IDs.
+    hands = {0: (0, 5, 10, 15, 20), 1: (visible_five, 1, 6, 11, 16)}
+    authority = scenario_support.arranged_authority(2, hands)
+    return jax.tree.map(lambda value: value[None], authority)
+
+
+@pytest.mark.jax
+def test_reset_replaces_preview_donors_for_the_same_giver():
+    """Restore only the new deal's hands, certificates and SELF snapshots."""
+    # A single CPU game normally omits the training workspace. Supply the
+    # empty carry explicitly to exercise the same capture used by a GPU batch.
+    before, after = _deal(4), _deal(9)
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
+    initial = HGroupTrainingState.initialize(runtime, before)
+    assert initial.history is None
+    initial = initial.replace(history=preview_history.empty(1, 2, 5))
+
+    @jax.jit
+    def restart(state, deal):
+        """Supply a new deal after the old game's final selected play."""
+        # The old hand determines the verdict. Only the new deal can provide
+        # evidence to the following preview.
+        yes = jnp.asarray([True])
+        return state.advance(runtime, deal, jnp.asarray([5]), yes, yes)
+
+    previous, _ = restart(initial, before)
+    current, update = restart(previous, after)
+    assert current.history.valid.tolist() == [True]
+    np.testing.assert_array_equal(previous.history.giver, current.history.giver)
+    assert not np.array_equal(previous.history.support, current.history.support)
+
+    # A new game has no accepted records. Its complete public result must
+    # match a fresh deal, and the private donors must reflect those hands.
+    fresh = runtime.initialize(after)
+    jax.tree.map(np.testing.assert_array_equal, update.next_state, fresh)
+    np.testing.assert_array_equal(current.history.support, fresh.ready.support_masks)
+
+    # Call the shared preview explicitly so the small test also exercises
+    # restoration of the four stage-first arrays from the game-first carry.
+    unchanged = jnp.zeros((1, 2), bool), jnp.asarray([True])
+    context = knowledge.prepare_context(
+        current.hsm_state, after, runtime.topology, changes=unchanged,
+        history=current.history)
+    restored = preview_history.capture(context, current.history.giver)
+    jax.tree.map(np.testing.assert_array_equal, restored, current.history)
+
+
+@pytest.mark.jax
+def test_shared_preview_refreshes_invalid_givers_and_passed_windows():
+    """Replace three stale rows and leave the first game untouched by padding."""
+    # Establish a valid four-game reference using the cold-start path. Both
+    # calls use the same shapes and the ordinary production preparation.
+    first = scenario_support.arranged_authority(2, {1: (4, 1, 6, 11, 16)})
+    other = scenario_support.arranged_authority(2, {1: (9, 1, 6, 11, 16)})
+    games = jax.tree.map(lambda *values: jnp.stack(values), first, other, other, other)
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
+    state = runtime.initialize(games)
+    giver = jnp.argmax(games.cur_player_idx, -1).astype(jnp.int32)
+    active = jnp.ones(4, bool)
+    unchanged = jnp.zeros((4, 2), bool)
+
+    def preview(history, changed):
+        """Read every hand and the four original SELF stages after the pass."""
+        # The same projection is used to save and compare every donor field.
+        context = knowledge.prepare_context(
+            state, games, runtime.topology, changes=(changed, active),
+            history=history)
+        return preview_history.capture(context, giver)
+
+    empty = preview_history.empty(4, 2, 5)
+    fresh = preview(empty, unchanged)
+    assert fresh.valid.tolist() == [True] * 4
+    assert not np.array_equal(fresh.support[0], fresh.support[-1])
+
+    # The second game has a changed response. The third expects another
+    # giver, and the last lacks a valid capture. All have empty donor words,
+    # so a missed refresh would be visible in both final and staged hands.
+    stale = workers.select_lanes(jnp.arange(4) == 0, fresh, empty)
+    stale = stale._replace(giver=giver.at[2].set(1 - giver[2]),
+                           valid=jnp.arange(4) != 3)
+    restored = preview(stale, unchanged.at[1, 0].set(True))
+    jax.tree.map(np.testing.assert_array_equal, restored, fresh)
+
+
+def test_adapter_retains_original_positional_selected_call():
+    """Use the same six arguments for an adapter without a training history."""
+    # A compatible runtime may use its own tracker type and know nothing
+    # about observer hands. Its public update still supplies the next state.
+    runtime = Mock()
+    before, after, tracker, next_tracker = object(), object(), object(), object()
+    runtime.initialize.return_value = tracker
+    runtime.step_selected.return_value = SimpleNamespace(next_state=next_tracker)
+    initial = HGroupTrainingState.initialize(runtime, before)
+    actions, legal, reset = object(), object(), object()
+    state, update = initial.advance(runtime, after, actions, legal, reset)
+
+    runtime.step_selected.assert_called_once_with(
+        tracker, before, after, actions, legal, reset)
+    assert state.history is None
+    assert state.hsm_state is next_tracker
+    assert update.next_state is next_tracker

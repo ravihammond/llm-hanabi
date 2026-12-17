@@ -12,7 +12,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from . import game_topology, hsm_types, semantic_model
+from . import game_topology, hsm_types, jobs, preview_history, semantic_model
 
 
 @struct.dataclass
@@ -22,10 +22,57 @@ class HGroupTrainingState:
     Attributes:
         env_state: Logged environment state owned by the training wrapper.
         hsm_state: Immutable tracker state for the same batch of games.
+        history: Optional donor inputs for the next shared training preview.
     """
 
     env_state: Any
     hsm_state: hsm_types.HSMState
+    history: preview_history.PreviewHistory | None = None
+
+    @classmethod
+    def initialize(cls, runtime, authority):
+        """Deal the tracker and its optional training workspace together.
+
+        Args:
+            runtime: Configured tracker or a compatible training adapter.
+            authority: Newly dealt games in their original batch order.
+
+        Returns:
+            A training state with no donor evidence from an earlier game.
+        """
+        # Only the shared GPU queue consumes previous donor inputs. Keep the
+        # usual two-argument adapter contract for other runtime implementations.
+        tracker = runtime.initialize(authority)
+        history = None
+        if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
+            batch, players, hand = tracker.hand_card_ids.shape
+            if jobs._parallel_queue(batch):
+                history = preview_history.empty(batch, players, hand)
+        return cls(authority, tracker, history)
+
+    def advance(self, runtime, after, actions, legal, resets):
+        """Advance the paired training carry and return the public verdict.
+
+        Args:
+            runtime: Tracker that prepared this training batch.
+            after: Physical games after the real actions and automatic resets.
+            actions: One selected action ID per game.
+            legal: Whether each selected action is legal.
+            resets: Games whose physical authority was newly dealt.
+
+        Returns:
+            Updated training carry and the ordinary selected-action update.
+        """
+        # A public tracker remains sufficient for standalone transitions.
+        # Only the training loop owns and replaces the optional history.
+        inputs = self.hsm_state, self.env_state, after, actions, legal, resets
+        history = self.history
+        if history is None:
+            update = runtime.step_selected(*inputs)
+        else:
+            update, history = semantic_model._step_selected(
+                *inputs, runtime.topology, history=history)
+        return HGroupTrainingState(after, update.next_state, history), update
 
 
 @dataclass(frozen=True)

@@ -118,7 +118,8 @@ def _refresh_ready(context, bank, project, changed, original):
     return workers.select_lanes(changed, ready, original)
 
 
-def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask=None):
+def prepare(state, authority, active, topology, observer_ids=None, *,
+            actor_mask=None, history=None):
     """Prepare one reusable clue context after passing old response windows.
 
     Args:
@@ -128,6 +129,7 @@ def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask
         topology: Fixed player and hand geometry.
         observer_ids: None for all observers, or actual actor seats [B, 1].
         actor_mask: Games sharing a full batch but requiring only the giver.
+        history: Donors paired with the current training boundary, if available.
 
     Returns:
         Passed original records, prepared observer facts, and pre-clue readiness.
@@ -151,8 +153,11 @@ def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
     changed = changed_observers(state, passed, state.unresolved) if reuse else None
     requested = (changed, active) if reuse else None
+    # Standalone actor previews have their own physical frames. A shared
+    # preview always starts at the matching committed full observer boundary.
     context = knowledge.prepare_context(
-        passed, authority, topology, observer_ids, actor_mask=actor_mask, changes=requested)
+        passed, authority, topology, observer_ids, actor_mask=actor_mask,
+        changes=requested, history=history if reuse else None)
     # A hypothetical response cannot revive assumptions withdrawn at this
     # boundary. Only a real later boundary reconsiders the original records.
     context = scope_recovery.repair(context, original.simplified)

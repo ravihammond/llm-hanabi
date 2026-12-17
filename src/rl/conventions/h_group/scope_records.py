@@ -259,6 +259,14 @@ class _JoinOrder(NamedTuple):
     informative: jax.Array
 
 
+class _ProofReaders(NamedTuple):
+    """Hold original permissions until each proof walk sees its actual inputs."""
+
+    count: jax.Array
+    accepted: jax.Array
+    groups: record_geometry.GroupGeometry
+
+
 def _settled(support, closure):
     """Check whether repeating the existing lane closure can change any card.
 
@@ -276,6 +284,45 @@ def _settled(support, closure):
     counted = lane_closure._count(words, closure.hidden, closure.capacity_words)
     after, _ = lane_closure._strong(counted, jnp.bool_(True), closure.strong, closure)
     return jnp.all(after == words)
+
+
+def _proof_order(readers, scope, support, active_only):
+    """Reject proofs that already have a counterexample at their own barrier.
+
+    Args:
+        readers: Original permissions and the group's prepared geometry.
+        scope: Current reader's immutable visibility and physical facts.
+        support: Exact inputs after joins or after ordinary supplier application.
+        active_only: Whether the result can only exclude useful duplicates.
+
+    Returns:
+        Chronological positions of the groups that can contribute a proof.
+    """
+    # A join can resolve an apparent counterexample. Test the exact reader
+    # used by group_proofs only after that reader has finished narrowing.
+    groups = readers.groups
+    masks = groups.readings
+    view = jnp.where(scope.hidden, jnp.where(scope.owned, support, scope.raw),
+                     scope.ground)
+    possible = record_geometry.focus_domain(groups, view) & masks.possible
+    candidates = masks.duties if active_only else masks.sources
+
+    # Every compatible identity must admit a certificate. A compatible Save
+    # or an identity without any eligible Play supplies an empty alternative.
+    # Remaining groups still check every lane, including equal identities.
+    keep = readers.accepted & (possible != 0) & ((possible & ~candidates) == 0)
+    if active_only:
+        # An active duty can matter only on a current singleton that could
+        # remove one of at least two live identities from a strong card.
+        # Keep all competing proofs of such a card, in the original order.
+        live = support & ~scope.dead
+        choices = scope.strong & (live != 0) & ~duplicates.singleton(live)
+        useful = provenance.union(jnp.where(choices, live, 0), 0)
+        donors = duplicates.singleton(support) & ((support & useful) != 0)
+        bits = provenance.union(jnp.where(donors[:, None], scope.bits, 0), 0)
+        keep &= (groups.focus_position >= 0)
+        keep &= provenance.intersects(groups.supplier_bits, bits)
+    return group_order(readers.count, keep)
 
 
 def _reading_orders(count, accepted, groups, scope, support):
@@ -306,17 +353,10 @@ def _reading_orders(count, accepted, groups, scope, support):
     joins = _JoinOrder(group_order(count, usable)[0],
                        group_order(count, informative & usable)[0])
 
-    # Hidden suppliers read a different domain from the deduction itself.
-    # Keep every remaining counterexample until that reading is settled.
-    view = jnp.where(scope.hidden, jnp.where(scope.owned, support, scope.raw),
-                     scope.ground)
-    identity = record_geometry.focus_domain(groups, view)
-    suppliers = accepted & ((identity & masks.sources) != 0)
-    duties = accepted & ((identity & masks.duties) != 0)
-    duties &= groups.focus_position >= 0
-    live = support & ~scope.dead
-    duties &= jnp.any(scope.strong & (live != 0) & ~duplicates.singleton(live))
-    return joins, group_order(count, suppliers), group_order(count, duties)
+    # Supplier proofs and active duties see different numerical domains.
+    # Let each select its own order after its predecessors have finished.
+    readers = _ProofReaders(count, accepted, groups)
+    return joins, readers, readers
 
 
 def _group_orders(bank, game, observer, geometry, support, scope, closure_indices):
@@ -561,7 +601,7 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
         geometry: Optional immutable group geometry and complete original-reader
             metadata.
         active_only: Collect current useful duties in a separate proof pool.
-        order: Optional original group indices and count shared by both passes.
+        order: Fixed original positions or permissions for this proof walk.
 
     Returns:
         Independent supplier certificates selected across the chronological clue
@@ -569,6 +609,8 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
     """
 
     # Separate proofs may establish the same identity without sharing targets.
+    if isinstance(order, _ProofReaders):
+        order = _proof_order(order, scope, support, active_only)
     lookup = (
         support_lanes.current_positions(scope.cards)
         if geometry is None

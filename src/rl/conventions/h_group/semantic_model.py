@@ -53,7 +53,7 @@ def _card_judgements(state, authority_state, action_ids, legal, available,
 
 
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
-                      plan, verdict, topology):
+                      plan, verdict, topology, *, keep_history=False):
     """Apply the frozen verdict before preparing the next boundary once.
 
     Args:
@@ -66,9 +66,10 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         plan: Incoming clue records prepared before public learning.
         verdict: Frozen original action classification.
         topology: Fixed standard game dimensions.
+        keep_history: Whether training will reuse the next boundary's donors.
 
     Returns:
-        Prepared next state alongside the unchanged original action verdict.
+        Public update, paired with fresh donor inputs when requested.
     """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
@@ -79,18 +80,27 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     learned = records.insert(retired.replace(early_game=early_game), plan, actual_clue)
     advanced = authority.advance_public(learned, before, after, action_ids, legal, topology)
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
-    result = knowledge.prepare_ready(advanced, after, topology)
+    # Reset lanes have their new cards and an empty bank before any donor is
+    # saved. A real play, discard or clue also replaces all earlier donors.
+    result = knowledge.prepare_ready(advanced, after, topology, capture=keep_history)
+    if keep_history:
+        result, history = result
     next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)
     active = legal & ~before.terminal
     active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
     # Inactive lanes retain their original records; explicit resets still apply.
-    next_state = workers.select_lanes(active | reset_mask, next_state, state)
-    return hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
-                                verdict.capacity_overflow, verdict.unresolved)
+    committed = active | reset_mask
+    next_state = workers.select_lanes(committed, next_state, state)
+    update = hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
+                                 verdict.capacity_overflow, verdict.unresolved)
+    if keep_history:
+        # Inactive games may have been supplied an unrelated after-state.
+        return update, history._replace(valid=history.valid & committed)
+    return update
 
 
 def _step_selected(state, before, after, action_ids, legal, reset_mask,
-                   topology, *, record_work=False):
+                   topology, *, record_work=False, history=None):
     """Share the selected operation between training and explicit profiling.
 
     Args:
@@ -102,21 +112,24 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
         reset_mask: Explicit fresh-game replacement flags [B].
         topology: Static standard game geometry.
         record_work: Static profiler switch, absent from training results.
+        history: Optional donor inputs paired with this real training batch.
 
     Returns:
-        The ordinary update, or that same update with actual scheduler counts.
+        The public update, optionally paired with training donors or work counts.
     """
     # The original verdict is frozen before any revealed identity is learned.
     needed = jnp.any(discard_rules.needs_alternatives(
         state, before, action_ids[:, None], legal[:, None], topology), -1)
     plan, available, incomplete, work = jobs.selected_questions(
-        state, before, action_ids, legal, needed, topology, record_work=record_work)
+        state, before, action_ids, legal, needed, topology,
+        record_work=record_work, history=history)
     cards = _card_judgements(state, before, action_ids[:, None], legal[:, None],
                               available, incomplete, topology)
     verdict = jax.tree.map(lambda card, clue: card[:, 0] | clue,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
-                                 reset_mask, plan, verdict, topology)
+                                 reset_mask, plan, verdict, topology,
+                                 keep_history=history is not None)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
         work = work_counts.combine(work, boundary)

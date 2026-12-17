@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
-from . import work_counts, workers
+from . import preview_history, work_counts, workers
 
 
 def _gather_games(tree, indices):
@@ -120,6 +120,7 @@ class SelectedClues(NamedTuple):
     legal: jax.Array
     active: jax.Array
     empty: hsm_types.CluePlan
+    history: preview_history.PreviewHistory | None = None
 
 
 def selected_clues(state, authority_state, selected, topology, *, actors=None,
@@ -138,7 +139,7 @@ def selected_clues(state, authority_state, selected, topology, *, actors=None,
         A compact clue plan and work, or the shared actor context and plan.
     """
     # A clue needs the complete set of observer-owner pairs for its game.
-    action_ids, legal, active, empty = selected
+    action_ids, legal, active, empty, history = selected
     batch = active.size
     width = min(128 // (topology.num_players ** 2), batch)
 
@@ -148,7 +149,8 @@ def selected_clues(state, authority_state, selected, topology, *, actors=None,
         current = _active_history(_gather_games(state, indices), enabled)
         result = clue_rules.analyze(
             current, _gather_games(authority_state, indices),
-            action_ids[indices], legal[indices] & enabled, topology, actor_mask=actors)
+            action_ids[indices], legal[indices] & enabled, topology,
+            actor_mask=actors, history=history)
         if actors is not None:
             actor, plan = result
             return actor, workers.select_lanes(active, plan, empty)
@@ -650,7 +652,7 @@ def evaluate_catalogue(state, authority_state, legal_mask, topology):
 
 
 def selected_questions(state, authority_state, action_ids, legal, needed, topology,
-                       *, record_work=False):
+                       *, record_work=False, history=None):
     """Prepare actual clues and the discard questions for the current batch.
 
     Args:
@@ -661,6 +663,7 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
         needed: Games requiring an alternative-action existence answer [B].
         topology: Static standard game geometry.
         record_work: Static profiler switch retaining actual queue counts.
+        history: Optional training evidence in the original batch order.
 
     Returns:
         The selected clue plan, alternative availability, failures and work.
@@ -668,7 +671,10 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
     # The two questions are disjoint. A full GPU batch can place discard
     # actors in rows that would otherwise pad the selected clue calculation.
     active = authority.decode_clue(state, authority_state, action_ids, legal, topology).active
-    selected = SelectedClues(action_ids, legal, active, clue_rules.empty_plan(active.size, topology))
+    # Only a shared queue preserves the original positions of every game.
+    # Separate worker tiles continue to prepare each of their own readers.
+    empty = clue_rules.empty_plan(active.size, topology)
+    selected = SelectedClues(action_ids, legal, active, empty, history)
     shared = selected if _parallel_queue(active.size) else None
     actions = jnp.zeros((needed.shape[0], 0), jnp.int32)
     result = _dispatch_questions(state, authority_state, actions,
