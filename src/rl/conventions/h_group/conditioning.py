@@ -554,7 +554,7 @@ def _deduce(incoming, queue, bank, original):
 
 
 def _repeat_stage(previous, current, incoming, queue, bank, original, first=False):
-    """Reuse each result whose entire imported input is unchanged.
+    """Reuse each local deduction whose imported premises are unchanged.
 
     Args:
         previous: Inputs to the last deduction for these scopes.
@@ -572,11 +572,18 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     # Compare the actual imported premises each time so that it can resume.
     if not workers.parallel_tiles():
         return _deduce(incoming, queue, bank, original)
-    active = first | knowledge._changed_observers(previous, incoming)
+    active = first | knowledge._changed_observers(previous[:2], incoming[:2])
+    active |= previous[3] != incoming[3]
     if incoming[2] is None:
         # Without retained evidence the compact output always selects raw
         # Grounded words and physical feasibility, regardless of the replay.
         active &= original.base.retained
+    else:
+        # A local deduction reads words and proofs. Its certificate already
+        # competed with this pool on the previous pass, so offering it again
+        # cannot beat the current winner. Keep any cheaper new SELF import.
+        sources = scope_recovery.clear_sources(incoming[2], current[3])
+        current = current[:2] + (sources, current[3])
 
     def advance():
         """Keep each observer's records if any of its owners needs them."""
@@ -633,7 +640,12 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
         incoming = _foreign_stage(original, current, foreign, imports, counts, changed, number)
         if full:
             incoming = _join_stages(_slice_queue(current, slice(0, 1)), incoming)
-        updated = _repeat_stage(previous, current, incoming, queue, bank, original, number == 0)
+        # Only foreign readers need their first unconditional deduction.
+        # SELF has already completed one step ahead of these owners.
+        first = number == 0
+        if full:
+            first &= queue.observers != queue.owners
+        updated = _repeat_stage(previous, current, incoming, queue, bank, original, first)
         return (updated, incoming), None
 
     (current, previous), _ = jax.lax.scan(

@@ -29,6 +29,91 @@ class RouteGeometry(NamedTuple):
     wait_sources: jax.Array | None = None
 
 
+def responders(groups):
+    """Identify windows that can still supply a stage's original card.
+
+    Args:
+        groups: Prepared positions and complete original response policy.
+
+    Returns:
+        A flag per lane and stage with an eligible held original.
+    """
+    # Only the conditional lower focus fallback lets passed originals remain
+    # identity readers. Consumption during the walk can only remove candidates.
+    flags = groups.routes.flags
+    retry = (flags & FOCUS_FALLBACK_FLAG) != 0
+    cursor = jnp.where(retry, jnp.uint8(0), groups.program.cursor)
+    return ((flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) >> cursor) != 0
+
+
+def writer_lanes(groups, present, discharged):
+    """Locate lanes that can narrow a supplier before physical closure.
+
+    Args:
+        groups: Prepared geometry and original stage policy.
+        present: Stages with a remaining original before consumption.
+        discharged: Stages released by an answer or a proved correction.
+
+    Returns:
+        A flag per original Play lane that can change a supplier domain.
+    """
+    # A retired requirement can still identify a supplier. Only a live Prompt
+    # can also narrow earlier attempts to their safe incidental replies.
+    routes = groups.program
+    force = (routes.stage_roles != 0) & ~routes.conditional & ~discharged
+    prompt = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
+    return (present & (force | prompt)).any(-1)
+
+
+class ReadingMasks(NamedTuple):
+    """Keep reversible eligibility tests as one identity word per group."""
+
+    possible: jax.Array
+    direct: jax.Array
+    writers: jax.Array
+    sources: jax.Array
+    duties: jax.Array
+
+
+def reading_masks(groups, saves):
+    """Collapse immutable alternative permissions before any owner reads them.
+
+    Args:
+        groups: Prepared positions and operands for every observer.
+        saves: Alive Save identities in corresponding original group order.
+
+    Returns:
+        Five words per observer and original clue, shared across owner rounds.
+    """
+    # The responder positions and cursor are fixed for the entire deduction.
+    flags = groups.routes.flags
+    routes = groups.program
+    present = responders(groups)
+    discharged = (flags & jnp.uint8(64)) != 0
+    required = routes.stage_roles != 0
+    answered = (flags & jnp.uint8(32)) != 0
+    remaining = (routes.candidate_enabled & hsm_types.CANDIDATE_MEMBERSHIP_MASK)
+    remaining >>= routes.cursor
+    unresolved = routes.conditional & routes.stage_retired
+    certifies = required & present & ~answered
+    certifies &= ~unresolved | (jax.lax.population_count(remaining) == 1)
+
+    # Combine identities only for the eligibility test. Any group that passes
+    # still uses each original lane and evidence in their original order.
+    current = ~routes.done & ~routes.stage_retired
+    writes = writer_lanes(groups, present, discharged)
+    alive = jnp.where(routes.alive, routes.identity_masks, 0)
+    allowed = jnp.where(routes.evidence_allowed, alive, 0)
+    source = jnp.where(certifies.any(-1), allowed, 0)
+    active = ~routes.retired & (certifies & current).any(-1)
+    return ReadingMasks(
+        provenance.union(alive, -1) | saves,
+        provenance.union(allowed, -1) | saves,
+        provenance.union(jnp.where(writes, allowed, 0), -1),
+        provenance.union(source, -1) & ~saves,
+        provenance.union(jnp.where(active, allowed, 0), -1) & ~saves)
+
+
 class GroupGeometry(NamedTuple):
     """Keep one original group's public geometry without numerical domains.
 
@@ -40,6 +125,7 @@ class GroupGeometry(NamedTuple):
         supplier_bits: Two uint32 words naming enabled stage suppliers and focus.
         program: Optional read-only packed operands from the same original route.
         waits: Shared original outside suppliers at their current positions.
+        readings: Immutable identity tests shared across owners and rounds.
     """
 
     routes: RouteGeometry
@@ -49,6 +135,7 @@ class GroupGeometry(NamedTuple):
     supplier_bits: jax.Array
     program: record_program.PlayProgram | None = None
     waits: object | None = None
+    readings: ReadingMasks | None = None
 
 
 def current_positions(cards):
@@ -447,7 +534,13 @@ def prepare(state, observer_ids):
         observer_ids.reshape(-1),
         width=32,
     )
-    return jax.tree.map(
+    result = jax.tree.map(
         lambda value: value.reshape((batch, observers) + value.shape[1:]),
         result,
     )
+
+    if workers.parallel_tiles():
+        # Original seats may already be the subset requested by the actor.
+        masks = state.clues.save_routes.masks[jnp.arange(batch)[:, None], observer_ids]
+        result = result._replace(readings=reading_masks(result, masks))
+    return result

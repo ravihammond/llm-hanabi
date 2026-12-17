@@ -219,6 +219,16 @@ def _write_group(destination, table, value):
     """
     # Each game appears once in ascending order. Dropping out-of-range writes
     # lets inactive games keep their rows without reading them back first.
+    if workers.parallel_tiles():
+        # The new group and reset can share one pass over the old bank.
+        # No valid slot equals the sentinel for a missing or full game.
+        axis = len(destination) - 1
+        slot = destination[-1]
+        match = slot[:, None] == jnp.arange(table.shape[axis])
+        shape = [1] * table.ndim
+        shape[0], shape[axis] = table.shape[0], table.shape[axis]
+        return jnp.where(match.reshape(shape), jnp.expand_dims(value, axis), table)
+
     return table.at[destination].set(
         value, mode="drop", indices_are_sorted=True, unique_indices=True)
 

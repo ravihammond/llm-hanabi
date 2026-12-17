@@ -108,6 +108,19 @@ def _retained_scope():
 
 
 @pytest.mark.jax
+def test_packed_role_locations_preserve_owner_order_and_padding():
+    """Place real clue positions before padding, even across empty owners."""
+    from rl.conventions.h_group import projection_batch
+
+    # The first reader uses the highest bit of word two. Skip a reader with
+    # no clues and retain both of the final reader's half-word boundaries.
+    keep = jnp.array([[0, 1 << 31], [1, 0], [0, 0], [0x80000001, 3]], jnp.uint32)
+    starts = jnp.array([0, 1, 2, 2], jnp.int32)
+    locations = projection_batch._locations(keep, starts, 8)
+    np.testing.assert_array_equal(locations, [63, 64, 192, 223, 224, 225, 0, 0])
+
+
+@pytest.mark.jax
 def test_packed_groups_visit_each_original_once_in_order(monkeypatch):
     """Keep both 32-bit word boundaries, sparse readers and empty walks.
 
