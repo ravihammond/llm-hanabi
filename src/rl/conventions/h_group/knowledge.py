@@ -32,6 +32,7 @@ from . import (
     role_projection,
     scope_records,
     scope_recovery,
+    scope_wave,
 )
 
 
@@ -303,6 +304,11 @@ def map_scopes(
     """
     # Bank fields remain shared; only the small numerical scope enters a tile.
     prefix = support.shape[:-1]
+    if (operation in (scope_records.advance, scope_records.advance_counted)
+            and scope_wave.enabled(bank, geometry)):
+        return scope_wave.advance(
+            support, proof, inputs, bank, games, observers, geometry,
+            counted=operation is scope_records.advance_counted)
     if operation is scope_records.advance and len(prefix) == 3:
         return observer_scopes.map_owners(
             operation, support, proof, inputs, bank, games, observers, geometry
@@ -657,7 +663,10 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
     # An observer at a fixed point no longer needs to walk the clue history.
     # The caller keeps the previous state of every such observer intact.
     support, proof, sources, simplified = current
-    if active is None or not workers.parallel_tiles():
+    if scope_wave.enabled(bank, geometry):
+        words, evidence, candidate = scope_wave.advance(
+            support, proof, inputs, bank, games, observers, geometry, active=active)
+    elif active is None or not workers.parallel_tiles():
         words, evidence, candidate = map_scopes(
             scope_records.advance, support, proof, inputs, bank, games, observers, geometry)
     else:

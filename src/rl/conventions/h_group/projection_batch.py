@@ -6,7 +6,11 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import role_projection, scope_records
+from . import provenance, role_projection, scope_records
+
+
+# A longer owner history still takes the complete original walk.
+_MERGE_WIDTH = 12
 
 
 class Owner(NamedTuple):
@@ -169,6 +173,153 @@ def _locations(keep, starts, capacity):
     return result.at[destination].set(original, mode="drop", unique_indices=True)
 
 
+def _receiver(bank, owner, group, receiver):
+    """Compute one group's independent receiver contributions.
+
+    Args:
+        bank: Shared original clue records.
+        owner: Frozen observer and modeled owner for this group.
+        group: Original group index for this observer.
+        receiver: Group play facts, compatible readings and factual acceptance.
+
+    Returns:
+        Allowed side identities, accepted focus permissions and local beliefs.
+    """
+    # Starting from no earlier reading exposes the exact nonempty domains
+    # and side contributions this group adds to the chronological carry.
+    empty = scope_records._empty_projection(owner.targets.shape, False, True, True)
+    plays, possible, accepted = receiver
+    return scope_records._receiver_permissions(
+        empty, plays, possible, bank, (owner.game, owner.observer, group),
+        owner.scope, owner.targets, accepted)
+
+
+def _roles(laws, focuses):
+    """Remove just the responses superseded by later focused Plays.
+
+    Args:
+        laws: Original per-group roles, readiness and conditions in order.
+        focuses: Hand positions that are each original clue's focus.
+
+    Returns:
+        Final owner roles, readiness and conditions.
+    """
+    # A replacement clears only older Prompt and Finesse entries. The
+    # exclusive suffix leaves this group's own new response fields intact.
+    roles, ready, conditions = laws
+    replaced = jnp.where(focuses, roles[..., 0], 0)
+    suffix = jax.lax.associative_scan(jnp.bitwise_or, replaced, reverse=True)
+    later = jnp.concatenate((suffix[1:], jnp.zeros_like(suffix[:1])))
+
+    def combine(words):
+        """Apply the suffix veto only to the two response columns.
+
+        Args:
+            words: Role or readiness words in the original clue order.
+
+        Returns:
+            Accumulated words with superseded responses removed.
+        """
+        # Every other named role simply accumulates across groups.
+        columns = jnp.arange(words.shape[-1])
+        response = (columns == 1) | (columns == 2)
+        veto = jnp.where(response, later[..., None], 0)
+        return provenance.union(words & ~veto, 0)
+
+    return combine(roles), combine(ready), conditions.any(0)
+
+
+def _certificate(words, evidence):
+    """Choose the earliest least-dependent proof for each claimed identity.
+
+    Args:
+        words: Independent useful guarantees in original clue order.
+        evidence: Each group's original pair of proof words.
+
+    Returns:
+        Covered identities and the same per-identity proofs as the ordered walk.
+    """
+    # A real proof names at most fifty cards. Padding and unclaimed identities
+    # can never displace a real proof, and argmin keeps the first equal cost.
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    present = (words[:, None] & bits) != 0
+    costs = jax.lax.population_count(evidence).sum(-1)
+    selected = jnp.argmin(jnp.where(present, costs[:, None], 65), axis=0)
+    proof = jnp.where(present.any(0)[:, None], evidence[selected], 0)
+    return provenance.union(words, 0), proof
+
+
+def _beliefs(base, local):
+    """Intersect receiver readings and retain the latest applicable permission.
+
+    Args:
+        base: Initial receiver facts including independent side beliefs.
+        local: Separate group receiver contributions for this owner.
+
+    Returns:
+        Receiver fields after every chronological interpretation.
+    """
+    # A nonempty local domain marks exactly the groups that supplied a
+    # reading. An empty intersection permanently withdraws that card.
+    words = local.focus_domains
+    here = words != 0
+    excluded = provenance.union(jnp.where(here, ~words, 0), 0)
+    domains = jnp.where(here.any(0), ~excluded, 0)
+    withdrawn = here.any(0) & (domains == 0)
+    roles = provenance.union(local.focus_roles, 0) & domains[:, None]
+
+    # The last reading replaces the preceding focus permission. Its already
+    # restricted identities can only narrow as further readings intersect.
+    positions = jnp.arange(words.shape[0])[:, None]
+    last = jnp.max(jnp.where(here, positions, 0), axis=0)
+    slots = jnp.arange(words.shape[1])
+    plays = jax.tree.map(lambda value: value[last, slots], local.focus_plays)
+    return base.replace(
+        focus_domains=domains, focus_roles=roles, withdrawn=withdrawn,
+        focus_plays=plays.restrict(domains),
+        side_beliefs=base.side_beliefs | provenance.union(local.side_beliefs, 0),
+        side_exclusions=provenance.union(local.side_exclusions, 0))
+
+
+def _reduce(fields, initial, start, count):
+    """Combine the bounded facts of one owner without a chronological loop.
+
+    Args:
+        fields: Packed immutable contributions for all active owner groups.
+        initial: This owner's independent side facts before reading any lanes.
+        start: First group position for this owner in the packed arrays.
+        count: Number of this owner's participating groups.
+
+    Returns:
+        The same completed owner projection as the original ordered walk.
+    """
+    # Positions outside this owner's contiguous slice contribute zero words.
+    offsets = jnp.arange(_MERGE_WIDTH)
+    valid = offsets < count
+    positions = jnp.where(valid, start + offsets, 0)
+
+    def select(values):
+        """Gather the original ordered terms and neutralize every padded row.
+
+        Args:
+            values: One field of every participating group's projection.
+
+        Returns:
+            This owner's chronological slice with zero padding.
+        """
+        # Keep the original field shape after the compact group axis.
+        use = valid.reshape(valid.shape + (1,) * (values.ndim - 1))
+        return jnp.where(use, values[positions], jnp.zeros((), values.dtype))
+
+    laws, focuses, proofs, permissions = jax.tree.map(select, fields)
+    allowed, accepted, local = permissions
+    result = _roles(laws, focuses) + _certificate(*proofs) + initial[5:7]
+    allowed = initial[-3] | provenance.union(allowed, 0)
+    accepted = jax.tree.map(lambda value: provenance.union(value, 0), accepted)
+    result += allowed, accepted, _beliefs(initial[-1], local)
+    return scope_records._finish_projection(result, True, True)
+
+
 def _compact(bank, geometry, owners, keep, initial, counts, capacity):
     """Read all participating owner and clue pairs together before merging.
 
@@ -185,36 +336,15 @@ def _compact(bank, geometry, owners, keep, initial, counts, capacity):
         Finished owner facts in the original game, observer and owner order.
     """
     # Stable packing leaves each owner's groups contiguous and chronological.
-    # The caller has proved they all fit. No per-owner limit is imposed.
+    # The caller has proved that all groups fit both static workspace bounds.
     ends = jnp.cumsum(counts)
     flat = _locations(keep, ends - counts, capacity)
     selected, groups = flat >> 6, flat & 63
     inputs = jax.tree.map(lambda value: value[selected], owners)
-    facts = jax.vmap(partial(_read, bank, geometry))(inputs, groups)
-
-    def project(owner, start, begin, end):
-        """Reduce an owner's contiguous group results in original order.
-
-        Args:
-            owner: Current owner's immutable premises.
-            start: Independent side reservations and initial permissions.
-            begin: Offset of this owner's first participating group.
-            end: Offset after this owner's final participating group.
-
-        Returns:
-            Completed facts after this owner's original clues.
-        """
-        def visit(position, current):
-            """Apply the next prepared group's permission and proof updates."""
-            # The original ID still reads exactly its own receiver touches.
-            added = jax.tree.map(lambda value: value[position], facts)
-            return _merge(bank, owner, groups[position], current, added)
-
-        # Zero-length ranges leave only side contributions in the result.
-        result = jax.lax.fori_loop(begin, end, visit, start)
-        return scope_records._finish_projection(result, True, True)
-
-    return jax.vmap(project)(owners, initial, ends - counts, ends)
+    laws, focuses, proofs, receiver = jax.vmap(partial(_read, bank, geometry))(inputs, groups)
+    permissions = jax.vmap(partial(_receiver, bank))(inputs, groups, receiver)
+    fields = laws, focuses, proofs[:2], permissions
+    return jax.vmap(partial(_reduce, fields))(initial, ends - counts, counts)
 
 
 def project(context, bank, targets, visible):
@@ -247,7 +377,7 @@ def project(context, bank, targets, visible):
     capacity = (25 * counts.size + 31) // 32
     args = bank, context.geometry, owners, keep, initial
     result = jax.lax.cond(
-        counts.sum() <= capacity,
+        (counts.sum() <= capacity) & (counts.max() <= _MERGE_WIDTH),
         partial(_compact, *args, counts, capacity),
         partial(_dense, *args))
     return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)

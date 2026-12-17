@@ -448,6 +448,19 @@ def _prompt_sources(
     stages = prompt.shape[0]
     stop = jnp.max(jnp.where(prompt, jnp.arange(stages) + 1, 0))
     initial = jnp.zeros_like(cards, jnp.bool_), focus_dependency, playable
+    if workers.parallel_tiles():
+        # Each original stage reads the preceding prefix. Keep just its
+        # one possible output in a fixed slot, without a dynamic loop carry.
+        prefix = initial
+        rows = []
+        for index in range(stages):
+            prefix, (selected, packet) = _sparse_prompt_stage(
+                route, index, cards, original, original_proof, visible,
+                focus_reader, prefix, lookup, geometry, focus_id=focus_id)
+            rows.append((jnp.where(index < stop, selected, -1), packet))
+        indices, sources = jax.tree.map(lambda *values: jnp.stack(values), *rows)
+        return _scatter_sources(cards.shape[0], indices, sources)
+
     unused = jnp.full(stages, -1, jnp.int32)
 
     def stage(index, current):

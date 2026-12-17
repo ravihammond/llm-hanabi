@@ -73,6 +73,7 @@ class ReadingMasks(NamedTuple):
     writers: jax.Array
     sources: jax.Array
     duties: jax.Array
+    simple: jax.Array
 
 
 def reading_masks(groups, saves):
@@ -83,7 +84,7 @@ def reading_masks(groups, saves):
         saves: Alive Save identities in corresponding original group order.
 
     Returns:
-        Five words per observer and original clue, shared across owner rounds.
+        Six words per observer and original clue, shared across owner rounds.
     """
     # The responder positions and cursor are fixed for the entire deduction.
     flags = groups.routes.flags
@@ -106,12 +107,17 @@ def reading_masks(groups, saves):
     allowed = jnp.where(routes.evidence_allowed, alive, 0)
     source = jnp.where(certifies.any(-1), allowed, 0)
     active = ~routes.retired & (certifies & current).any(-1)
+    # Every Save and every Play free of pending constraints can witness
+    # its original focus without changing a connector before closure.
+    simple = (~required | discharged).all(-1)
+    simple &= ~((routes.stage_roles == 2) & current).any(-1)
     return ReadingMasks(
         provenance.union(alive, -1) | saves,
         provenance.union(allowed, -1) | saves,
         provenance.union(jnp.where(writes, allowed, 0), -1),
         provenance.union(source, -1) & ~saves,
-        provenance.union(jnp.where(active, allowed, 0), -1) & ~saves)
+        provenance.union(jnp.where(active, allowed, 0), -1) & ~saves,
+        provenance.union(jnp.where(simple, alive, 0), -1) | saves)
 
 
 class GroupGeometry(NamedTuple):

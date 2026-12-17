@@ -257,6 +257,7 @@ class _JoinOrder(NamedTuple):
 
     usable: jax.Array
     informative: jax.Array
+    uncertain: jax.Array
 
 
 class _ProofReaders(NamedTuple):
@@ -281,12 +282,32 @@ def _settled(support, closure):
     # Every uninformative lane then either returns those words or refutes itself.
     indices = jnp.minimum(closure.indices, support.size - 1)
     words = jnp.where(closure.valid, support[indices], 0)
+    # Neither rule can restore a bit removed by the other. An unchanged
+    # composition requires each rule to leave these input words intact.
     counted = lane_closure._count(words, closure.hidden, closure.capacity_words)
-    after, _ = lane_closure._strong(counted, jnp.bool_(True), closure.strong, closure)
-    return jnp.all(after == words)
+    useful, _ = lane_closure._strong(words, jnp.bool_(True), closure.strong, closure)
+    return jnp.all((counted & useful) == words)
 
 
-def _proof_order(readers, scope, support, active_only):
+def supplier_focus(groups, scope, support):
+    """Read each original focus from the supplier's actual visibility.
+
+    Args:
+        groups: One original group or all groups for an observer.
+        scope: Immutable owner and outer-hand premises.
+        support: Current card domains at this deduction stage.
+
+    Returns:
+        Focus identity words for deciding which suppliers remain possible.
+    """
+    # Only the modeled hand reads contextual support. The outer concealed
+    # hand keeps its original restrictions and visible cards keep Grounded.
+    concealed = jnp.where(scope.owned, support, scope.raw)
+    view = jnp.where(scope.hidden, concealed, scope.ground)
+    return record_geometry.focus_domain(groups, view)
+
+
+def _proof_eligible(readers, scope, support, active_only):
     """Reject proofs that already have a counterexample at their own barrier.
 
     Args:
@@ -296,15 +317,13 @@ def _proof_order(readers, scope, support, active_only):
         active_only: Whether the result can only exclude useful duplicates.
 
     Returns:
-        Chronological positions of the groups that can contribute a proof.
+        Flags for groups that can contribute a proof.
     """
     # A join can resolve an apparent counterexample. Test the exact reader
     # used by group_proofs only after that reader has finished narrowing.
     groups = readers.groups
     masks = groups.readings
-    view = jnp.where(scope.hidden, jnp.where(scope.owned, support, scope.raw),
-                     scope.ground)
-    possible = record_geometry.focus_domain(groups, view) & masks.possible
+    possible = supplier_focus(groups, scope, support) & masks.possible
     candidates = masks.duties if active_only else masks.sources
 
     # Every compatible identity must admit a certificate. A compatible Save
@@ -322,7 +341,49 @@ def _proof_order(readers, scope, support, active_only):
         bits = provenance.union(jnp.where(donors[:, None], scope.bits, 0), 0)
         keep &= (groups.focus_position >= 0)
         keep &= provenance.intersects(groups.supplier_bits, bits)
+    return keep
+
+
+def _proof_order(readers, scope, support, active_only):
+    """Retain the same eligible proofs in chronological order.
+
+    Args:
+        readers: Original permissions and group positions.
+        scope: Immutable owner premises.
+        support: Current support after the preceding deduction.
+        active_only: Whether to collect only useful-copy obligations.
+
+    Returns:
+        Ordered indices or two packed membership words.
+    """
+    # A packed proof and an ordered walk use exactly the same vetoes.
+    keep = _proof_eligible(readers, scope, support, active_only)
     return group_order(readers.count, keep)
+
+
+def _simple_focus(groups, support, focus):
+    """Find groups with independent witnesses for every focus identity.
+
+    Args:
+        groups: Original geometry and stage-free focus identities.
+        support: Words immediately after the physical and useful sweep.
+        focus: Identity word for the original focus of every clue.
+
+    Returns:
+        Groups that leave settled domains intact until a new pair emerges.
+    """
+    # When every focus identity has a witness, no other alternative can take
+    # those choices away. For a fixed focus one such witness is sufficient.
+    complete = (focus & ~groups.readings.simple) == 0
+    fixed = duplicates.singleton(focus)
+
+    # A pinned identity removes at most itself from each other word. A card
+    # starting with three choices stays uncertain, so no new count can
+    # propagate unless another two-choice card shares the pinned identity.
+    pairs = jnp.where(jax.lax.population_count(support) == 2, support, 0)
+    once, twice = support_rules._repeated_donors(pairs)
+    other = jnp.where(jax.lax.population_count(focus) == 2, twice, once)
+    return complete & (fixed | ((focus & other) == 0))
 
 
 def _reading_orders(count, accepted, groups, scope, support):
@@ -350,8 +411,10 @@ def _reading_orders(count, accepted, groups, scope, support):
     usable &= (focus & jnp.where(fixed, masks.direct, masks.possible)) != 0
     relevant = provenance.intersects(groups.supplier_bits, readers)
     informative = ~fixed | (relevant & ((focus & masks.writers) != 0))
+    uncertain = informative & usable & ~_simple_focus(groups, support, focus)
     joins = _JoinOrder(group_order(count, usable)[0],
-                       group_order(count, informative & usable)[0])
+                       group_order(count, informative & usable)[0],
+                       group_order(count, uncertain)[0])
 
     # Supplier proofs and active duties see different numerical domains.
     # Let each select its own order after its predecessors have finished.
@@ -412,7 +475,8 @@ def _group_orders(bank, game, observer, geometry, support, scope, closure_indice
             group_order(count, accepted & duties))
 
 
-def _visit_packed(indices, operation, initial, *, informative=None, closure=None):
+def _visit_packed(indices, operation, initial, *, informative=None, closure=None,
+                  uncertain=None):
     """Consume the eligible original clues in order without a temporary list.
 
     Args:
@@ -421,6 +485,7 @@ def _visit_packed(indices, operation, initial, *, informative=None, closure=None
         initial: State before the first original clue.
         informative: Join positions that can restrict a card before closure.
         closure: Existing concealed-card premises for the chronological join.
+        uncertain: Tighter reading order valid until a new pair appears.
 
     Returns:
         Final state after the last original clue.
@@ -444,8 +509,16 @@ def _visit_packed(indices, operation, initial, *, informative=None, closure=None
         # For a nonzero word x, x | -x keeps its lowest bit and everything
         # above it. Zero clears the entire half. Keep every later clue since
         # a new focus or supplier restriction may restart ordinary propagation.
-        first = low & informative[0]
-        second = high & informative[1]
+        required = informative
+        if uncertain is not None:
+            # Narrowing cannot invalidate the coverage of a simple focus.
+            # Revert to the ordinary order if an earlier group introduced
+            # a two-choice word that was absent from the original test.
+            pairs = jax.lax.population_count(current[0]) == 2
+            changed = (pairs & (current[0] != initial[0])).any()
+            required = jnp.where(changed, informative, uncertain)
+        first = low & required[0]
+        second = high & required[1]
         low = jnp.where(settled, low & (first | -first), low)
         high = jnp.where(settled & (first == 0), high & (second | -second), high)
         return low, high, current
@@ -582,8 +655,57 @@ def join_clues(support, proof, bank, game, observer, scope,
 
     if isinstance(order, _JoinOrder):
         return _visit_packed(order.usable, join, (support, proof),
-                             informative=order.informative, closure=closure_geometry)
+                             informative=order.informative, closure=closure_geometry,
+                             uncertain=order.uncertain)
     return visit_groups(bank.count[game], order, join, (support, proof))
+
+
+def group_sources(bank, geometry, active_only, support, proof, scope, game,
+                  observer, index, lookup=None):
+    """Read a single certificate before comparing it with earlier proofs.
+
+    Args:
+        bank: Retained original clue records shared across owners.
+        geometry: Optional positions and original reader flags.
+        active_only: Whether to collect current useful duties only.
+        support: Owner support after the preceding phase.
+        proof: Evidence behind that same support.
+        scope: Immutable premises for this reader.
+        game: Original game in the retained clue bank.
+        observer: Actual reader for these accepted interpretations.
+        index: Chronological group number for this owner.
+        lookup: Optional current positions for unprepared groups.
+
+    Returns:
+        Independent certificate candidates for this one original clue.
+    """
+    # Rejected groups cannot certify identities even if physical cards fit.
+    routes, saves, focus, accepted = group_at(bank, game, observer, index)
+    group_geometry = record_geometry.group_at(
+        geometry, game, observer, index
+    )
+    if group_geometry is not None and group_geometry.program is not None:
+        # Prepared operands preserve original flags and all reader evidence.
+        routes = _admitted_routes(group_geometry.program, accepted)
+    candidate = clue_sources.group_proofs(
+        routes,
+        saves,
+        focus,
+        scope.cards,
+        scope.revealed,
+        scope.raw,
+        support,
+        scope.ground,
+        proof,
+        scope.hidden,
+        scope.owned,
+        scope.original_dependencies,
+        scope.playable,
+        lookup,
+        group_geometry,
+        active_only=active_only,
+    )
+    return candidate._replace(masks=jnp.where(accepted, candidate.masks, 0))
 
 
 def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
@@ -630,35 +752,9 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
             original group.
         """
 
-        # Rejected groups cannot certify identities even if physical cards fit.
-        routes, saves, focus, accepted = group_at(bank, game, observer, index)
-        group_geometry = record_geometry.group_at(
-            geometry, game, observer, index
-        )
-        if group_geometry is not None and group_geometry.program is not None:
-            # Prepared operands preserve original flags and all reader evidence.
-            routes = _admitted_routes(group_geometry.program, accepted)
-        candidate = clue_sources.group_proofs(
-            routes,
-            saves,
-            focus,
-            scope.cards,
-            scope.revealed,
-            scope.raw,
-            support,
-            scope.ground,
-            proof,
-            scope.hidden,
-            scope.owned,
-            scope.original_dependencies,
-            scope.playable,
-            lookup,
-            group_geometry,
-            active_only=active_only,
-        )
-        candidate = candidate._replace(
-            masks=jnp.where(accepted, candidate.masks, 0)
-        )
+        # The proof calculation reads no earlier group's candidate packet.
+        candidate = group_sources(bank, geometry, active_only, support, proof,
+                                  scope, game, observer, index, lookup)
         return clue_sources.choose(current, candidate)
 
     return visit_groups(
