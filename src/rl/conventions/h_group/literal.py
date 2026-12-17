@@ -115,13 +115,14 @@ def _solve_frames(domains, valid, capacity):
     return words.reshape((batch, pairs, cards)), feasible.reshape((batch, pairs))
 
 
-def prepare(authority, hand_card_ids, literal_masks):
+def prepare(authority, hand_card_ids, literal_masks, *, prior=None):
     """Prepare exact Grounded identities for all observer/owner hand pairs.
 
     Args:
         authority: Batched current JAXMARL authority state.
         hand_card_ids: Stable-card IDs, or minus one, shaped [batch, players, hand].
         literal_masks: Uint32 public clue words shaped [batch, 50].
+        prior: Committed Grounded hands and failure flags for a clue preview.
 
     Returns:
         Grounded words shaped [batch, observer, owner, hand] and feasibility
@@ -131,16 +132,30 @@ def prepare(authority, hand_card_ids, literal_masks):
     _, players, hand_size = hand_card_ids.shape
     pairs, lookup = _pair_geometry(players)
     inputs = _frame_inputs(authority, hand_card_ids, literal_masks, pairs)
-    supported, feasible = _solve_frames(*inputs)
-    first = supported[:, :, :hand_size]
-    second = supported[:, :, hand_size:]
-    observer = jnp.arange(players)[:, None]
-    owner = jnp.arange(players)[None, :]
-    masks = jnp.where(
-        (owner <= observer)[None, :, :, None],
-        first[:, lookup, :],
-        second[:, lookup, :],
-    )
+
+    def solve():
+        """Recover every pair and retain the exact individual failure flags."""
+        # Read each modeled owner's hand from its half of the unordered pair.
+        supported, feasible = _solve_frames(*inputs)
+        first = supported[:, :, :hand_size]
+        second = supported[:, :, hand_size:]
+        observer = jnp.arange(players)[:, None]
+        owner = jnp.arange(players)[None, :]
+        masks = jnp.where(
+            (owner <= observer)[None, :, :, None],
+            first[:, lookup, :],
+            second[:, lookup, :],
+        )
+        return masks, feasible
+
+    if prior is None:
+        masks, feasible = solve()
+    else:
+        # Passing a response changes no public cards. A prior failure only
+        # stores one combined flag, so recover all pair flags in that case.
+        ground, failed = prior
+        valid = jnp.ones(inputs[2].shape[:2], bool)
+        masks, feasible = jax.lax.cond(jnp.any(failed), solve, lambda: (ground, valid))
     return LiteralSupport(masks, feasible, inputs[2][:, lookup, :], masks.swapaxes(1, 2))
 
 

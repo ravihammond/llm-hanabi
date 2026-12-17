@@ -1035,8 +1035,9 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     if observer_ids is None:
         observer_ids = jnp.broadcast_to(
             jnp.arange(topology.num_players), state.hand_card_ids.shape[:2])
+        prior = None if changes is None else (state.ready.grounded_masks, state.unresolved)
         physical = literal.prepare(
-            authority, state.hand_card_ids, state.literal_masks)
+            authority, state.hand_card_ids, state.literal_masks, prior=prior)
         physical = _actor_pairs(physical, authority, topology, actor_mask)
     else:
         if observer_ids.shape[1] != 1:

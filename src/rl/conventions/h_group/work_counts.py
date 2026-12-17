@@ -9,7 +9,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, workers
+from . import hsm_types, prospective, workers
 
 
 class GraphWork(NamedTuple):
@@ -79,7 +79,44 @@ def record(work, enabled, stage, players):
         inactive=work.inactive + jnp.sum(~enabled, dtype=jnp.uint32) * counts)
 
 
-def preparation(actors, clues, players, projected=True):
+def _shared_preview(logical, total, actors, clues, changed, seats, grounded):
+    """Adjust shared graph counts for reused frames and observer projections.
+
+    Args:
+        logical: Full graph charges by game before reusing any answers.
+        total: Full graph budget including idle rows.
+        actors: Games requesting alternatives from their acting observer.
+        clues: Games requiring a selected clue calculation.
+        changed: Observers needing a fresh projection for each game.
+        seats: Acting observer seat for each game.
+        grounded: Whether every original literal frame was reusable.
+
+    Returns:
+        Consumed graph counts and the total scheduled across the whole batch.
+    """
+    # The original literal bank can be reused only as a whole. A selected
+    # clue still solves its recipient's changed pairs for every observer.
+    batch, players = changed.shape
+    pairs = stage_counts("boundary", players)[0]
+    saved = (clues * pairs + actors * jnp.uint32(players)) * grounded
+    logical = logical.at[:, 0].set(logical[:, 0] - saved)
+    total = total.at[0].set(total[0] - pairs * batch * grounded)
+
+    # The projection packs whole games. Each changed observer needs one
+    # cohort per owner, but discards consume only the acting observer's work.
+    width = prospective.projection_width(batch)
+    affected = jnp.sum(jnp.any(changed, -1))
+    scheduled = jnp.where(affected == 0, 0, jnp.where(affected <= width, width, batch))
+    acting = seats[:, None] == jnp.arange(players)
+    requested = clues[:, None] | (actors[:, None] & acting)
+    observers = jnp.sum(changed & requested, -1, dtype=jnp.uint32)
+    logical = logical.at[:, 2].set(observers * players)
+    total = total.at[2].set(scheduled.astype(jnp.uint32) * players ** 2)
+    return logical, total
+
+
+def preparation(actors, clues, players, projected=True, *, changed=None,
+                seats=None, grounded=False):
     """Count one prospective batch with separate clue and discard consumers.
 
     Args:
@@ -87,6 +124,9 @@ def preparation(actors, clues, players, projected=True):
         clues: Selected clue games sharing this batch, or None for actors alone.
         players: Standard number of players.
         projected: Whether the batch refreshed its collective copy permissions.
+        changed: Observers refreshed by the shared preview, or None without reuse.
+        seats: Acting seats for a preview with observer-specific changes.
+        grounded: Whether the shared queue reused original literal matching.
 
     Returns:
         Logical jobs by game and the unconsumed jobs in the executed batch.
@@ -101,10 +141,17 @@ def preparation(actors, clues, players, projected=True):
     # and count all remaining observers and candidate overlays as padding.
     counts = stage_counts("selected", players)
     logical = work.logical + clues[:, None] * counts
-    unused = counts * actors.size - logical.sum(axis=0, dtype=jnp.uint32)
-    inactive = jnp.where(jnp.any(clues), unused, work.inactive)
-    # Reusing the committed projection avoids the whole cohort queue,
-    # including the scheduled padding. Physical and semantic work remains.
+    total = counts * actors.size
+    if changed is not None:
+        logical, total = _shared_preview(
+            logical, total, actors, clues, changed, seats, grounded)
+    unused = total - logical.sum(axis=0, dtype=jnp.uint32)
+
+    # The same shared queue can fall back to the ordinary actor-only producer.
+    # In that case neither reuse nor the compact projection was requested.
+    shared = jnp.any(clues)
+    logical = jnp.where(shared, logical, work.logical)
+    inactive = jnp.where(shared, unused, work.inactive)
     executed = jnp.asarray([True, True, projected], dtype=jnp.uint32)
     return work._replace(logical=logical * executed, inactive=inactive * executed)
 

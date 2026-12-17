@@ -318,3 +318,63 @@ def test_shared_clue_and_discard_work_is_charged_once_per_game():
     alone = work_counts.preparation(actors, jnp.zeros_like(clues), 5)
     np.testing.assert_array_equal(alone.logical, [[0, 0, 0], [5, 5, 5], [0, 0, 0]])
     np.testing.assert_array_equal(alone.inactive, [10, 10, 10])
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(("affected", "scheduled"), ((0, 0), (1, 32), (32, 32), (33, 129)))
+def test_shared_preview_counts_only_consumed_observers(affected, scheduled):
+    """Check empty, compact and dense previews after reusing physical frames.
+
+    Args:
+        affected: Number of games in which observer two changed.
+        scheduled: Expected number of whole-game collective projections.
+    """
+    # The first two games ask about discards. Observer two acts in the first
+    # game only, so changes to their answers in the second game are unused.
+    games = jnp.arange(129)
+    actors = games < 2
+    seats = jnp.where(games == 0, 2, 3)
+    changed = (games[:, None] < affected) & (jnp.arange(5) == 2)
+    prepare = jax.jit(partial(work_counts.preparation, players=5))
+    work = prepare(actors, ~actors, changed=changed, seats=seats, grounded=True)
+
+    # Each selected clue solves its five recipient pairs. The full semantic
+    # batch still runs even when every old role projection can be reused.
+    expected = np.tile([5, 34, 0], (129, 1))
+    expected[:2] = [0, 5, 0]
+    expected[:affected, 2] = 5
+    expected[1, 2] = 0
+    np.testing.assert_array_equal(work.logical, expected)
+    unused = scheduled * 25 - expected[:, 2].sum()
+    np.testing.assert_array_equal(work.inactive, [10, 58, unused])
+    assert not np.asarray(work.worker_padding).any()
+
+
+@pytest.mark.jax
+def test_shared_preview_recomputes_failed_frames_without_charging_idle_rows():
+    """Keep failed physical pairs and unrequested projections in their queues."""
+    # A failed fourth game forces a physical solve across the batch. Its
+    # roles are also refreshed, but no caller requested a verdict for it.
+    actors = jnp.array([False, True, False, False])
+    clues = jnp.array([True, False, True, False])
+    seats = jnp.array([0, 3, 1, 2])
+    changed = jnp.array([[True] * 5, [True] * 5, [False] * 5, [True] * 5])
+    work = work_counts.preparation(
+        actors, clues, 5, changed=changed, seats=seats, grounded=False)
+    expected = [[20, 34, 25], [5, 5, 5], [20, 34, 0], [0, 0, 0]]
+    np.testing.assert_array_equal(work.logical, expected)
+    np.testing.assert_array_equal(work.inactive, [35, 63, 70])
+    assert not np.asarray(work.worker_padding).any()
+
+
+@pytest.mark.jax
+def test_actor_only_fallback_bypasses_shared_preview_reuse():
+    """Charge the ordinary actor queue when no game selects a clue."""
+    # A valid old boundary can be reused only by a shared full-observer pass.
+    # The actor-only fallback still solves and projects the acting hand.
+    actors = jnp.array([False, True, False])
+    work = work_counts.preparation(
+        actors, jnp.zeros_like(actors), 5, changed=jnp.zeros((3, 5), bool),
+        seats=jnp.array([1, 0, 3]), grounded=True)
+    np.testing.assert_array_equal(work.logical, [[0, 0, 0], [5, 5, 5], [0, 0, 0]])
+    np.testing.assert_array_equal(work.inactive, [10, 10, 10])

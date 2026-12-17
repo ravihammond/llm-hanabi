@@ -39,6 +39,85 @@ def changed_observers(state, passed, failed):
     return changed | (state.unresolved | failed)[:, None]
 
 
+def _refresh_context(context, games):
+    """Select whole game rows while keeping the four SELF rounds in order.
+
+    Args:
+        context: Original temporary observer scopes and deduction histories.
+        games: Physical game indices requesting a fresh projection.
+
+    Returns:
+        Complete contexts for the requested games only.
+    """
+    # SELF histories put the round first. All other arrays start with games.
+    ordinary = context._replace(self_support=None, self_dependencies=None,
+                                self_sources=None)
+    result = knowledge.select_inputs(ordinary, games)
+    return result._replace(
+        self_support=context.self_support[:, games],
+        self_dependencies=context.self_dependencies[:, games],
+        self_sources=knowledge.select_inputs(context.self_sources, (slice(None), games)))
+
+
+def projection_width(batch):
+    """Choose a static workspace for a sparse refresh of committed clues.
+
+    Args:
+        batch: Full game width of the training queue.
+
+    Returns:
+        Number of changed games that fit in the small parallel operation.
+    """
+    # A denser turn goes straight to the full width, with no second wave.
+    return min(batch, 32)
+
+
+def _refresh_ready(context, bank, project, changed, original):
+    """Recompute exactly the changed readings, preserving untouched permissions.
+
+    Args:
+        context: The hypothetical knowledge after the pass.
+        bank: Prospective records for all game lanes.
+        project: Shared producer for either width of the role calculation.
+        changed: Which observers require an updated projection.
+        original: Committed facts of the physical boundary.
+
+    Returns:
+        Updated roles and permissions in original physical game order.
+    """
+    # On a busy turn choose the ordinary full pass. Otherwise select all games
+    # needing attention at once. No game waits for a second pass.
+    affected = jnp.any(changed, -1)
+    bank = bank.replace(count=jnp.where(affected, bank.count, 0),
+                        accepted=bank.accepted & changed[..., None],
+                        interpreted=bank.interpreted & changed[..., None])
+    width = projection_width(affected.size)
+
+    def sparse():
+        """Read the complete histories of the affected games in parallel."""
+        # A padded slot has no destination. It must never overwrite game zero.
+        games = jnp.nonzero(affected, size=width, fill_value=affected.size)[0]
+        source = jnp.minimum(games, affected.size - 1)
+        subset = _refresh_context(context, source)
+        rows = knowledge.select_inputs(bank, source)
+        updates = project(subset, rows).ready
+
+        def restore(previous, new):
+            """Write each selected row back to its original game."""
+            # Padding has a destination just past the last physical game.
+            return previous.at[games].set(new, mode="drop")
+
+        return jax.tree.map(restore, original, updates)
+
+    def full():
+        """Refresh a dense set of responses with the usual shared projection."""
+        # All independent games retain their original positions.
+        return project(context, bank).ready
+
+    ready = jax.lax.cond(affected.sum() <= width, sparse, full)
+    return workers.select_lanes(changed, ready, original)
+
+
 def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask=None):
     """Prepare one reusable clue context after passing old response windows.
 
@@ -81,26 +160,19 @@ def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask
     if reuse:
         changed |= failed[:, None]
 
-    def project():
-        """Refresh the changed readings from their original clue indices."""
-        # Hide unchanged histories only from this temporary role projection.
-        bank = passed.clues
-        if reuse:
-            bank = bank.replace(
-                count=jnp.where(jnp.any(changed, -1), bank.count, 0),
-                accepted=bank.accepted & changed[..., None],
-                interpreted=bank.interpreted & changed[..., None])
-        result = knowledge.project_ready(context, bank, topology)
-        if not reuse:
-            return result
-        ready = workers.select_lanes(changed, result.ready, original)
-        return result._replace(ready=ready)
+    def project(current, bank):
+        """Project only those games with a pending response to refresh."""
+        # The sparse and full widths use exactly the same inference rules.
+        return knowledge.project_ready(current, bank, topology)
 
     if reuse:
-        frozen = knowledge.KnowledgeResult(original, failed)
-        facts = jax.lax.cond(jnp.any(changed), project, lambda: frozen)
+        ready = jax.lax.cond(
+            jnp.any(changed),
+            lambda: _refresh_ready(context, passed.clues, project, changed, original),
+            lambda: original)
+        facts = knowledge.KnowledgeResult(ready, failed)
     else:
-        facts = project()
+        facts = project(context, passed.clues)
     context = scope_recovery.repair(context, facts.ready.simplified)
     passed = passed.replace(ready=facts.ready, unresolved=passed.unresolved | facts.unresolved)
     return PreparedClues(passed, context, original)

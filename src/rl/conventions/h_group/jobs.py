@@ -504,13 +504,17 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
     initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
     work = None
     if record_work:
-        # Charge the collective graph only when the preview ran its projection.
-        # The actor packet retains the passed bank for every original observer.
-        projected = True
+        # The actor packet retains the whole passed bank. Only shared previews
+        # can reuse the previous physical frames and unchanged observers.
+        changed = seats = None
+        grounded = False
         if clues is not None and state.ready.receiver is not None:
             changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
-            projected = ~jnp.any(clues) | jnp.any(changed)
-        work = work_counts.preparation(active, clues, topology.num_players, projected)
+            seats = actor.prepared.observer_ids[:, 0]
+            grounded = ~jnp.any(state.unresolved)
+        work = work_counts.preparation(
+            active, clues, topology.num_players, changed=changed, seats=seats,
+            grounded=grounded)
     progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
 
     def pending(carry):
