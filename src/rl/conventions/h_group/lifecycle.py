@@ -63,6 +63,7 @@ class ResponseExplanations(NamedTuple):
     concrete: jax.Array
     current: jax.Array
     originals: jax.Array
+    candidate_ids: jax.Array
 
 
 class ResponseSource(NamedTuple):
@@ -108,8 +109,11 @@ def _response_lookup(state, before, actors):
     stored = stored.at[games[:, :, None], jnp.arange(players)[None, :, None],
                         indices[:, None, :]].set(ready.reshape((batch, players, -1)), mode="drop")
 
-    return ResponseLookup(owners, slots, state.literal_masks, stored, priority,
-                           card_rules.playable_mask(before))
+    # A departed original cannot answer again. Clear its local membership
+    # once here so every window needs only the literal lookup to check it.
+    literals = jnp.where(owners >= 0, state.literal_masks, jnp.uint32(0))
+    return ResponseLookup(owners, slots, literals, stored, priority,
+                          card_rules.playable_mask(before))
 
 
 def _original_candidates(routes, lookup):
@@ -127,7 +131,7 @@ def _original_candidates(routes, lookup):
     safe = jnp.maximum(ids, 0)
     positions = jnp.arange(hsm_types.MAX_CANDIDATES)
     enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
-    original = (ids >= 0) & enabled & (lookup.owners[safe] >= 0)
+    original = (ids >= 0) & enabled
     original &= (lookup.literal[safe] & routes.stage_identity_masks[..., None]) != 0
     return original
 
@@ -183,13 +187,20 @@ def _first_candidates(routes, lookup, remaining=None):
     ids = routes.candidate_ids
     if remaining is None:
         remaining = _remaining_candidates(routes, lookup)
-    first = jnp.argmax(remaining, axis=-1)
-    card = jnp.take_along_axis(ids, first[..., None], axis=-1)[..., 0]
+    # The window has one membership bit per slot, including repeated cards.
+    # Extract the first position and count from the same small reduction.
+    bits = jnp.uint32(1) << jnp.arange(ids.shape[-1], dtype=jnp.uint32)
+    members = provenance.union(jnp.where(remaining, bits, 0), -1)
+    lowest = (members & -members) | jnp.uint32(1)
+    first = (jnp.uint32(31) - jax.lax.clz(lowest)).astype(jnp.int32)
+    count = jax.lax.population_count(members).astype(jnp.int32)
+    card = jnp.take_along_axis(
+        ids, first[..., None], -1, mode="promise_in_bounds")[..., 0]
     safe_card = jnp.maximum(card, 0)
 
     return FirstCandidate(first, card, lookup.owners[safe_card],
                            lookup.slots[safe_card], lookup.ready[safe_card],
-                           jnp.sum(remaining, axis=-1))
+                           count)
 
 
 def _missed_finesse(routes, first, current, lookup, event):
@@ -234,9 +245,14 @@ def _missed_delayed_finesse(routes, focus, first, current, lookup, event):
     ordinary = (routes.stage_roles == 1) & ~routes.conditional
     ordinary &= record_geometry.answered(routes)
     blocked = (routes.stage_roles != 0) & ~ordinary
-    completed = jnp.cumsum(ordinary, axis=-1) - ordinary
-    earlier_blocked = jnp.cumsum(blocked, axis=-1) - blocked
-    delayed = (completed > 0) & (earlier_blocked == 0)
+    # Four stages fit twice in one word. Bits strictly below this stage
+    # answer both prefix questions without accumulating counts.
+    stages = jnp.uint32(1) << jnp.arange(hsm_types.MAX_STAGES, dtype=jnp.uint32)
+    offset = jnp.uint32(hsm_types.MAX_STAGES)
+    flags = jnp.where(ordinary, stages, jnp.where(blocked, stages << offset, 0))
+    history = provenance.union(flags, -1)[..., None]
+    earlier = stages - jnp.uint32(1)
+    delayed = ((history & earlier) != 0) & ((history & (earlier << offset)) == 0)
 
     # The lower focus's conditional fallback is still an ordinary alternative.
     # Only a genuine higher interpretation loses its prerequisite response.
@@ -250,6 +266,77 @@ def _missed_delayed_finesse(routes, focus, first, current, lookup, event):
     deferred = lookup.priority > first.slot
     return (delayed & current & (routes.stage_roles == 3) & ready & owns
             & present[:, None, None] & ~deferred)
+
+
+def _pending_stage(routes):
+    """Freeze each lane's current response before observing the action.
+
+    Args:
+        routes: An observer's original Play alternatives and stage progress.
+
+    Returns:
+        Pending stages, the first position or zero, and its membership flag.
+    """
+    # Taking the least pending index preserves gaps between retired stages.
+    # Exhausted lanes read position zero but have no current membership.
+    pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
+    count = pending.shape[-1]
+    positions = jnp.arange(count)
+    first = jnp.min(jnp.where(pending, positions, count), -1)
+    current = positions == first[..., None]
+    return pending, jnp.where(first == count, 0, first), current
+
+
+def _current_window(routes, first):
+    """Restrict a current-response question to its one original window.
+
+    Args:
+        routes: Original Play alternatives before answering the clue.
+        first: The first pending stage or zero for each original alternative.
+
+    Returns:
+        Original Play records restricted to the requested stage on GPU.
+    """
+    # The CPU retains the wider reference views. Callers keep the original
+    # current-stage flags to restore the right position after a compact read.
+    if not workers.parallel_tiles():
+        return routes
+
+    def read(field):
+        """Read the selected stage while keeping its singleton stage axis."""
+        # Keeping the axis lets the same response rules handle both widths.
+        return jnp.take_along_axis(
+            field, first[..., None], -1, mode="promise_in_bounds")
+
+    ids = jnp.take_along_axis(
+        routes.candidate_ids, first[..., None, None], -2, mode="promise_in_bounds")
+    return routes.replace(
+        stage_identity_masks=read(routes.stage_identity_masks),
+        stage_roles=read(routes.stage_roles), candidate_ids=ids,
+        candidate_enabled=read(routes.candidate_enabled), cursor=read(routes.cursor),
+        conditional=read(routes.conditional), done=read(routes.done),
+        stage_retired=read(routes.stage_retired), fulfilled_by=read(routes.fulfilled_by))
+
+
+def _clue_progress(routes, focus, lookup, event, usable):
+    """Advance only the window a prospective clue can actually pass.
+
+    Args:
+        routes: Original Play alternatives before answering the clue.
+        focus: Stable original focus IDs for this observer's clue groups.
+        lookup: Current card membership and frozen observer readiness.
+        event: Prospective clue with no public play or revealed identity.
+        usable: Whether this observer and actor retain convention evidence.
+
+    Returns:
+        Original lane survival and the cursor of every original stage.
+    """
+    # A clue cannot complete a later rank or reveal a played card. The only
+    # possible changes are a missed current Finesse and a conditional pass.
+    _, first, current = _pending_stage(routes)
+    selected = _current_window(routes, first)
+    progress = _advance_routes(selected, focus, lookup, event, usable, None)
+    return progress.alive, jnp.where(current, progress.cursor, routes.cursor)
 
 
 def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refusal):
@@ -268,8 +355,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
     """
     # Freeze the original current stage; answering one rank cannot create a
     # second response opportunity during the same selected action.
-    pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
-    current = pending & (jnp.arange(hsm_types.MAX_STAGES) == jnp.argmax(pending, axis=-1)[..., None])
+    pending, _, current = _pending_stage(routes)
     originals = _original_candidates(routes, lookup)
     remaining = record_geometry.response_membership(originals, routes.cursor)
     first = _first_candidates(routes, lookup, remaining)
@@ -443,12 +529,13 @@ def _explaining_lanes(routes, lookup, event, focus=None, source=None):
     """
     # A future stage cannot explain an early answer. An original conditional
     # window can explain its actual matching response without changing provenance.
-    pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
-    current = pending & (jnp.arange(4) == jnp.argmax(pending, axis=-1)[..., None])
+    _, index, current = _pending_stage(routes)
+    routes = _current_window(routes, index)
+    responding = current.any(-1, keepdims=True) if workers.parallel_tiles() else current
     originals = _original_candidates(routes, lookup)
     remaining = record_geometry.response_membership(originals, routes.cursor)
     first = _first_candidates(routes, lookup, remaining)
-    late = jnp.zeros_like(pending)
+    late = jnp.zeros_like(responding)
     if source is not None:
         # The actor certifies their own current duty. Another observer may have
         # passed this same original while retaining a lower focus interpretation.
@@ -457,7 +544,7 @@ def _explaining_lanes(routes, lookup, event, focus=None, source=None):
         late &= (source.enabled & group)[:, None, None]
         late &= routes.stage_identity_masks == source.required
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
-    supports = current & routes.alive[..., None] & ((first.count > 0) | late)
+    supports = responding & routes.alive[..., None] & ((first.count > 0) | late)
     # Established Plays retain alternative originals, not a first-card duty.
     # Either can explain the reply; ordered Prompts and Finesses still cannot.
     member = jnp.any(remaining & (routes.candidate_ids == event.card_id), axis=-1)
@@ -471,7 +558,8 @@ def _explaining_lanes(routes, lookup, event, focus=None, source=None):
     concrete = demonstrated & ~routes.conditional
 
     return ResponseExplanations(jnp.any(supports, -1), jnp.any(demonstrated, -1),
-                                jnp.any(concrete, -1), current, remaining)
+                                jnp.any(concrete, -1), current, remaining,
+                                routes.candidate_ids)
 
 
 def _finesse_source(routes, accepted, focus, lookup, event):
@@ -583,9 +671,10 @@ def _withdrawn_prompts(routes, accepted, focus, lookup, event, source,
 
     # The certificate changes only this observer's own supplier assumption.
     # Focus identities and independent stages remain in their original records.
-    owners = lookup.owners[jnp.maximum(routes.candidate_ids, 0)]
+    ids = explanations.candidate_ids
+    owners = lookup.owners[jnp.maximum(ids, 0)]
     owned = jnp.any(originals, -1) & jnp.all(~originals | (owners == observer), -1)
-    outside = ~jnp.any(originals & (routes.candidate_ids == event.card_id), -1)
+    outside = ~jnp.any(originals & (ids == event.card_id), -1)
     group = (jnp.arange(focus.shape[0]) == source.group) & (focus == source.focus)
     present = (focus >= 0) & (lookup.owners[jnp.maximum(focus, 0)] >= 0)
     enabled = source.enabled & unique & (observer != event.actor)
@@ -608,9 +697,11 @@ def _matching_records(routes, labels, identities):
     # A Play record and a Save kind use separate calls, so an empty Play chain
     # cannot accidentally become equivalent to a stage-free Save prescription.
     matching = routes.alive & ((routes.identity_masks & identities[:, None]) != 0)
-    same = labels[:, :, None] == labels[:, None, :]
-
-    return jnp.any(same & matching[:, None, :], axis=-1)
+    # Original Play labels are 0 through 4 and Save kinds are 3 through 5.
+    # Give unused labels their own bit so they cannot alias a real record.
+    bits = jnp.uint32(1) << jnp.minimum(labels, 31).astype(jnp.uint32)
+    accepted = provenance.union(jnp.where(matching, bits, 0), -1)
+    return (accepted[:, None] & bits) != 0
 
 
 def _retain_visible_records(routes, saves, focus, accepted, lookup, physical,
@@ -737,13 +828,12 @@ def _deferred_stage(routes, event, playable):
     """
     # The actual answer must belong to the old first pending Play. Matching the
     # rank on an unrelated card does not establish this chain's future supplier.
-    pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
-    first = jnp.argmax(pending, axis=-1)
+    pending, first, current = _pending_stage(routes)
     stages = jnp.arange(hsm_types.MAX_STAGES)
-    current = pending & (stages == first[..., None])
+    window = _current_window(routes, first)
     positions = jnp.arange(hsm_types.MAX_CANDIDATES)
-    enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0
-    member = jnp.any(enabled & (routes.candidate_ids == event.card_id), axis=-1)
+    enabled = ((window.candidate_enabled[..., None] >> positions) & 1) != 0
+    member = jnp.any(enabled & (window.candidate_ids == event.card_id), axis=-1)
     identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
     answered = current & (routes.stage_roles == 1) & member
     answered &= (routes.stage_identity_masks & identity) != 0
@@ -889,8 +979,8 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         if hypothetical:
             # A pass can close a route or move its cursor. Every other field
             # stays in the original bank, including completions and Save claims.
-            progress = _advance_routes(routes, focus, facts, selected, usable, None)
-            return {"alive": progress.alive, "cursor": progress.cursor}, None
+            alive, cursor = _clue_progress(routes, focus, facts, selected, usable)
+            return {"alive": alive, "cursor": cursor}, None
 
         # Only a trusted play can distinguish explanations or defer a supplier.
         saves = jax.tree.map(lambda value: value[game, observer], state.clues.save_routes)
