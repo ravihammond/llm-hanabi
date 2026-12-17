@@ -631,7 +631,8 @@ def scope_indices(observer_ids, players):
 
 
 def _round(support, proof, sources, simplified, inputs, bank, games, observers,
-           observer_ids, ordinary_sources, imports, physical, geometry=None):
+           observer_ids, ordinary_sources, imports, physical, geometry=None,
+           needed=None):
     """Advance SELF first, retaining the least-dependent source certificates.
 
     Args:
@@ -650,6 +651,7 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         imports: Per-owner donor exclusions for this observer's hidden hand.
         physical: Whether each game's ordinary physical frames are possible.
         geometry: Optional prepared original-card positions and route metadata.
+        needed: Requested prospective foreign readers, or None for all.
 
     Returns:
         Support, dependencies, sources and simplifications after one round.
@@ -675,8 +677,8 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         select_inputs(own_sources, (slice(None), slice(None), None)),
         own_inputs.owned[:, :, None], scope_recovery.clear_sources(
             ordinary_sources, own_simplified[..., None]))
-    words, evidence, candidate = map_scopes(
-        scope_records.advance, words, evidence, select_inputs(inputs, index),
+    words, evidence, candidate = observer_scopes.advance_needed(
+        map_scopes, needed, words, evidence, select_inputs(inputs, index),
         bank, games[index], observers[index], geometry)
     candidate = clue_sources.choose(previous, candidate, require_same=False)
     words, evidence, candidate, foreign_simplified = scope_recovery.stage(
@@ -922,7 +924,8 @@ def validate_context(context):
     return scope_recovery.validate(context)
 
 
-def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, physical_valid):
+def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
+                      physical_valid, needed=None):
     """Advance all four rounds while preserving each original SELF result.
 
     Args:
@@ -933,6 +936,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, phy
         support: Initial identity words for each observer and owner.
         proof: Dependencies behind the initial identity words.
         physical_valid: Whether each game's physical frames are feasible.
+        needed: Requested original scopes in a prospective clue queue.
 
     Returns:
         Final scope state, four SELF snapshots, ordinary sources and imports.
@@ -942,6 +946,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, phy
     games, _, _ = jnp.indices(support.shape[:-1])
     observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
     own_index, foreign = scope_indices(observer_ids, support.shape[2])
+    required = None if needed is None else needed[foreign]
     own_inputs = select_inputs(inputs, own_index)
     imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
@@ -968,7 +973,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, phy
             bank = bank.replace(accepted=bank.accepted & active[..., None])
         updated = _round(
             *current, inputs, bank, games, observers, observer_ids,
-            foreign_sources, imports, physical_valid, geometry)
+            foreign_sources, imports, physical_valid, geometry, required)
         if workers.parallel_tiles():
             updated = workers.select_lanes(active, updated, current)
             active = _changed_observers(current, updated)
@@ -1010,7 +1015,8 @@ def _actor_pairs(physical, authority, topology, actor_mask):
 # Selected clues and the next boundary reuse this compiled preparation body.
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
-def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None):
+def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None,
+                    changes=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -1020,6 +1026,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         observer_ids: None for all seats in canonical order, or actual actor
             seats shaped [B, 1]. Other observer profiles are unsupported.
         actor_mask: Games using only the actor row in a shared full batch.
+        changes: Observer changes and requested games for committed previews.
 
     Returns:
         Shared temporary scopes with the exact four original SELF stages.
@@ -1044,12 +1051,24 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     support = ground & inputs.raw
     proof = inputs.original_dependencies
     physical_valid = jnp.all(physical.feasible, -1)
+    needed = None
+    if changes is not None:
+        needed = observer_scopes.needed_owners(
+            changes, state.ready, _owner_hands(support, topology.hand_size),
+            observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid)
     final, stages, ordinary_sources, imports = _deduction_rounds(
-        state, inputs, observer_ids, geometry, support, proof, physical_valid)
+        state, inputs, observer_ids, geometry, support, proof, physical_valid, needed)
     words, evidence, sources, simplified = final
     words, evidence, feasible, simplified = _semantic_jobs(
         words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
     retained = base.retained[:, :, None, None]
+    if needed is not None:
+        # Unchanged owners read only their original hand and its proofs.
+        # All changed owners and the original giver keep the complete packet.
+        retained &= needed[..., None]
+        simplified = jnp.where(needed, simplified, state.ready.simplified)
+        feasible |= ~needed
+        sources = scope_recovery.clear_sources(sources, ~needed)
     words = jnp.where(retained, words, support)
     evidence = jnp.where(retained[..., None], evidence, proof)
     context = PreparedContext(physical, base, inputs, words, evidence, sources,

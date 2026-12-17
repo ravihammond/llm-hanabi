@@ -29,6 +29,93 @@ class ObserverBank(NamedTuple):
     touched_card_ids: jax.Array
 
 
+def needed_owners(changes, ready, initial, observers, giver, physical):
+    """Keep the original readers needed after a prospective response.
+
+    Args:
+        changes: Observer changes and requested games in the shared queue.
+        ready: Last committed owner hands and simplification flags.
+        initial: Original raw domains intersected with physical knowledge.
+        observers: Actual reader seat at each game and observer position.
+        giver: Current acting seat for each game.
+        physical: Games whose literal frames all remained feasible.
+
+    Returns:
+        Required original scopes, including all SELF and giver readers.
+    """
+    # Every owner may supply a Prompt. A proof grows only when its card loses
+    # possibilities, so unchanged final hands still have their initial proofs.
+    changed, active = changes
+    owners = jnp.arange(initial.shape[2])
+    need = jnp.any(initial != ready.support_masks, -1) | ready.simplified
+
+    # Each observer borrows the giver's hidden reader for original suppliers.
+    # Every target reader is independently recomputed after the new clue.
+    need |= owners == giver[:, None, None]
+    need &= active[:, None, None]
+    need |= changed[..., None] | ~physical[:, None, None]
+    return need | (owners == observers[..., None])
+
+
+def advance_needed(advance, needed, words, proof, inputs, bank, games, seats,
+                   geometry):
+    """Gather requested numerical owners while leaving original records in place.
+
+    Args:
+        advance: Shared batched scope mapper for ordinary and compact jobs.
+        needed: Required foreign readers, or None for an ordinary boundary.
+        words: Current numerical identity words for every foreign scope.
+        proof: Dependencies behind each word.
+        inputs: Immutable scope premises.
+        bank: Full original clue records, shared across selected jobs.
+        games: Actual game indices for the numerical scopes.
+        seats: Actual observer seats for the numerical scopes.
+        geometry: Original prepared positions, shared across selected jobs.
+
+    Returns:
+        Updated domains, evidence and supplier packets in original scope order.
+    """
+    # An ordinary boundary or busy queue still uses the existing parallel pass.
+    def complete():
+        """Advance every requested game and owner in a single parallel pass."""
+        # Keep direct owner sharing when all scopes are needed.
+        return advance(scope_records.advance, words, proof, inputs, bank,
+                       games, seats, geometry)
+
+    if needed is None:
+        return complete()
+    width = words.shape[0] * words.shape[1]
+
+    def compact():
+        """Run the same number of jobs as a single SELF wave."""
+        # Only compact numerical fields. All record reads still address the
+        # original game and observer directly, even for the final padded jobs.
+        positions = jnp.nonzero(needed.reshape(-1), size=width, fill_value=needed.size)[0]
+        padding = jnp.minimum(positions[0], needed.size - 1)
+        kept = jnp.where(positions < needed.size, positions, padding)
+
+        def select(values):
+            """Gather one numerical field by its original scope number."""
+            # All trailing card dimensions are preserved.
+            return values.reshape((needed.size,) + values.shape[3:])[kept]
+
+        def restore(values):
+            """Return compact results to the same scope coordinates."""
+            # Padding writes past the end and cannot replace a real result.
+            flat = jnp.zeros((needed.size,) + values.shape[1:], values.dtype)
+            result = flat.at[positions].set(values, mode="drop")
+            return result.reshape(needed.shape + values.shape[1:])
+
+        current = advance(scope_records.advance, select(words), select(proof),
+                          jax.tree.map(select, inputs), bank, select(games),
+                          select(seats), geometry)
+        domains, evidence, sources = jax.tree.map(restore, current)
+        return (jnp.where(needed[..., None], domains, words),
+                jnp.where(needed[..., None, None], evidence, proof), sources)
+
+    return jax.lax.cond(jnp.sum(needed) <= width, compact, complete)
+
+
 def select_bank(bank, game, observer):
     """Gather one observer once before mapping its separate owner scopes.
 

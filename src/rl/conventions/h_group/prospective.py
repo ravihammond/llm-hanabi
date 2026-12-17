@@ -68,16 +68,18 @@ def prepare(state, authority, active, topology, observer_ids=None, *, actor_mask
     if actor_mask is not None:
         active |= actor_mask
     passed = lifecycle.pass_clue_response(state, authority, active, topology)
+    # Only shared training queues start at a fully committed boundary.
+    reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
+    changed = changed_observers(state, passed, state.unresolved) if reuse else None
+    requested = (changed, active) if reuse else None
     context = knowledge.prepare_context(
-        passed, authority, topology, observer_ids, actor_mask=actor_mask)
+        passed, authority, topology, observer_ids, actor_mask=actor_mask, changes=requested)
     # A hypothetical response cannot revive assumptions withdrawn at this
     # boundary. Only a real later boundary reconsiders the original records.
     context = scope_recovery.repair(context, original.simplified)
-    # Direct component calls may already have new records. Only the shared
-    # training queue is known to start with a complete committed projection.
-    reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
     failed = jnp.any(~context.physical.feasible, axis=-1)
-    changed = changed_observers(state, passed, failed) if reuse else None
+    if reuse:
+        changed |= failed[:, None]
 
     def project():
         """Refresh the changed readings from their original clue indices."""
