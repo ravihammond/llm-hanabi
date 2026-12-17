@@ -1,4 +1,4 @@
-"""Preserve SELF failure when conditioning only the actor's recipient scope."""
+"""Preserve SELF simplification when conditioning only the recipient scope."""
 
 import jax
 import jax.numpy as jnp
@@ -54,7 +54,7 @@ def _condition_recipient(state, before):
         before: Corresponding physical authority before the candidate clue.
 
     Returns:
-        Original scope feasibility and the production conditioned output.
+        Original feasibility and simplification flags, then the conditioned result.
     """
     # The candidate reuses one prepared actor context and must carry its SELF
     # prerequisite even when an empty own hand has no word to hold a failure.
@@ -65,7 +65,7 @@ def _condition_recipient(state, before):
         state, before, jnp.asarray([16]), jnp.asarray([True]), topology)
     changed = conditioning.condition_prepared(
         state, before, clue, topology, original)
-    return original.feasible, changed
+    return original.feasible, original.simplified, changed
 
 
 @pytest.mark.jax
@@ -76,19 +76,22 @@ def _condition_recipient(state, before):
 def test_actor_conditioning_retains_self_failure_and_rejected_evidence_control(
     empty, accepted,
 ):
-    """Keep an impossible SELF scope distinct from harmless rejected evidence.
+    """Require Grounded recovery only for accepted contradictory evidence.
 
     Args:
         empty: Whether the supplied observer has no remaining cards.
         accepted: Whether that observer retains its incompatible touch.
     """
-    # Failure is required for both own-hand shapes; an empty hand by itself
-    # must not fail the rejected-evidence control.
+    # The physical deal stays valid. A conflicting convention must withdraw
+    # from SELF and its dependent owner even if SELF has no remaining cards.
     state, before = _contradictory_self_case(empty, accepted)
-    original, result = _condition_recipient(state, before)
-    np.testing.assert_array_equal(original, [[[not accepted, not accepted]]])
-    np.testing.assert_array_equal(
-        result.feasible, [[[not accepted, not accepted]]])
+    feasible, simplified, result = _condition_recipient(state, before)
+    np.testing.assert_array_equal(feasible, [[[True, True]]])
+    np.testing.assert_array_equal(result.feasible, feasible)
+    np.testing.assert_array_equal(simplified, [[[accepted, accepted]]])
+    np.testing.assert_array_equal(result.simplified, simplified)
+    if accepted:
+        np.testing.assert_array_equal(result.support_masks, result.grounded_masks)
     assert result.support_masks.shape == (1, 1, 2, 5)
     assert result.supplier_readers is None
     assert result.original_supplier_readers is None
