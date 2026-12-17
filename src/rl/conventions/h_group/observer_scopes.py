@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources, hsm_types, projection_batch, scope_records, workers
+from . import clue_sources, hsm_types, projection_batch, provenance, scope_records, workers
 
 
 class ObserverBank(NamedTuple):
@@ -27,6 +27,38 @@ class ObserverBank(NamedTuple):
     giver: jax.Array
     target: jax.Array
     touched_card_ids: jax.Array
+
+
+def live_relations(geometry, clues, observer_ids, held):
+    """Keep held original supplier relations using the prepared stage flags.
+
+    Args:
+        geometry: Shared card positions, original membership and answer flags.
+        clues: Original accepted records, including all five candidate slots.
+        observer_ids: Actual observer seats for every requested column.
+        held: Stable membership words for each physical game.
+
+    Returns:
+        Whether each observer retains any original supplier relation.
+    """
+    # Bit five denotes an answer by an enabled original, which is stricter
+    # than retiring a duty or releasing a corrected premise.
+    flags = geometry.routes.flags
+    routes = geometry.program
+    present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
+    index = jnp.arange(observer_ids.shape[0])[:, None], observer_ids
+    if geometry.routes.positions.shape[-1] == 4:
+        # The compact execution frame uses four attempts. The fifth original
+        # still counts towards retention in hand-constructed histories.
+        fifth = clues.play_routes.candidate_ids[..., 4][index]
+        enabled = (routes.candidate_enabled & jnp.uint8(16)) != 0
+        present |= enabled & provenance.intersects(
+            provenance.card_bits(fifth), held[:, None, None, None, None, :])
+    pending = (flags & jnp.uint8(32)) == 0
+    named = (routes.stage_roles != 0) & routes.alive[..., None]
+    retained = jnp.any(present & pending & named, axis=(-1, -2))
+    live = jnp.arange(retained.shape[-1]) < jnp.max(clues.count)
+    return jnp.any(clues.accepted[index] & retained & live, -1)
 
 
 def needed_owners(changes, state, initial, observers, giver, physical, geometry, retained):

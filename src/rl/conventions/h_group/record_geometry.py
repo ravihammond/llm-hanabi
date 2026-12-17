@@ -274,26 +274,18 @@ def _original_readers(routes):
     return readers, suppliers
 
 
-def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
-                  waits=None):
-    """Compile original membership and public facts without consulting domains.
+def _stage_geometry(routes, focus, revealed, lookup, candidate_limit):
+    """Collect stage positions, progression flags and retained reader sets.
 
     Args:
-        routes: Original Play alternatives and their unchanged response
-            progress.
-        focus: Stable ID of the original focus, or -1 for an unused record.
-        cards: Current stable card IDs [C], with -1 for empty hand slots.
-        revealed: Public identity indices by stable card ID [50], or -1 if
-            unknown.
-        lookup: Stable-ID lookup storing current position plus one; zero means
-            absent.
-        candidate_limit: Static execution width; generic callers retain all
-            five originals.
-        waits: Original outside supplier ledger, or no outside waits.
+        routes: Original Play routes and supplier records for this group.
+        focus: Stable original focus ID.
+        revealed: Public revealed identities by stable ID.
+        lookup: Current position plus one by stable ID.
+        candidate_limit: Number of response attempts in the execution frame.
 
     Returns:
-        Compact positions, separate completion flags and full original reader
-        sets.
+        Original positions, stage flags, all readers and named supplier readers.
     """
     # Generic component calls retain the complete five-original grammar. The
     # production bank may supply a smaller proven static attempt bound below.
@@ -317,6 +309,82 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
         routes.candidate_ids, routes.candidate_enabled, routes.stage_roles,
         routes.conditional, focus)
     flags |= retry.astype(jnp.uint8) * jnp.uint8(FOCUS_FALLBACK_FLAG)
+    return positions, flags, *_original_readers(routes)
+
+
+def _slot_geometry(routes, focus, revealed, lookup, candidate_limit):
+    """Read each original slot once for every stage and retained relation.
+
+    Args:
+        routes: Original Play lanes and immutable candidate records.
+        focus: Original stable focus ID.
+        revealed: Public identity indices by stable ID.
+        lookup: Current position plus one for each original stable ID.
+        candidate_limit: Number of prepared positions used by the lane walk.
+
+    Returns:
+        Compact positions, original completion flags and both reader sets.
+    """
+    # All five immutable originals participate in provenance and discharge.
+    # Only the original execution width contributes current slot positions.
+    enabled = routes.candidate_enabled
+    flags = jnp.zeros_like(enabled)
+    readers = jnp.zeros(enabled.shape + (2,), jnp.uint32)
+    positions = []
+    for slot in range(routes.candidate_ids.shape[-1]):
+        card = routes.candidate_ids[..., slot]
+        safe = jnp.maximum(card, 0)
+        member = (card >= 0) & ((enabled & jnp.uint8(1 << slot)) != 0)
+        if slot < candidate_limit:
+            here = lookup[safe]
+            positions.append(jnp.maximum(here - 1, 0).astype(jnp.int8))
+            flags |= jnp.where(member & (here > 0), jnp.uint8(1 << slot), 0)
+
+        # An original answer implies discharge. A matching public correction
+        # can discharge a retired premise without establishing that answer.
+        readers |= jnp.where(member[..., None], provenance.card_bits(card), 0)
+        identity = revealed[safe]
+        word = jnp.uint32(1) << jnp.maximum(identity, 0).astype(jnp.uint32)
+        matching = member & (identity >= 0) & ((word & routes.stage_identity_masks) != 0)
+        answered = member & (card == routes.fulfilled_by)
+        released = answered | (matching & routes.stage_retired)
+        fallback = member & (card == focus) & (routes.stage_roles == 3) & routes.conditional
+        flags |= jnp.where(answered & routes.done, jnp.uint8(32), 0)
+        flags |= jnp.where(released & routes.done, jnp.uint8(64), 0)
+        flags |= jnp.where(fallback, jnp.uint8(FOCUS_FALLBACK_FLAG), 0)
+
+    withdrawn = (enabled & hsm_types.SUPPLIER_WITHDRAWN) != 0
+    flags |= jnp.where(withdrawn & routes.done & (routes.fulfilled_by >= 0), jnp.uint8(64), 0)
+    named = jnp.where((routes.stage_roles != 0)[..., None], readers, 0)
+    return (jnp.stack(positions, -1), flags, provenance.union(readers, (0, 1)),
+            provenance.union(named, (0, 1)))
+
+
+def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
+                  waits=None):
+    """Compile original membership and public facts without consulting domains.
+
+    Args:
+        routes: Original Play alternatives and their unchanged response
+            progress.
+        focus: Stable ID of the original focus, or -1 for an unused record.
+        cards: Current stable card IDs [C], with -1 for empty hand slots.
+        revealed: Public identity indices by stable card ID [50], or -1 if
+            unknown.
+        lookup: Stable-ID lookup storing current position plus one; zero means
+            absent.
+        candidate_limit: Static execution width; generic callers retain all
+            five originals.
+        waits: Original outside supplier ledger, or no outside waits.
+
+    Returns:
+        Compact positions, separate completion flags and full original reader
+        sets.
+    """
+    # The GPU can fuse the five original slot reads and their bit operations.
+    prepare = _slot_geometry if workers.parallel_tiles() else _stage_geometry
+    positions, flags, readers, suppliers = prepare(
+        routes, focus, revealed, lookup, candidate_limit)
     focus_position = jnp.where(
         focus >= 0, lookup[jnp.maximum(focus, 0)] - 1, -1
     ).astype(jnp.int8)
@@ -326,7 +394,6 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     )
     # Reader provenance still names the full immutable original bank. Its fifth
     # slot is padding in standard five-player histories, never a new supplier.
-    readers, suppliers = _original_readers(routes)
     focus_bits = provenance.card_bits(focus)
     prepared_waits = None
     wait_masks = None

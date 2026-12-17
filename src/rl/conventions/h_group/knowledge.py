@@ -142,13 +142,14 @@ def _add_group(base, group, cards, bits):
     )
 
 
-def _base_facts(state, observer_ids):
+def _base_facts(state, observer_ids, geometry=None):
     """Read original clue records in order without borrowing projected notes.
 
     Args:
         state: Tracker state containing current card IDs and original clue
             records.
         observer_ids: Actual observer seats for the local observer columns.
+        geometry: Optional prepared original stages for the same seats.
 
     Returns:
         Original unary facts for every requested observer and current card.
@@ -184,6 +185,9 @@ def _base_facts(state, observer_ids):
     rows.insert(4, jnp.moveaxis(clues.touched_card_ids, 1, 0))
     bits = provenance.card_bits(cards)
     present_bits = provenance.union(bits, -2)
+    if geometry is not None:
+        retained = observer_scopes.live_relations(geometry, clues, observer_ids, present_bits)
+        base = base._replace(retained=retained)
 
     def add(index, current):
         """Retain one original group's independent unary consequences.
@@ -199,6 +203,8 @@ def _base_facts(state, observer_ids):
         result = _add_group(
             current, tuple(value[index] for value in rows), cards, bits
         )
+        if geometry is not None:
+            return result
         relation = _retained_relations(clues, index, present_bits, observer_ids)
         return result._replace(retained=result.retained | relation)
 
@@ -324,7 +330,7 @@ def map_scopes(
         # Every group is fetched inside its bounded loop instead of copied per
         # job.
         scope = scope_records.ScopeInputs(*values)
-        if operation is scope_records.advance:
+        if operation in (scope_records.advance, scope_records.advance_counted):
             return operation(
                 words,
                 evidence,
@@ -1063,11 +1069,11 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
             raise ValueError("an explicit observer profile must contain one actor")
         physical = literal.prepare_observers(
             authority, state.hand_card_ids, state.literal_masks, observer_ids)
-    base = _base_facts(state, observer_ids)
+    geometry = record_geometry.prepare(state, observer_ids)
+    base = _base_facts(state, observer_ids, geometry if workers.parallel_tiles() else None)
     ground = _scoped_ground(state, authority, physical, observer_ids)
     inputs = working_inputs(
         state, authority, base, ground, physical, observer_ids)
-    geometry = record_geometry.prepare(state, observer_ids)
     support = ground & inputs.raw
     proof = inputs.original_dependencies
     physical_valid = jnp.all(physical.feasible, -1)

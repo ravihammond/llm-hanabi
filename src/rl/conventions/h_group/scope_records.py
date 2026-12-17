@@ -667,6 +667,28 @@ def advance(
         scope.dead,
         scope.bits,
     )
+    return advance_counted(
+        support, proof, bank, game, observer, scope, closure_indices, geometry)
+
+
+@jax.jit
+def advance_counted(support, proof, bank, game, observer, scope,
+                    closure_indices=None, geometry=None):
+    """Read the original meanings after one count and useful-copy sweep.
+
+    Args:
+        support: Identity words immediately after the count rules.
+        proof: Dependencies after that same sweep.
+        bank: Immutable original clue bank.
+        game: Index of the original game.
+        observer: Actual seat whose accepted meanings this reader uses.
+        scope: Immutable physical and unary premises.
+        closure_indices: Concealed card positions or None for full scopes.
+        geometry: Prepared positions for the original clue groups, if available.
+
+    Returns:
+        Updated domains, dependencies and independent supplier certificates.
+    """
     # The observer's eligibility lists are shared across every modeled owner.
     # Each owner still reads all sibling alternatives with its own premises.
     joins, suppliers, active = _group_orders(
@@ -998,42 +1020,55 @@ def _collect_sides(initial, bank, index, scope, targets, reservations, touches):
     """
     # Copy proofs use their original chronological tie order. A touch outside
     # the law walk can only add allowed identities or independent beliefs.
-    eligible = jnp.zeros_like(bank.accepted[index])
-    if reservations is not None:
-        eligible |= reservations
-    if touches is not None:
-        eligible |= touches
     count = bank.count[index[0]]
+    if touches is not None:
+        allowed, factual, receiver = initial[-3:]
+        groups = jnp.arange(touches.size)
+        include = touches & (groups < count)
+
+        def positive(group):
+            """Read the original side beliefs without adding a reservation.
+
+            Args:
+                group: Original group index within this observer's ledger.
+
+            Returns:
+                Rejected side beliefs and independently permitted identities.
+            """
+            # Every group here has already been checked for a live focus
+            # reservation. Its remaining side words simply accumulate.
+            sides, _, permitted = receiver_projection._side_words(
+                receiver, allowed, bank, (*index, group), scope, targets, jnp.uint32(0))
+            return sides, permitted
+
+        sides, permitted = jax.vmap(positive)(groups)
+        allowed |= provenance.union(jnp.where(include[:, None], permitted, 0), 0)
+        beliefs = provenance.union(jnp.where(include[:, None], sides, 0), 0)
+        receiver = receiver.replace(side_beliefs=receiver.side_beliefs | beliefs)
+        initial = initial[:-3] + (allowed, factual, receiver)
+
+    if reservations is None:
+        return initial
 
     def collect(group, current):
-        """Merge this original side contribution into the existing packets.
+        """Compare one eligible side proof with earlier proofs.
 
         Args:
-            group: Original clue index, in chronological order.
-            current: Projection containing the preceding side facts.
+            group: Original chronological group position.
+            current: Earlier reservations and least-dependent certificates.
 
         Returns:
-            Projection with this clue's independent side facts included.
+            Updated reservation and proof fields only.
         """
-        # A reservation that also has a live focus keeps its receiver facts
-        # in the full projection. Only its independent proof is handled here.
+        # A tie keeps the older proof, so visit only these groups in order.
         key = (*index, group)
-        if reservations is not None:
-            proofs = duplicates._merge_reserved_group(
-                current[5:7], bank.side_reserved_masks[key],
-                bank.side_reserved_dependencies[key], reservations[group], scope)
-            current = current[:5] + proofs + current[7:]
-        if touches is not None:
-            allowed, factual, receiver = current[-3:]
-            sides, _, permitted = receiver_projection._side_words(
-                receiver, allowed, bank, key, scope, targets, jnp.uint32(0))
-            allowed = jnp.where(touches[group], permitted, allowed)
-            receiver = receiver.replace(side_beliefs=jnp.where(
-                touches[group], sides, receiver.side_beliefs))
-            current = current[:-3] + (allowed, factual, receiver)
-        return current
+        return duplicates._merge_reserved_group(
+            current, bank.side_reserved_masks[key],
+            bank.side_reserved_dependencies[key], reservations[group], scope)
 
-    return visit_groups(count, group_order(count, eligible), collect, initial)
+    order = group_order(count, reservations)
+    proofs = visit_groups(count, order, collect, initial[5:7])
+    return initial[:5] + proofs + initial[7:]
 
 
 def _projection_plan(bank, geometry, game, observer, scope, guarantees, receiver,

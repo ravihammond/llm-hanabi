@@ -244,7 +244,7 @@ def project(context, bank, targets, visible):
     # One scalar choice serves all games. No game has to wait for a second
     # batch and a longer-than-average history can use any unclaimed capacity.
     counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
-    capacity = 2 * counts.size
+    capacity = (25 * counts.size + 31) // 32
     args = bank, context.geometry, owners, keep, initial
     result = jax.lax.cond(
         counts.sum() <= capacity,

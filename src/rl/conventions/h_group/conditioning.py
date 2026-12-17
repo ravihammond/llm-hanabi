@@ -10,7 +10,7 @@ import jax.numpy as jnp
 
 from . import authority as public_authority
 from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
-from . import receiver_projection, workers
+from . import receiver_projection, support_rules, workers
 
 
 class ConditionedSupport(NamedTuple):
@@ -427,6 +427,26 @@ def _foreign_imports(queue, inputs):
     return knowledge.prepare_self_import(queue.inputs, ground)
 
 
+def _count(incoming, inputs):
+    """Separate the first two sweeps so identical history reads can be reused.
+
+    Args:
+        incoming: Words, proof, certificates and flags after each SELF import.
+        inputs: Immutable card, physical and convention premises.
+
+    Returns:
+        The same stage after the two initial sweeps on the GPU.
+    """
+    # Keep the bounded CPU path intact. Every GPU job runs these same rules
+    # once before deciding whether it needs the expensive historical walk.
+    if not workers.parallel_tiles():
+        return incoming
+    count = jax.vmap(jax.vmap(support_rules.advance))
+    words, proof = count(*incoming[:2], inputs.strong, inputs.hidden,
+                         inputs.capacity, inputs.dead, inputs.bits)
+    return words, proof, *incoming[2:]
+
+
 def _advance(words, evidence, queue, bank, geometry=None):
     """Run the one shared local semantic producer over queued changed scopes.
 
@@ -441,9 +461,11 @@ def _advance(words, evidence, queue, bank, geometry=None):
     Returns:
         Updated support, evidence and pre-application source certificates.
     """
-    # Group order and local rules are shared with ordinary boundary preparation.
+    # GPU jobs already performed their ordinary sweeps before comparing stages.
+    operation = (scope_records.advance_counted if workers.parallel_tiles()
+                 else scope_records.advance)
     return knowledge.map_scopes(
-        scope_records.advance,
+        operation,
         words,
         evidence,
         queue.inputs,
@@ -557,7 +579,7 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     """Reuse each local deduction whose imported premises are unchanged.
 
     Args:
-        previous: Inputs to the last deduction for these scopes.
+        previous: Words at the start of the preceding history walk.
         current: Its exact outputs, including prior simplification decisions.
         incoming: The new stage's inputs after all SELF imports.
         queue: Original game and observer positions for these rows.
@@ -568,12 +590,15 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     Returns:
         Results aligned with the original queued scopes.
     """
-    # Reading a later SELF snapshot can change a previously settled recipient.
-    # Compare the actual imported premises each time so that it can resume.
+    # The previous walk, new SELF import and new count sweeps only remove
+    # identities. Each writes proof solely on a loss. Equal words therefore
+    # identify the same historical input even after a productive first count.
     if not workers.parallel_tiles():
         return _deduce(incoming, queue, bank, original)
-    active = first | knowledge._changed_observers(previous[:2], incoming[:2])
-    active |= previous[3] != incoming[3]
+    changed = jnp.any(previous != incoming[0], -1)
+    # A fresh withdrawal still triggers recovery. After that every round
+    # restores precisely the same Grounded words and empty evidence.
+    active = first | (~current[3] & (changed | incoming[3]))
     if incoming[2] is None:
         # Without retained evidence the compact output always selects raw
         # Grounded words and physical feasibility, regardless of the replay.
@@ -629,7 +654,9 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
         own = _slice_queue(queue, slice(0, 1))
         changed = foreign.observers == own.observers
         counts = _choose_self(changed, knowledge.self_count_sources(own.inputs), counts)
-        first = _deduce(_slice_queue(initial, slice(0, 1)), own, bank, original)
+        counted = _count(_slice_queue(initial, slice(0, 1)), own.inputs)
+        first = _deduce(counted, own, bank, original)
+        words = _join_stages(counted[0], words[:, 1:])
         started = _join_stages(first, _slice_queue(initial, slice(1, None)))
 
     def stage(carry, number):
@@ -645,18 +672,20 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
         first = number == 0
         if full:
             first &= queue.observers != queue.owners
-        updated = _repeat_stage(previous, current, incoming, queue, bank, original, first)
-        return (updated, incoming), None
+        counted = _count(incoming, queue.inputs)
+        updated = _repeat_stage(previous, current, counted, queue, bank, original, first)
+        return (updated, counted[0]), None
 
     (current, previous), _ = jax.lax.scan(
-        stage, (started, initial), jnp.arange(3 if full else 4))
+        stage, (started, words), jnp.arange(3 if full else 4))
     if not full:
         return current
 
     # SELF has finished its fourth step. Only the foreign readers remain.
     incoming = _foreign_stage(original, current, foreign, imports, counts, changed, 3)
-    last = _repeat_stage(_slice_queue(previous, slice(1, None)),
-        _slice_queue(current, slice(1, None)), incoming, foreign, bank, original)
+    counted = _count(incoming, foreign.inputs)
+    last = _repeat_stage(previous[:, 1:], _slice_queue(current, slice(1, None)),
+                         counted, foreign, bank, original)
     return _join_stages(_slice_queue(current, slice(0, 1)), last)
 
 
