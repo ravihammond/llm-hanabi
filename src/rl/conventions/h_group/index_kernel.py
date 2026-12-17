@@ -7,7 +7,7 @@ from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
 from . import matching_kernel, prompt_waits, record_geometry, record_program
-from . import response_preview
+from . import response_preview, storage
 
 
 class Ledger(NamedTuple):
@@ -72,7 +72,17 @@ def _candidates(data, row, stage, focus, program, positions, destination):
 
 
 def _witnesses(data, row, target, focus, readers, required, result):
-    """Publish every outside source and reduce the independent reader words."""
+    """Index original outside suppliers without dropping historical readers.
+
+    Args:
+        data: Stable hands and original supplier ledger.
+        row: Game, actual observer and original group index.
+        target: Corresponding slot in the numerical reader queue.
+        focus: Stable ID of the original focus.
+        readers: Both halves of the stage membership evidence.
+        required: Whether each original stage names a duty.
+        result: Writable supplier and reader fields of the shared geometry.
+    """
     # Each wait belongs to the same historical row as its stages. Keep the
     # source's own identity out of the aggregate of original requirements.
     offsets = jnp.arange(32)
@@ -83,19 +93,29 @@ def _witnesses(data, row, target, focus, readers, required, result):
     game, observer, group = row
     physical = game if data.wait_rows is None else data.wait_rows[game]
     source = physical, observer, group, slot
-    card = data.waits.card_ids[source].astype(jnp.int32)
+    # The compact bank carries the original labels above the 50 reader
+    # bits. Remove both labels before merging any provenance into the group.
+    low = data.waits.source_proof[(*source, 0)]
+    high = data.waits.source_proof[(*source, 1)]
+    if isinstance(data.waits, storage.WaitLedger):
+        card, masks, high = storage.read_source(high)
+    else:
+        card = data.waits.card_ids[source].astype(jnp.int32)
+        masks = data.waits.source_masks[source]
     position = data.lookup[game, jnp.maximum(card, 0)].astype(jnp.int32)
-    waits = result.waits
-    pl.store(waits.positions, (*target, offsets), jnp.maximum(position - 1, 0), mask=live)
-    pl.store(waits.present, (*target, offsets), (card >= 0) & (position > 0), mask=live)
+    dependent = jnp.zeros_like(card, jnp.bool_)
     for half, names in enumerate(readers):
-        proof = data.waits.source_proof[(*source, half)]
-        pl.store(waits.source_proof, (*target, offsets, half),
-                 proof | _bits(card, half), mask=live)
+        proof = (low, high)[half]
+        dependent |= (proof & _bits(focus, half)) != 0
         suppliers = matching_kernel.union(jnp.where(required & live, names, 0), 0)
         all_cards = matching_kernel.union(jnp.where(live, names | proof, 0), 0)
         result.reader_bits[(*target, half)] = all_cards | _bits(focus, half)
         result.supplier_bits[(*target, half)] = suppliers | _bits(focus, half)
+
+    # Keep every historical reader above, even if its own original source
+    # cannot supply this focus. Only the numerical helper needs this filter.
+    packed = prompt_waits.pack_source(card, position, focus, dependent, masks)
+    pl.store(result.waits, (*target, offsets), packed, mask=live)
 
 
 def _program(routes, row, stage):
@@ -226,12 +246,7 @@ def _unused(result, target):
     cards = jnp.arange(128)
     positions = (*target, cards // 16, (cards // 4) % 4, cards % 4)
     pl.store(result.routes.positions, positions, jnp.zeros(128, jnp.int8), mask=cards < 80)
-    waits = result.waits
-    pl.store(waits.positions, (*target, slots), jnp.zeros(32, jnp.int32), mask=slots < 20)
-    pl.store(waits.present, (*target, slots), jnp.zeros(32, jnp.bool_), mask=slots < 20)
-    bits = jnp.arange(64)
-    pl.store(waits.source_proof, (*target, bits // 2, bits % 2),
-             jnp.zeros(64, jnp.uint32), mask=bits < 40)
+    pl.store(result.waits, (*target, slots), jnp.zeros(32, jnp.uint32), mask=slots < 20)
 
 
 def _kernel(data, result):
@@ -273,7 +288,7 @@ def _live(data, result):
 
 
 def prepare(state, seats, cards):
-    """Reattach immutable source masks to the freshly indexed original groups.
+    """Index immutable helper eligibility beside the original clue groups.
 
     Args:
         state: Retained records aligned with this numerical reader queue.
@@ -283,7 +298,8 @@ def prepare(state, seats, cards):
     Returns:
         Indexed observer geometry with all outside witness fields aligned.
     """
-    # Stable identity masks and immutable wait labels stay in their old layout.
+    # Each reader can use a different hypothetical response while sharing
+    # the original physical ledger with the committed observation.
     bank = state.clues
     plays = bank.play_routes
     waits = bank.prompt_waits
@@ -300,8 +316,7 @@ def prepare(state, seats, cards):
     pairs = entry((2,), jnp.uint32)
     short = entry((5, 4), jnp.uint16)
     program = record_program.PlayProgram(entry((5,), jnp.uint16), None, short, short)
-    outside = prompt_waits.WaitGeometry(entry((20,), jnp.int32), entry((20,), jnp.bool_),
-                                        None, entry((20, 2), jnp.uint32))
+    outside = entry((20,), jnp.uint32)
     routes = record_geometry.RouteGeometry(entry((5, 4, 4), jnp.int8), entry((5, 4), jnp.uint8))
     readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
     output = record_geometry.GroupGeometry(
@@ -322,6 +337,5 @@ def prepare(state, seats, cards):
     slots = jnp.zeros_like(groups.program.lane_words, dtype=jnp.uint32)
     groups = groups._replace(
         program=groups.program._replace(stage_identity_masks=stages),
-        waits=groups.waits._replace(source_masks=waits.source_masks[original]),
         routes=groups.routes._replace(wait_masks=requirements, wait_sources=slots))
     return groups

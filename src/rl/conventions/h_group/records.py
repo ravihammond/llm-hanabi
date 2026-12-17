@@ -301,11 +301,11 @@ def insert(state, plan, actual_clue):
 
 
 def _incoming_waits(bank, plan):
-    """Supply an empty wait record when a clue omits outside suppliers.
+    """Write new clues and reset rows in the existing bank's storage format.
 
     Args:
         bank: Existing original clue bank.
-        plan: Incoming selected clue and its frozen wait evidence.
+        plan: Incoming selected clue or the fresh empty records for a reset.
 
     Returns:
         The incoming wait evidence with the bank's observer and card axes.
@@ -314,7 +314,10 @@ def _incoming_waits(bank, plan):
     # packet as a clue with no independently established outside supplier.
     waits = plan.prompt_waits
     if waits is None:
-        waits = prompt_waits.empty(plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
+        cards = bank.prompt_waits.source_proof.shape[-2]
+        waits = prompt_waits.empty(plan.accepted.shape, cards)
+    if isinstance(bank.prompt_waits, storage.WaitLedger):
+        return storage.pack_waits(plan.play_routes.stage_identity_masks, waits)
     if bank.prompt_waits.required_masks.dtype == jnp.uint16:
         packed = storage.encode(plan.play_routes.stage_identity_masks, waits.required_masks)
         return waits.replace(required_masks=packed)
@@ -335,8 +338,5 @@ def reset(bank, reset_mask, topology):
     # Every game starts with identical empty history. Broadcast one fresh bank
     # across the reset lanes and keep all continuing games together.
     fresh = empty(1, topology, bank.accepted.shape[-1])
-    if bank.prompt_waits.required_masks.dtype == jnp.uint16:
-        waits = fresh.prompt_waits
-        fresh = fresh.replace(prompt_waits=waits.replace(
-            required_masks=waits.required_masks.astype(jnp.uint16)))
+    fresh = fresh.replace(prompt_waits=_incoming_waits(bank, fresh))
     return workers.select_lanes(reset_mask, fresh, bank)

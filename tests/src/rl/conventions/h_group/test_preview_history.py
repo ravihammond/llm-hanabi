@@ -192,6 +192,14 @@ def test_packed_training_ledger_preserves_originals_and_reset_padding():
     masks = routes.stage_identity_masks.at[key].set(1 << 12)
     waits = bank.prompt_waits
     words = waits.required_masks.at[(*key, 3)].set((1 << 23) | 1)
+    # Keep both ends of the card and identity ranges. The high eighteen
+    # reader bits end exactly where the first compact card label begins.
+    sources = 0, 4, slot, slice(0, 2)
+    waits = waits.replace(
+        card_ids=waits.card_ids.at[sources].set(jnp.array([0, 49], jnp.int8)),
+        source_masks=waits.source_masks.at[sources].set(jnp.array([1, 1 << 24], jnp.uint32)),
+        source_proof=waits.source_proof.at[sources].set(
+            jnp.array([[1, 0], [0xFFFFFFFF, 0x3FFFF]], jnp.uint32)))
     bank = bank.replace(count=bank.count.at[0].set(storage.GROUPS),
                         giver=bank.giver.at[0, slot].set(2),
                         play_routes=routes.replace(stage_identity_masks=masks),

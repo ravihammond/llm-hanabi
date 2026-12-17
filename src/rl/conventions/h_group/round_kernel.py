@@ -77,6 +77,7 @@ class _Program(NamedTuple):
     withdrawn: jax.Array | None
     imports: _Imports | None
     active: jax.Array | None
+    limits: tuple | None = None
 
 
 class _Order:
@@ -213,6 +214,35 @@ def _frame(reader):
                             scope.owned, scope.strong, scope.dead, scope.playable)
 
 
+def _limits(groups, key, accepted, bounds):
+    """Bound every original focus and writer before the first owner sweep.
+
+    Args:
+        groups: Original cached interpretation words.
+        key: Clues of this observer in their original chronological order.
+        accepted: Original clues admitted into this owner's chronology.
+        bounds: Initial owner domains, or the identity of a departed focus.
+
+    Returns:
+        Whether any group can match, an uncertain group flag and the union
+        of all initially ambiguous focus domains.
+    """
+    # A narrowing can remove a possible identity but cannot introduce one.
+    # A fixed focus needs an actual supplier writer to affect a settled hand.
+    masks = groups.readings
+    possible = accepted & ((bounds & masks.possible[key]) != 0)
+    fixed = duplicates.singleton(bounds)
+    writes = (bounds & masks.writers[key]) != 0
+    complex_focus = (bounds & ~masks.simple[key]) != 0
+    uncertain = possible & complex_focus & (~fixed | writes)
+
+    # A simple witness for each remaining choice is enough unless forcing
+    # one choice could make another card certain during local closure.
+    choices = union(jnp.where(possible & ~fixed, bounds, 0), 0)
+    return (jnp.max(possible.astype(jnp.int32)) != 0,
+            jnp.max(uncertain.astype(jnp.int32)) != 0, choices)
+
+
 def _prepare(program, row):
     """Keep ordered supplier positions and closure premises in this owner.
 
@@ -237,6 +267,8 @@ def _prepare(program, row):
     frame = _frame(program.reader)
     position = group.focus_position[key].astype(jnp.int32)
     safe = jnp.maximum(position, 0)
+    bounds = jnp.where(position >= 0, frame.words[row, safe], group.focus_public[key])
+    limits = _limits(group, key, eligible, bounds)
     domain = jnp.where(position >= 0, suppliers._reader(frame, row, safe),
                        group.focus_public[key])
     choices = domain & group.readings.possible[key]
@@ -247,7 +279,7 @@ def _prepare(program, row):
     original = (union(jnp.where(eligible & (slots < 32), bits, 0), 0),
                 union(jnp.where(eligible & (slots >= 32), bits, 0), 0))
     prepared = agenda._replace(groups=original, counts=jnp.sum(eligible.astype(jnp.int32)))
-    return program._replace(closure=_closure(program.reader, row),
+    return program._replace(closure=_closure(program.reader, row), limits=limits,
                             slots=_Slots(program.reader.scope), agenda=prepared)
 
 
@@ -409,7 +441,7 @@ def _schedule(program, row, scope, table, current, inert):
                   union(jnp.where(keep & (slots >= 32), bits, 0), 0))
 
 
-def _join(program, row, words, proof, incoming):
+def _join(program, row, words, proof, counted, inert):
     """Publish the counts and perform the original ordered meet in place.
 
     Args:
@@ -417,7 +449,8 @@ def _join(program, row, words, proof, incoming):
         row: Unique numerical owner processed by this warp.
         words: Private table for reading a current domain by original position.
         proof: Corresponding dependency pairs.
-        incoming: Support and evidence after importing this round's SELF.
+        counted: Support and evidence after both ordinary sweeps.
+        inert: Whether another ordinary sweep would leave the hand unchanged.
 
     Returns:
         The current owner references after all chronological joins.
@@ -426,15 +459,8 @@ def _join(program, row, words, proof, incoming):
     # until the whole kernel returns, even for a dependent foreign hand.
     reader = program.reader._replace(support=words, proof=proof)
     scope = reader.scope
-    counted = _sweep(scope, row, incoming)
     suppliers._write(words, proof, row, counted)
     plgpu.debug_barrier()
-    _, valid = _coordinates()
-    # A physical count removes every spent choice or preserves a word made
-    # entirely of spent choices. A later narrowing cannot undo either case.
-    # Both sweeps therefore repeat unchanged until another singleton appears.
-    changed = valid & (counted[0] != incoming[0]) & duplicates.singleton(counted[0])
-    inert = jnp.max(changed.astype(jnp.int32)) == 0
     order = _schedule(program, row, scope, words, counted[0], inert)
     operands = program.closure, program.slots, order, order
     agenda = program.agenda
@@ -618,27 +644,72 @@ def _import(inputs, row, number, current):
     return updated, pending
 
 
-def _advance(program, scratch, row, number, previous):
+def _needs_history(program, row, words, fresh):
+    """Identify hands that could still need chronological or supplier work.
+
+    Args:
+        program: Prepared original permissions and initial focus limits.
+        row: Numerical owner in this warp.
+        words: Current support after ordinary counting.
+        fresh: Whether a new physical singleton could trigger another count.
+
+    Returns:
+        Whether to run the complete ordered walk and both supplier passes.
+    """
+    # A two-choice word can turn into a certainty from one simple focus pin.
+    # Keep even the focus's own pair here as a conservative extra reader.
+    scope = program.reader.scope
+    cards, valid = _coordinates()
+    possible, uncertain, choices = program.limits
+    pair = valid & (jax.lax.population_count(words.astype(jnp.int32)) == 2)
+    linked = (choices & union(jnp.where(pair, words, 0), 0)) != 0
+    joins = uncertain | linked | (possible & fresh)
+
+    # Even without a single original supplier, a strong card with one live
+    # choice may spend that choice on another ambiguous strong card.
+    strong = valid & scope.strong[row, cards]
+    live = words & ~scope.dead[row]
+    unique = duplicates.singleton(live)
+    mixed = strong & unique & (words != live)
+    offered = union(jnp.where(mixed, live, 0), 0)
+    wanted = union(jnp.where(strong & ~unique, live, 0), 0)
+    return joins | (program.agenda.counts != 0) | ((offered & wanted) != 0)
+
+
+def _advance(program, scratch, row, current, pending):
     """Apply one bounded stage with its original recovery and liveness gates.
 
     Args:
         program: Original owners, history and all permitted imports.
         scratch: Private mutable support and dependency tables.
         row: Numerical owner for this warp.
-        number: Current zero-based stage.
-        previous: State at the preceding stage.
+        current: Hand after importing this stage's SELF.
+        pending: Whether a later donor could change the inputs.
 
     Returns:
         Recovered evidence and whether another round is required.
     """
     # All chronology and every proof must finish before the shared recovery
     # barrier. A physically impossible game cannot hide behind simplification.
-    current, pending = _import(program.imports, row, number, previous)
-    frame = _join(program, row, *scratch, current[:3])
-    result, sources = _prove(frame, program.agenda, row)
-    chosen = suppliers._choose(current.certificates, sources, False)
-    words, low, high = result
     cards, valid = _coordinates()
+    scope = program.reader.scope
+    counted = _sweep(scope, row, current[:3])
+    # Fresh empty words can release a donor on a physically failed row.
+    terminal = duplicates.singleton(counted[0]) | (counted[0] == 0)
+    gained = valid & (current.words != counted[0]) & terminal
+    fresh = jnp.max(gained.astype(jnp.int32)) != 0
+
+    def history():
+        """Expose scratch only when a group or a mixed donor may use it."""
+        # Counts, evidence and permissions remain in the same chronological order.
+        frame = _join(program, row, *scratch, counted, ~fresh)
+        result, sources = _prove(frame, program.agenda, row)
+        return result, suppliers._choose(current.certificates, sources, False)
+
+    required = _needs_history(program, row, counted[0], fresh)
+    result, chosen = jax.lax.cond(
+        required, history, lambda: (counted, current.certificates))
+    words, low, high = result
     occupied = valid & (program.reader.scope.cards[row, cards] >= 0)
     failed = jnp.max((occupied & (words == 0)).astype(jnp.int32)) != 0
     # A hypothetical actor question indexes the aliased bank by original
@@ -646,16 +717,16 @@ def _advance(program, scratch, row, number, previous):
     actor = program.imports is not None and program.imports.counts is None
     physical = program.physical[row if actor else program.reader.game[row]]
     simplified = (current.simplified | failed) & physical
-    words = jnp.where(simplified, frame.ground[row, cards], words)
+    words = jnp.where(simplified, scope.ground[row, cards], words)
     low = jnp.where(simplified, 0, low)
     high = jnp.where(simplified, 0, high)
     chosen = jax.tree.map(lambda value: jnp.where(simplified, 0, value), chosen)
 
-    # The same unchanging words cannot produce different evidence on a later
-    # visit. A foreign hand must still wait for its last changing SELF donor.
-    changed = jnp.max((valid & (words != current.words)).astype(jnp.int32)) != 0
+    # Both ordinary sweeps are stable until a new singleton appears. Any
+    # later change still receives the complete next round and its evidence.
+    changed = fresh | (jnp.max((valid & (words != counted[0])).astype(jnp.int32)) != 0)
     active = pending | (~simplified & changed)
-    return _Current(words, low, high, chosen, simplified, active)
+    return _Current(words, low, high, chosen, simplified, active), changed
 
 
 def _publish(output, number, row, current):
@@ -760,20 +831,31 @@ def _kernel(program, words, proof, output, counts):
                        reader.proof[row, cards, 1], suppliers._empty((32,)),
                        withdrawn, active)
 
-    def step(number, previous):
-        """Retain all later snapshots of an owner that has already settled."""
-        # A reader marked inactive cannot become active at any later stage.
+    def step(number, carry):
+        """Reuse a settled hand until a later import actually narrows it."""
+        # A later donor may still contribute a better certificate even if
+        # its granted words do not change the owner's deductions.
+        previous, dirty = carry
+
         def update(value):
-            """Finish this round before exposing its result to the next."""
-            # No other program can see or modify this row's scratch arrays.
-            return _advance(program, (words, proof), row, number, value)
+            """Only rerun chronological joins for new physical evidence."""
+            # Importing words is the only way to import proof dependencies.
+            incoming, pending = _import(program.imports, row, number, value)
+            if program.imports is None:
+                return _advance(program, (words, proof), row, incoming, pending)
+            different = jnp.max((incoming.words != value.words).astype(jnp.int32)) != 0
+            revisit = dirty | different | incoming.simplified
+            return jax.lax.cond(
+                revisit,
+                lambda: _advance(program, (words, proof), row, incoming, pending),
+                lambda: (incoming._replace(active=pending | revisit), revisit))
 
-        current = jax.lax.cond(previous.active, update, lambda value: value, previous)
+        result = jax.lax.cond(previous.active, update, lambda value: carry, previous)
         if program.imports is None:
-            _publish(output, number, row, current)
-        return current
+            _publish(output, number, row, result[0])
+        return result
 
-    final = jax.lax.fori_loop(0, 4, step, initial)
+    final, _ = jax.lax.fori_loop(0, 4, step, (initial, jnp.bool_(True)))
     if program.imports is not None:
         _finish(program, output, row, final)
 

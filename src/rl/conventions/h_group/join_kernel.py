@@ -77,13 +77,10 @@ def _helpers(frame, row, slots, state, group, key, focus):
     # A helper that now depends on the focus cannot supply an earlier rank.
     indices = jnp.arange(32)
     source = (*key, jnp.minimum(indices, 19))
-    waits = group.waits
-    position = waits.positions[source].astype(jnp.int32)
+    position, masks = prompt_waits.original_sources(group.waits, source, focus)
     words, lo, hi = _read(frame, row, slots, position, state)
-    masks = waits.source_masks[source]
-    lo = (lo | waits.source_proof[(*source, 0)]) & focus[0]
-    hi = (hi | waits.source_proof[(*source, 1)]) & focus[1]
-    valid = (indices < 20) & waits.present[source] & ((lo | hi) == 0)
+    dependent = (lo & focus[0]) | (hi & focus[1])
+    valid = (indices < 20) & (dependent == 0)
     words = jnp.where(valid & ((words & masks) != 0), masks, 0)
     played = prompt_waits.played_mask(frame.scope.playable[row])
     available = union(words, 0) | played

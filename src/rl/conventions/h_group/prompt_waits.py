@@ -80,6 +80,49 @@ def prepare(waits, cards, lookup=None):
         waits.source_proof | provenance.card_bits(original))
 
 
+def pack_source(card, position, focus, dependent, masks):
+    """Keep each eligible original source and its current position in one word.
+
+    Args:
+        card: Stable ID of each original outside supplier.
+        position: Current position plus one, or zero for a departed card.
+        focus: Stable ID of the original clue focus.
+        dependent: Whether the frozen source proof already uses that focus.
+        masks: Original supplier identity words.
+
+    Returns:
+        Twenty-five identity bits and a five-bit safe gather position.
+    """
+    # A missing card or an original proof that names the focus can never
+    # become eligible in another numerical reading of this same boundary.
+    valid = (card >= 0) & (position > 0) & (card != focus) & ~dependent
+    packed = (masks << jnp.uint32(5)) | (position - 1).astype(jnp.uint32)
+    return jnp.where(valid, packed, jnp.uint32(0))
+
+
+def original_sources(geometry, source, focus):
+    """Read original helper positions and masks independent of a clue focus.
+
+    Args:
+        geometry: The original helper records or their packed GPU words.
+        source: Requested original supplier indices.
+        focus: Two stable membership words for this original focus.
+
+    Returns:
+        Safe positions and masks ready for the current support checks.
+    """
+    # The general geometry carries the complete unfiltered historical proof.
+    # The indexed GPU bank performed this check when locating the original.
+    if isinstance(geometry, WaitGeometry):
+        low = geometry.source_proof[(*source, 0)] & focus[0]
+        high = geometry.source_proof[(*source, 1)] & focus[1]
+        valid = geometry.present[source] & ((low | high) == 0)
+        masks = jnp.where(valid, geometry.source_masks[source], 0)
+        return geometry.positions[source], masks
+    words = geometry[source]
+    return (words & jnp.uint32(31)).astype(jnp.int32), words >> jnp.uint32(5)
+
+
 def completed_prefix(words):
     """Include every lower rank implied by successful plays of these identities.
 
@@ -146,12 +189,12 @@ def allowed(geometry, support, proof, focus, public_playable):
     # Validate before conditioning the focus so the new clue cannot prove itself.
     if geometry is None:
         return jnp.uint32(0)
-    positions = geometry.positions
-    masks = geometry.source_masks
-    footprint = geometry.source_proof | proof[positions]
-    valid = geometry.present & ((support[positions] & masks) != 0)
-    independent = ~provenance.intersects(footprint, provenance.card_bits(focus))
-    valid &= independent
+    focus_bits = provenance.card_bits(focus)
+    origin = focus_bits[..., 0], focus_bits[..., 1]
+    positions, masks = original_sources(geometry, (Ellipsis,), origin)
+    # Current support and evidence can change between two numerical sweeps.
+    valid = (support[positions] & masks) != 0
+    valid &= ~provenance.intersects(proof[positions], focus_bits)
 
     # Completed ranks need no future certificate and cannot revive a spent card.
     played = played_mask(public_playable)

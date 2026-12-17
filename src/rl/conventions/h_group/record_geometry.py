@@ -458,10 +458,11 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     prepared_waits = None
     wait_masks = None
     if waits is not None:
+        # A standalone CPU reader may inspect a compact training group.
+        # Restore only that group. The GPU reads its source words directly.
+        waits = storage.unpack_waits(routes.stage_identity_masks, waits)
         prepared_waits = prompt_waits.prepare(waits, cards, lookup)
         wait_masks = waits.required_masks[..., :candidate_limit]
-        if wait_masks.dtype == jnp.uint16:
-            wait_masks = storage.decode(routes.stage_identity_masks, wait_masks)
         readers |= provenance.union(waits.source_proof, axis=0)
     return GroupGeometry(
         RouteGeometry(positions, flags, wait_masks,

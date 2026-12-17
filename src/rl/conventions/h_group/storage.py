@@ -78,6 +78,77 @@ def decode(masks, words):
     return result
 
 
+@struct.dataclass
+class WaitLedger:
+    """Store five-player Prompt evidence without separate card and rank arrays.
+
+    Attributes:
+        source_proof: Fifty reader bits, six card bits and five identity bits.
+        required_masks: Original ordered attempts in sixteen-bit rank words.
+    """
+
+    source_proof: jax.Array
+    required_masks: jax.Array
+
+
+def pack_waits(stages, waits):
+    """Store a new Prompt ledger once when it enters the retained bank.
+
+    Args:
+        stages: Original singleton prerequisite for each retained stage.
+        waits: Frozen suppliers, dependencies and ordered attempts.
+
+    Returns:
+        Compact original source records and predecessor words.
+    """
+    # A visible source has its physical face. A hidden supplier needs a
+    # witnessed singleton. Both labels therefore fit above the 50 readers.
+    card = (waits.card_ids + 1).astype(jnp.uint32)
+    identity = jnp.uint32(32) - jax.lax.clz(waits.source_masks)
+    tags = (card << jnp.uint32(18)) | (identity << jnp.uint32(24))
+    low, high = waits.source_proof[..., 0], waits.source_proof[..., 1]
+    proof = jnp.stack((low, high | tags), axis=-1)
+    return WaitLedger(proof, encode(stages, waits.required_masks))
+
+
+def read_source(high):
+    """Read one original supplier from the upper half of its proof.
+
+    Args:
+        high: The upper 18 reader bits with the original supplier labels.
+
+    Returns:
+        Stable card IDs, singleton identity masks and unmodified reader bits.
+    """
+    # Label zero denotes an empty supplier. The final right shift restores
+    # that zero without ever shifting by a negative or out-of-range amount.
+    card = ((high >> jnp.uint32(18)) & jnp.uint32(63)).astype(jnp.int32) - 1
+    identity = (jnp.uint32(1) << (high >> jnp.uint32(24))) >> jnp.uint32(1)
+    return card, identity, high & jnp.uint32((1 << 18) - 1)
+
+
+def unpack_waits(stages, waits):
+    """Restore each uncompressed supplier field for a general reader.
+
+    Args:
+        stages: Original singleton prerequisites for the requested stages.
+        waits: Native or compact original Prompt evidence.
+
+    Returns:
+        Original stable IDs, identities, proofs and predecessor masks.
+    """
+    # Normal CPU callers already have the full record. Inspection can also
+    # request just one original group from the compact five-player ledger.
+    if waits.required_masks.dtype != jnp.uint16:
+        return waits
+    words = decode(stages, waits.required_masks)
+    if not isinstance(waits, WaitLedger):
+        return waits.replace(required_masks=words)
+    cards, masks, high = read_source(waits.source_proof[..., 1])
+    proof = jnp.stack((waits.source_proof[..., 0], high), axis=-1)
+    return hsm_types.PromptWaits(cards.astype(jnp.int8), masks, proof, words)
+
+
 @jax.jit
 def publish(tracker):
     """Reconstruct the full ordinary tracker without leaking the storage format.
@@ -95,9 +166,8 @@ def publish(tracker):
     bank = tracker.clues
     if bank.accepted.shape[-1] == hsm_types.MAX_CLUES:
         return tracker
-    waits = bank.prompt_waits
-    words = decode(bank.play_routes.stage_identity_masks, waits.required_masks)
-    bank = bank.replace(prompt_waits=waits.replace(required_masks=words))
+    waits = unpack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
+    bank = bank.replace(prompt_waits=waits)
     empty = records.empty(bank.count.shape[0], Topology.standard(5))
 
     def extend(value, padding):
@@ -124,9 +194,8 @@ def trim(tracker):
         return jax.lax.slice_in_dim(value, 0, GROUPS, axis=axis)
 
     bank = jax.tree.map(live, tracker.clues)
-    waits = bank.prompt_waits
-    packed = encode(bank.play_routes.stage_identity_masks, waits.required_masks)
-    bank = bank.replace(prompt_waits=waits.replace(required_masks=packed))
+    waits = pack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
+    bank = bank.replace(prompt_waits=waits)
     return tracker.replace(clues=bank)
 
 

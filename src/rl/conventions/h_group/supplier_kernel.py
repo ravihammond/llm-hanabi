@@ -197,14 +197,13 @@ def _outside(frame, group, row, key, focus):
     # A lost original helper cannot be replaced by a later draw.
     slots = jnp.arange(32)
     source = (*key, jnp.minimum(slots, 19))
-    waits = group.waits
-    position = waits.positions[source].astype(jnp.int32)
-    masks = waits.source_masks[source]
-    low = waits.source_proof[(*source, 0)] | frame.proof[row, position, 0]
-    high = waits.source_proof[(*source, 1)] | frame.proof[row, position, 1]
-    dependent = low & (focus.low | focus.visible_low)
-    dependent |= high & (focus.high | focus.visible_high)
-    valid = (slots < 20) & waits.present[source] & (dependent == 0)
+    # Only historical suppliers use this pass. Both visibility cases name
+    # the same stable focus and carry no additional active-duty dependencies.
+    origin = focus.low | focus.visible_low, focus.high | focus.visible_high
+    position, masks = prompt_waits.original_sources(group.waits, source, origin)
+    dependent = frame.proof[row, position, 0] & origin[0]
+    dependent |= frame.proof[row, position, 1] & origin[1]
+    valid = (slots < 20) & (dependent == 0)
     valid &= (frame.words[row, position] & masks) != 0
     words = jnp.where(valid, masks, 0)
 

@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from rl.conventions.h_group import copy_kernel, duplicates, provenance
 from tests.src.rl.conventions.h_group import matching_oracle
 from tests.src.rl.conventions.h_group.matching_test_support import (
     FIND_REQUIRED, FIND_REQUIRED_BATCH, FIND_SUPPORT, FIND_SUPPORT_BATCH,
@@ -11,6 +12,35 @@ from tests.src.rl.conventions.h_group.matching_test_support import (
     _original_copy_control_rows, _original_redundancy_control_rows,
     _public_exhausted_r1_scope,
 )
+
+
+@pytest.mark.jax
+def test_shared_copy_limits_preserve_each_targets_independent_room(monkeypatch):
+    """Compare the compressed count with the full two-hand occupancy rule.
+
+    Args:
+        monkeypatch: Use the ordinary JAX bitwise union outside a GPU warp.
+    """
+    # Three hidden cards share just two identities. Each target needs its own
+    # answer because the same supplier may already have been charged to it.
+    monkeypatch.setattr(copy_kernel, "union", provenance.union)
+    words = jnp.array([3, 12, 3, 16, 12, 3, 96, 0], jnp.uint32)
+    bits = jnp.uint32(1) << jnp.arange(32, dtype=jnp.uint32)
+    physical = jnp.array([127, 127, 117, 0], jnp.uint32)[:, None]
+    claimed = jnp.array([0, 1, 4, 0], jnp.uint32)[:, None]
+    demand = jnp.zeros((4, 32), jnp.int32)
+    cost = jnp.array([1, 1, 0, 0], jnp.int32)[:, None]
+
+    # The first limit is tight, the second has one spare copy, and the last
+    # gives every group enough room to skip the occupancy check completely.
+    for copies in (1, 2, 3):
+        capacity = jnp.full(32, copies, jnp.int32).at[1].set(2)
+        inputs = words, capacity, physical, claimed, demand, cost, bits
+        expected = duplicates._room(*inputs)
+        actual = duplicates._room(*inputs, crowded=copy_kernel._crowded)
+        assert jnp.array_equal(expected, actual)
+        if copies == 1:
+            assert not actual[0, 0] and actual[1, 0]
 
 
 def _original_absence_gate_scope(ordinal):
