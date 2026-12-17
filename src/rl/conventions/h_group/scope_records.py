@@ -17,7 +17,7 @@ from . import (
     support_lanes,
     support_rules,
 )
-from . import lane_compact, lane_stages
+from . import lane_compact, lane_stages, workers
 
 
 class ScopeInputs(NamedTuple):
@@ -238,14 +238,140 @@ def group_order(count, eligible):
         eligible: Flags for groups that could affect this calculation.
 
     Returns:
-        A fixed-width list of original indices and its used length.
+        Original indices and their used length, or packed GPU membership
+        words with a missing length.
     """
     # Retain every eligible record. Padding never enters the chronological walk.
     keep = eligible & (jnp.arange(eligible.size) < count)
+    if workers.parallel_tiles() and keep.size == 64:
+        # Two words preserve every original position. Reading their lowest
+        # remaining bit gives the exact chronological order without a scatter.
+        bits = jnp.uint32(1) << jnp.arange(32, dtype=jnp.uint32)
+        packed = provenance.union(jnp.where(keep.reshape(2, 32), bits, 0), -1)
+        return packed, None
     return jnp.nonzero(keep, size=keep.size)[0], keep.sum(dtype=jnp.int32)
 
 
-def _group_orders(bank, game, observer, geometry):
+class _JoinOrder(NamedTuple):
+    """Track every usable original and the subset with a mutable reader."""
+
+    usable: jax.Array
+    informative: jax.Array
+
+
+def _responders(groups):
+    """Identify windows that can still supply a stage's original card.
+
+    Args:
+        groups: Prepared positions and complete original response policy.
+
+    Returns:
+        A flag per lane and stage with an eligible held original.
+    """
+    # Only the conditional lower focus fallback lets passed originals remain
+    # identity readers. Consumption during the walk can only remove candidates.
+    flags = groups.routes.flags
+    retry = (flags & record_geometry.FOCUS_FALLBACK_FLAG) != 0
+    cursor = jnp.where(retry, jnp.uint8(0), groups.program.cursor)
+    return ((flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) >> cursor) != 0
+
+
+def _join_order(count, groups, accepted, saves, support, scope, present):
+    """Classify original groups by the restrictions they can still publish.
+
+    Args:
+        count: Number of retained original groups.
+        groups: Prepared focus and response geometry for this observer.
+        accepted: Original admissions for this observer.
+        saves: Union of live Save identities per original group.
+        support: Identity words entering this chronological walk.
+        scope: Immutable card visibility and physical premises.
+        present: Stages with an eligible original before any consumption.
+
+    Returns:
+        Packed usable and potentially informative original group positions.
+    """
+    # A nonempty intersection can never change a singleton. If an occupied
+    # card is already empty, every lane fails before it could publish a fact.
+    mutable = scope.hidden & ~duplicates.singleton(support)
+    inhabited = jnp.all((scope.cards < 0) | (support != 0))
+    accepted &= inhabited & mutable.any()
+    readers = provenance.union(jnp.where(mutable[:, None], scope.bits, 0), 0)
+
+    # No later join can restore a lost focus identity. Unqualified readings
+    # may still restrict the focus, but always restore the other card words.
+    routes = groups.program
+    focus = record_geometry.focus_domain(groups, support)
+    play = routes.alive & ((routes.identity_masks & focus[:, None]) != 0)
+    qualified = play & routes.evidence_allowed
+    fixed = duplicates.singleton(focus)
+    usable = accepted & (((saves & focus) != 0) | qualified.any(-1)
+                         | (~fixed & play.any(-1)))
+
+    # Retirement can stop a Prompt without discharging its ordinary identity
+    # requirement. Keep both paths to a narrowing exactly as in lane_stages.
+    discharged = (groups.routes.flags & jnp.uint8(64)) != 0
+    force = (routes.stage_roles != 0) & ~routes.conditional & ~discharged
+    prompt = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
+    attempts = (present & (force | prompt)).any(-1)
+    relevant = provenance.intersects(groups.supplier_bits, readers)
+    informative = ~fixed | (relevant & (qualified & attempts).any(-1))
+    return _JoinOrder(group_order(count, usable)[0],
+                      group_order(count, informative & usable)[0])
+
+
+def _settled(support, closure):
+    """Check whether repeating the existing lane closure can change any card.
+
+    Args:
+        support: Shared identity words just before the next chronological clue.
+        closure: Prepared concealed positions and immutable visible donors.
+
+    Returns:
+        Whether a full physical and useful-copy pass leaves every word intact.
+    """
+    # A second sweep has exactly the same inputs when the first was inert.
+    # Every uninformative lane then either returns those words or refutes itself.
+    indices = jnp.minimum(closure.indices, support.size - 1)
+    words = jnp.where(closure.valid, support[indices], 0)
+    counted = lane_closure._count(words, closure.hidden, closure.capacity_words)
+    after, _ = lane_closure._strong(counted, jnp.bool_(True), closure.strong, closure)
+    return jnp.all(after == words)
+
+
+def _proof_lanes(groups, saves, support, scope, stages, qualified):
+    """Remove lanes unable to establish any original supplier certificate.
+
+    Args:
+        groups: Prepared focus and response geometry for this observer.
+        saves: Live Save identities for each original group.
+        support: Current support before the contracting group walk.
+        scope: Immutable cards, raw identities, visibility and Grounded.
+        stages: Original unanswered stages with present candidates.
+        qualified: Live Play lanes with permission to establish evidence.
+
+    Returns:
+        Potential certificate stages and their eligible original Play lanes.
+    """
+    # These are exactly the focus readers used by the certificate producer.
+    # Owned words can subsequently shrink. Other readings stay unchanged.
+    readers = jnp.where(scope.hidden, jnp.where(scope.owned, support, scope.raw),
+                        scope.ground)
+    focus = record_geometry.focus_domain(groups, readers)
+    routes = groups.program
+    # A Save of the same identity is always a counterexample, even after
+    # narrowing. Keep the complete group for unanimity if any lane can win.
+    qualified &= (routes.identity_masks & (focus & ~saves)[:, None]) != 0
+
+    # A retired conditional window needs one remaining original candidate.
+    remaining = (routes.candidate_enabled & hsm_types.CANDIDATE_MEMBERSHIP_MASK)
+    remaining >>= routes.cursor
+    unresolved = routes.conditional & routes.stage_retired
+    stages &= ~unresolved | duplicates.singleton(remaining)
+    return stages, qualified
+
+
+def _group_orders(bank, game, observer, geometry, support, scope, closure_indices):
     """Keep the original clue indices that can affect each deduction.
 
     Args:
@@ -253,13 +379,15 @@ def _group_orders(bank, game, observer, geometry):
         game: Game whose chronological records are being read.
         observer: Seat whose accepted interpretations govern this calculation.
         geometry: Prepared original positions and route operands, if available.
+        support: Current support after the scope's initial count sweep.
+        scope: Immutable premises for this reader.
+        closure_indices: Concealed workspace positions, or None for full views.
 
     Returns:
         Separate orders for joins, historical certificates and current duties.
         Without prepared operands, each walk uses the complete original order.
     """
-    # The geometry already identifies original candidates still in hand. Direct
-    # callers without it can walk the bank without rebuilding that information.
+    # Direct callers can supply a bank without prepared group geometry.
     if geometry is None or geometry.program is None:
         return None, None, None
     groups = record_geometry.group_at(geometry, game, observer, slice(None))
@@ -267,27 +395,97 @@ def _group_orders(bank, game, observer, geometry):
     accepted = bank.accepted[game, observer]
     count = bank.count[game]
 
-    # Even a retired meaning can restrict an identity. Omit a join only when
-    # this observer has no surviving Play or Save to contribute to its union.
-    meanings = routes.alive.any(-1) | bank.save_routes.alive[game, observer].any(-1)
-
-    # The ordinary certificate requires an unanswered stage. A Prompt prefix
-    # needs an unfinished stage, so an answered stage cannot certify either way.
+    # An ordinary certificate requires an unanswered stage. A Prompt prefix
+    # needs an unfinished stage, so an answer excludes both kinds of proof.
     flags = groups.routes.flags
     present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
     answered = ((flags >> jnp.uint8(5)) & 1) != 0
     stages = present & ~answered & (routes.stage_roles != 0)
     qualified = routes.alive & routes.evidence_allowed
+    compact = (workers.parallel_tiles() and closure_indices is not None
+               and accepted.size == hsm_types.MAX_CLUES)
+    if compact:
+        saves = bank.save_routes.masks[game, observer]
+        present = _responders(groups)
+        stages &= present
+        joins = _join_order(count, groups, accepted, saves, support, scope, present)
+        stages, qualified = _proof_lanes(groups, saves, support, scope, stages, qualified)
+    else:
+        meanings = routes.alive.any(-1) | bank.save_routes.alive[game, observer].any(-1)
+        joins = group_order(count, accepted & meanings)
     suppliers = jnp.any(qualified & stages.any(-1), axis=-1)
 
-    # Historical facts can survive retirement or focus departure. A current
-    # duty needs a held focus and an open stage in the same live alternative.
+    # A duty can only exclude a live alternative from another strong card
+    # while leaving that card at least one other live identity.
     active = stages & ~routes.done & ~routes.stage_retired
     duties = jnp.any(qualified & ~routes.retired & active.any(-1), axis=-1)
     duties &= groups.focus_position >= 0
-    return (group_order(count, accepted & meanings),
+    if compact:
+        live = support & ~scope.dead
+        duties &= jnp.any(scope.strong & (live != 0) & ~duplicates.singleton(live))
+    return (joins,
             group_order(count, accepted & suppliers),
             group_order(count, accepted & duties))
+
+
+def _visit_packed(indices, operation, initial, *, informative=None, closure=None):
+    """Consume the eligible original clues in order without a temporary list.
+
+    Args:
+        indices: Two membership words covering up to 64 original clues.
+        operation: The existing chronological update for one eligible clue.
+        initial: State before the first original clue.
+        informative: Join positions that can restrict a card before closure.
+        closure: Existing concealed-card premises for the chronological join.
+
+    Returns:
+        Final state after the last original clue.
+    """
+    def jump(low, high, current):
+        """Skip only the inert prefix before the next informative clue.
+
+        Args:
+            low: Remaining original positions zero through 31.
+            high: Remaining original positions 32 through 63.
+            current: Latest identity and proof words or another group's carry.
+
+        Returns:
+            Membership starting at the next required group and unchanged carry.
+        """
+        # Proof and projection walks preserve all their own eligible groups.
+        if informative is None:
+            return low, high, current
+        settled = _settled(current[0], closure)
+
+        # For a nonzero word x, x | -x keeps its lowest bit and everything
+        # above it. Zero clears the entire half. Keep every later clue since
+        # a new focus or supplier restriction may restart ordinary propagation.
+        first = low & informative[0]
+        second = high & informative[1]
+        low = jnp.where(settled, low & (first | -first), low)
+        high = jnp.where(settled & (first == 0), high & (second | -second), high)
+        return low, high, current
+
+    def pending(carry):
+        """Check whether any original clue remains in this scope."""
+        # Other games can keep working after this reader runs out of clues.
+        low, high, _ = carry
+        return (low | high) != 0
+
+    def consume(carry):
+        """Read and clear the earliest membership bit before the next step."""
+        # Empty readers receive a harmless placeholder under the outer vmap.
+        low, high, current = carry
+        first = low != 0
+        word = jnp.where(first, low, high)
+        offset = jnp.uint32(31) - jax.lax.clz((word & -word) | jnp.uint32(1))
+        index = offset.astype(jnp.int32) + jnp.where(first, 0, 32)
+        remaining = word & (word - jnp.uint32(1))
+        return jump(jnp.where(first, remaining, low),
+                    jnp.where(first, high, remaining), operation(index, current))
+
+    start = jump(indices[0], indices[1], initial)
+    return jax.lax.while_loop(pending, consume, start)[2]
 
 
 def visit_groups(count, order, operation, initial):
@@ -307,6 +505,8 @@ def visit_groups(count, order, operation, initial):
         return jax.lax.fori_loop(
             0, jnp.minimum(count, hsm_types.MAX_CLUES), operation, initial)
     indices, length = order
+    if length is None:
+        return _visit_packed(indices, operation, initial)
 
     def visit(position, current):
         """Read the original group at this position in the shorter walk.
@@ -396,6 +596,9 @@ def join_clues(support, proof, bank, game, observer, scope,
         return (jnp.where(changed, narrowed, words),
                 evidence | jnp.where(changed[:, None], dependency, 0))
 
+    if isinstance(order, _JoinOrder):
+        return _visit_packed(order.usable, join, (support, proof),
+                             informative=order.informative, closure=closure_geometry)
     return visit_groups(bank.count[game], order, join, (support, proof))
 
 
@@ -522,7 +725,8 @@ def advance(
     )
     # The observer's eligibility lists are shared across every modeled owner.
     # Each owner still reads all sibling alternatives with its own premises.
-    joins, suppliers, active = _group_orders(bank, game, observer, geometry)
+    joins, suppliers, active = _group_orders(
+        bank, game, observer, geometry, support, scope, closure_indices)
     support, proof = join_clues(
         support, proof, bank, game, observer, scope, closure_indices, geometry,
         order=joins)
@@ -763,6 +967,71 @@ def _receiver_permissions(current, focus_plays, possible, bank, index, scope,
     return allowed, factual, receiver
 
 
+def _projection_order(bank, geometry, game, observer, scope, guarantees, receiver,
+                      support, closure, targets):
+    """Identify original clues that can still affect this observer's results.
+
+    Args:
+        bank: Unchanged original clue records.
+        geometry: Current card positions for each retained group.
+        game: Physical game in the retained bank.
+        observer: Observer whose meanings are being read.
+        scope: Current cards and private support premises.
+        guarantees: Whether the caller consumes copy certificates.
+        receiver: Whether rejected readings can supply side beliefs.
+        support: Final shared words used by the original law projection.
+        closure: Concealed workspace premises, or None for full-card views.
+        targets: Current card positions requested by this projection.
+
+    Returns:
+        The chronological positions that can participate in the projection.
+    """
+    # Preserve rejected readings that supply receiver facts. Full-card and
+    # diagnostic calls retain their entire original projection walk.
+    index = game, observer
+    admitted = bank.accepted[index]
+    if receiver:
+        admitted |= bank.interpreted[index]
+    if (targets is None or geometry is None or geometry.program is None
+            or closure is None or not workers.parallel_tiles()):
+        return group_order(bank.count[game], admitted)
+
+    # A departed focus no longer asks another player to respond. Preserve
+    # any local identity effects separately from its original role below.
+    groups = record_geometry.group_at(geometry, game, observer, slice(None))
+    # A focus visible to both players cannot claim an unseen copy or
+    # prescribe a role outside its own hand without a live prerequisite.
+    held = groups.focus_position >= 0
+    position = jnp.maximum(groups.focus_position, 0)
+    program = groups.program
+    stages = ((program.stage_roles != 0) | program.conditional)
+    stages &= ~program.done & ~program.stage_retired
+    linked = (program.alive & stages.any(-1)).any(-1)
+    live = held & (scope.hidden[position] | linked)
+
+    # Even a retired relation can narrow a nonfocus domain used to veto a
+    # role. Keep any such group and every unsettled physical deduction.
+    mutable = scope.hidden & ~duplicates.singleton(support)
+    readers = provenance.union(jnp.where(mutable[:, None], scope.bits, 0), 0)
+    narrows = provenance.intersects(groups.supplier_bits, readers)
+    live |= bank.accepted[index] & (narrows | ~_settled(support, closure))
+    if guarantees:
+        # A reserved copy may remain evidence after the original cards leave.
+        live |= bank.accepted[index] & jnp.any(bank.side_reserved_masks[index] != 0, -1)
+    if receiver:
+        # A surviving side touch can preserve a receiver belief or cancel
+        # another group's exclusion even after this focus has gone.
+        current = provenance.union(jnp.where(scope.owned[:, None], scope.bits, 0), 0)
+        touches = provenance.card_bits(bank.touched_card_ids[game])
+        present = provenance.intersects(touches, current)
+        positive = bank.touch_belief_masks[index] != 0
+        positive |= bank.accepted[index][..., None] & (bank.touch_strength[index] != 0)
+        live |= jnp.any(present & positive, -1)
+    # A component caller may request a hand other than this modeled owner.
+    live |= ~jnp.all(scope.owned[targets])
+    return group_order(bank.count[game], admitted & live)
+
+
 def project_clues(support, proof, sources, bank, game, observer, scope, *,
                   diagnostics=False, include_guarantees=False,
                   target_indices=None,
@@ -849,13 +1118,11 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
                               closure_indices, geometry,
                               closure_geometry, include_receivers)
 
-    # Rejected interpretations can still carry receiver beliefs. Keep every
-    # admitted group, including touch contributions without a live focus lane.
-    admitted = bank.accepted[game, observer]
-    if include_receivers:
-        admitted |= bank.interpreted[game, observer]
-    count = bank.count[game]
-    result = visit_groups(count, group_order(count, admitted), project, initial)
+    # Keep each original group's receiver and factual contributions together.
+    order = _projection_order(
+        bank, geometry, game, observer, scope, include_guarantees, include_receivers,
+        support, None if closure_indices is None else closure_geometry, target_indices)
+    result = visit_groups(bank.count[game], order, project, initial)
     if include_receivers:
         # Retain one compact exclusion word after every independent clue has
         # had its chance to preserve an identity on the same original card.

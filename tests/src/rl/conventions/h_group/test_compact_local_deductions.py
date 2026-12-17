@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import provenance, record_geometry, record_program
-from rl.conventions.h_group import records, scope_records, support_lanes
+from rl.conventions.h_group import records, scope_records, support_lanes, workers
 from rl.conventions.h_group.game_topology import Topology
 
 
@@ -105,6 +105,56 @@ def _retained_scope():
         lambda value: jnp.broadcast_to(value, (1, 1, 64) + value.shape),
         geometry)
     return bank, scope, geometry
+
+
+@pytest.mark.jax
+def test_packed_groups_visit_each_original_once_in_order(monkeypatch):
+    """Keep both 32-bit word boundaries, sparse readers and empty walks.
+
+    Args:
+        monkeypatch: Select the same packing used by the GPU workers.
+    """
+    # One reader uses both words, another stops just before the upper word,
+    # and a third has no records. Bits beyond the count must stay invisible.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    eligible = jnp.zeros(64, bool).at[jnp.array([0, 1, 31, 32, 34, 63])].set(True)
+
+    def read(count):
+        """Collect the original group indices read by one observer."""
+        # A sentinel distinguishes a missing group from original group zero.
+        order = scope_records.group_order(count, eligible)
+        initial = jnp.full(6, -1, jnp.int32), jnp.int32(0)
+
+        def append(index, carry):
+            """Record each group in the order the deduction sees it."""
+            # Real clues can have gaps when an old response has expired.
+            visits, position = carry
+            return visits.at[position].set(index), position + 1
+
+        return scope_records.visit_groups(count, order, append, initial)
+
+    visits, sizes = jax.jit(jax.vmap(read))(jnp.asarray([64, 32, 0]))
+    np.testing.assert_array_equal(sizes, [6, 3, 0])
+    np.testing.assert_array_equal(visits, [[0, 1, 31, 32, 34, 63],
+                                          [0, 1, 31, -1, -1, -1], [-1] * 6])
+
+
+@pytest.mark.jax
+def test_packed_owner_keeps_every_supported_word_and_source(monkeypatch):
+    """Check the GPU shortcut against a complete chronological deduction.
+
+    Args:
+        monkeypatch: Enable GPU scheduling for this CPU correctness test.
+    """
+    # Keep the full, unprepared reference independent of the optimized path.
+    bank, scope, geometry = _retained_scope()
+    arguments = (scope.raw, scope.original_dependencies, bank, 0, 0, scope)
+    expected = scope_records.advance(*arguments)
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    result = scope_records.advance(
+        *arguments, closure_indices=jnp.arange(4), geometry=geometry)
+    for actual, wanted in zip(jax.tree.leaves(result), jax.tree.leaves(expected)):
+        np.testing.assert_array_equal(actual, wanted)
 
 
 @pytest.mark.jax
