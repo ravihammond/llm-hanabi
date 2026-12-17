@@ -38,8 +38,11 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Count and geometry reuse](68cc97e2.csv) 68cc97e2, 9536611 | 0.1097 s | 2.2044 s | 2.0947 s | 36.12 ms | 37.57 ms |
 | [Overlapping deductions](91aa8755.csv) 91aa8755, 9536578 | 0.1103 s | 2.1158 s | 2.0055 s | 34.58 ms | 35.91 ms |
 | [Training evidence reuse](724f38fd.csv) 724f38fd, 9536788 | 0.1106 s | 1.9262 s | 1.8156 s | 31.30 ms | 32.79 ms |
+| [Parallel owner proofs](ownerwave.csv) cd925554, 9537146 | 0.1103 s | 1.7351 s | 1.6248 s | 28.01 ms | 29.08 ms |
+| [Experimental JAX response reuse](wholeturn.csv) 9537184 | 0.1102 s | 1.6735 s | 1.5633 s | 26.95 ms | 27.53 ms |
 | [Experimental JAX with CUDA copy counting](copycuda.csv) 9536109 | 0.1127 s | 0.6181 s | 0.5054 s | 8.71 ms | 9.01 ms |
 | [Experimental CUDA matching and finalization](bothfinish.csv) 9536911 | 0.1108 s | 0.4737 s | 0.3630 s | 6.26 ms | 6.49 ms |
+| [Experimental CUDA connections](routecuda.csv) 9537681 | 0.1100 s | 0.4554 s | 0.3454 s | 5.96 ms | 6.14 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -51,13 +54,27 @@ with a 2.28 ms plain mean compared to 1.89 ms on the repeat.
 The CUDA experiment replaces several operations with custom GPU kernels,
 including duplicate evidence shared across all four cards. Its timing covers
 the whole production turn. The experimental kernels are saved separately
-from the training code. Only the JAX path above is in the repository.
+from the training code. The production JAX path uses parallel owner proofs.
 Job 9536109 matched the 58 GPU snapshots. The protected replay suite ran on
 the production JAX implementation. The experimental archive SHA-256 is
 `a4e1c5002d0cc15f0c5f8d652c838d1c37c076d699506cc90f110d6010fca570`.
 Job 9536911 fused the physical match with the final hand calculation. Its
 archive SHA-256 is
 `1181ed3ff29bf099721228f39910d8baa3877d8504c9590fe4c45aed06fde90e`.
+Job 9537681 kept five candidate readings together through qualification.
+Its archive SHA-256 is
+`9083c46e21721edf410c9622bc8445fb9bc8ea38f94e3fadc2cbf0f479f039d2`.
+
+The [experiment table](trials.csv) includes slower trials. Each row reports
+one job. `mean_ms` covers all paired turns and `full_ms` covers turns with
+all 1,024 games active. A positive `difference_ms` means the job took longer
+than its named comparator. Comparators may include several changes together.
+The source identifier hashes the sorted overlay filenames, each followed by
+a zero byte and the file contents. `native` identifies overlays containing
+CUDA source. The JAX group includes Pallas experiments. `exact` means all
+public state hashes matched the reference for the corresponding deals.
+`no digest` marks early timing trials without that check. Rows starting with
+`hold` use the independent deals. The table excludes compilation failures.
 
 The original JAX environment advanced all games together. HSM internally
 scheduled five games at a time, making 205 waves. The full GPU schedule uses
@@ -82,6 +99,9 @@ measured 0.1074 s plain and 2.6605 s tracked, adding 45.59 ms per turn.
 The same holdout also matched the [later JAX version](724f38fd-holdout.csv)
 in job 9536907 and the [experimental CUDA version](bothfinish-holdout.csv)
 in job 9537017. These added 31.73 and 6.32 ms per turn respectively.
+Job 9537497 checked [parallel owner proofs](cd925554-holdout.csv) and
+averaged 29.20 ms. Job 9537716 checked [CUDA connections](routecuda-holdout.csv)
+and averaged 6.14 ms. Both matched every decision and state hash.
 
 JAX training may now carry 4.45 MiB of private evidence per 1,024 games.
 The 67 fields compared above cover the public HSM state. The new cache is
@@ -91,14 +111,14 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 ## Cost of a training rollout
 
 Using the means for turns with **all games active**, 128 batched steps
-would take about 0.246 s plain or 4.44 s with the JAX tracker at 724f38fd.
-The experimental CUDA result implies 1.08 s tracked. The target would allow
+would take about 0.245 s plain or 3.97 s with the JAX tracker at cd925554.
+The experimental CUDA result implies 1.03 s tracked. The target would allow
 less than 0.128 s of extra work per 128 steps.
 
 The [training setup](../../../../src/rl/training/training_setup.py)
 rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
 batched turns. At these rates, collecting those rollouts on one GH200
-would take about 5.2 h plain, 94.1 h tracked in JAX or 22.8 h with the
+would take about 5.2 h plain, 84.1 h tracked in JAX or 21.8 h with the
 experimental kernels. These are linear extrapolations of synchronized
 steps with one frozen policy. Training uses a compiled scan, resets games,
 changes policy and incurs optimization, evaluation and checkpoint costs.
@@ -128,8 +148,10 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | 09172b4b | 10,142 | 13,146 | 221 | 151 |
 | e110214e | 9,470 | 12,568 | 243 | 161 |
 | 68cc97e2 | 9,210 | 12,283 | 254 | 174 |
+| [724f38fd](724f38fd-events.csv), job 9537178 | 7,397 | 9,752 | 233 | 154 |
 | CUDA job 9536109 | 1,209 | 1,311 | 138 | 108 |
 | CUDA job 9536911 | 857 | 935 | 136 | 113 |
+| CUDA job 9537681 | 418 | 438 | 70 | 57 |
 
 ## What the algorithm spends time on
 
