@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, workers
+from . import response_preview
 
 
 class PreparedClues(NamedTuple):
@@ -152,6 +153,10 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
     # Only shared training queues start at a fully committed boundary.
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
     changed = changed_observers(state, passed, state.unresolved) if reuse else None
+    projected = original
+    if reuse and isinstance(history, response_preview.Boundary):
+        history, changed, projected = response_preview.resolve(
+            history, passed, changed, authority, original)
     requested = (changed, active) if reuse else None
     # Standalone actor previews have their own physical frames. A shared
     # preview always starts at the matching committed full observer boundary.
@@ -173,8 +178,8 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
     if reuse:
         ready = jax.lax.cond(
             jnp.any(changed),
-            lambda: _refresh_ready(context, passed.clues, project, changed, original),
-            lambda: original)
+            lambda: _refresh_ready(context, passed.clues, project, changed, projected),
+            lambda: projected)
         facts = knowledge.KnowledgeResult(ready, failed)
     else:
         facts = project(context, passed.clues)

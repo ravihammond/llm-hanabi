@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import knowledge, preview_history, workers
+from rl.conventions.h_group import knowledge, preview_history, response_preview, workers
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -109,6 +109,39 @@ def test_shared_preview_refreshes_invalid_givers_and_passed_windows():
                            valid=jnp.arange(4) != 3)
     restored = preview(stale, unchanged.at[1, 0].set(True))
     jax.tree.map(np.testing.assert_array_equal, restored, fresh)
+
+
+@pytest.mark.jax
+def test_response_preview_requires_the_same_cursor_and_a_covered_game():
+    """Use predicted evidence only in the exact observer and game that passed."""
+    # The first two games have proposed responses. A padded third row must
+    # never overwrite the game that fell outside the prediction workspace.
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
+    physical = jax.tree.map(lambda value: jnp.repeat(value, 3, axis=0), _deal(4))
+    state = runtime.initialize(physical)
+    routes = state.clues.play_routes
+    batch = jnp.arange(6)
+    facts = jax.tree.map(lambda value: value[batch % 3], state.ready)
+    facts = facts.replace(support_masks=facts.support_masks.at[3:].set(31))
+    readings = knowledge.KnowledgeResult(facts, jnp.zeros(6, bool))
+    donors = preview_history.empty(6, 2, 5)
+    donors = donors._replace(
+        giver=jnp.zeros(6, jnp.int32), valid=jnp.ones(6, bool),
+        support=donors.support.at[3:].set(15))
+
+    # The new ready hand vetoes a cursor change in game one. It must
+    # refresh its own evidence just like the uncovered game two.
+    predicted = routes.cursor.at[1, 0, 0, 0, 0].set(1)
+    extra = jnp.array([0, 1, 3]), routes.alive, predicted
+    actual, history = response_preview.split((readings, donors), extra, active_size=3)
+    changed = jnp.zeros((3, 2), bool).at[:, 0].set(True)
+    selected, stale, ready = response_preview.resolve(
+        history, state, changed, physical, actual.ready)
+
+    np.testing.assert_array_equal(stale, changed.at[0].set(False))
+    np.testing.assert_array_equal(selected.support[:, 0, 0, 0], [15, 0, 0])
+    expected = state.ready.support_masks.at[0, 0].set(31)
+    np.testing.assert_array_equal(ready.support_masks, expected)
 
 
 def test_adapter_retains_original_positional_selected_call():

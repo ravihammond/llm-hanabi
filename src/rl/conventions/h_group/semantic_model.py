@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, discard_rules, hsm_types, jobs, knowledge, lifecycle, records
-from . import literal, receiver_projection, workers, work_counts
+from . import literal, receiver_projection, response_preview, workers, work_counts
 from .game_topology import Topology
 
 
@@ -53,7 +53,7 @@ def _card_judgements(state, authority_state, action_ids, legal, available,
 
 
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
-                      plan, verdict, topology, *, keep_history=False):
+                      plan, verdict, topology, *, history=None):
     """Apply the frozen verdict before preparing the next boundary once.
 
     Args:
@@ -66,7 +66,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         plan: Incoming clue records prepared before public learning.
         verdict: Frozen original action classification.
         topology: Fixed standard game dimensions.
-        keep_history: Whether training will reuse the next boundary's donors.
+        history: Optional training evidence to replace at this boundary.
 
     Returns:
         Public update, paired with fresh donor inputs when requested.
@@ -82,8 +82,13 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
     # Reset lanes have their new cards and an empty bank before any donor is
     # saved. A real play, discard or clue also replaces all earlier donors.
-    result = knowledge.prepare_ready(advanced, after, topology, capture=keep_history)
-    if keep_history:
+    current, physical, extra = advanced, after, None
+    if isinstance(history, response_preview.Boundary):
+        current, physical, extra = response_preview.expand(advanced, after, topology)
+    result = knowledge.prepare_ready(current, physical, topology, capture=history is not None)
+    if extra is not None:
+        result, history = response_preview.split(result, extra, active_size=legal.size)
+    elif history is not None:
         result, history = result
     next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)
     active = legal & ~before.terminal
@@ -93,7 +98,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     next_state = workers.select_lanes(committed, next_state, state)
     update = hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
                                  verdict.capacity_overflow, verdict.unresolved)
-    if keep_history:
+    if history is not None:
         # Inactive games may have been supplied an unrelated after-state.
         return update, history._replace(valid=history.valid & committed)
     return update
@@ -129,7 +134,7 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
                                  reset_mask, plan, verdict, topology,
-                                 keep_history=history is not None)
+                                 history=history)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
         work = work_counts.combine(work, boundary)

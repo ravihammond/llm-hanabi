@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import game_topology, hsm_types, jobs, preview_history, semantic_model
+from . import response_preview
 
 
 @struct.dataclass
@@ -27,7 +28,7 @@ class HGroupTrainingState:
 
     env_state: Any
     hsm_state: hsm_types.HSMState
-    history: preview_history.PreviewHistory | None = None
+    history: preview_history.PreviewHistory | response_preview.Boundary | None = None
 
     @classmethod
     def initialize(cls, runtime, authority):
@@ -47,7 +48,10 @@ class HGroupTrainingState:
         if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
-                history = preview_history.empty(batch, players, hand)
+                if players == 5:
+                    history = response_preview.empty(tracker)
+                else:
+                    history = preview_history.empty(batch, players, hand)
         return cls(authority, tracker, history)
 
     def advance(self, runtime, after, actions, legal, resets):

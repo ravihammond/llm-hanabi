@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
-from . import preview_history, work_counts, workers
+from . import preview_history, response_preview, work_counts, workers
 
 
 def _gather_games(tree, indices):
@@ -120,7 +120,7 @@ class SelectedClues(NamedTuple):
     legal: jax.Array
     active: jax.Array
     empty: hsm_types.CluePlan
-    history: preview_history.PreviewHistory | None = None
+    history: preview_history.PreviewHistory | response_preview.Boundary | None = None
 
 
 def selected_clues(state, authority_state, selected, topology, *, actors=None,
