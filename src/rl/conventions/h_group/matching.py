@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance
+from . import provenance, workers
 
 
 IDENTITIES = 25
@@ -25,6 +25,28 @@ class RequiredResult(NamedTuple):
     members: jax.Array
     dependencies: jax.Array
     feasible: jax.Array
+
+
+def _card_steps(start, stop, step, initial):
+    """Trace fixed card steps on GPU and reuse the loop body on CPU.
+
+    Args:
+        start: First step in the original card calculation.
+        stop: Exclusive limit, bounded by the two concealed hands.
+        step: JAX update receiving the step number and current state.
+        initial: State before the first step.
+
+    Returns:
+        State after the same ordered steps on either device.
+    """
+    # Tracing each root as an integer also fixes its two inner loop lengths.
+    # Five-player hands need just 28 expansions and 36 replacements in total.
+    if workers.parallel_tiles():
+        current = initial
+        for index in range(start, stop):
+            current = step(index, current)
+        return current
+    return jax.lax.fori_loop(start, stop, step, initial)
 
 
 def _reachable_identities(domains, assignment, root):
@@ -60,7 +82,7 @@ def _reachable_identities(domains, assignment, root):
         reached |= provenance.union(jnp.where(discovered, domains, 0), 0)
         return reached, jnp.where(discovered, distance, first)
 
-    return jax.lax.fori_loop(1, root + 1, expand, (domains[root], distances))
+    return _card_steps(1, root + 1, expand, (domains[root], distances))
 
 
 def _replace_path(assignment, domains, distances, endpoint, root):
@@ -99,7 +121,7 @@ def _replace_path(assignment, domains, distances, endpoint, root):
         changed = (identity != 0) & (slots == card)
         return jnp.where(changed, identity, chosen), previous
 
-    chosen, _ = jax.lax.fori_loop(0, root + 1, replace, (assignment, endpoint))
+    chosen, _ = _card_steps(0, root + 1, replace, (assignment, endpoint))
     return chosen
 
 
@@ -153,7 +175,7 @@ def _assignment(domains, valid, capacity, bits):
         remaining -= (bits == endpoint).astype(remaining.dtype)
         return chosen, remaining, feasible & (~valid[root] | (endpoint != 0))
 
-    return jax.lax.fori_loop(0, domains.size, insert, initial)
+    return _card_steps(0, domains.size, insert, initial)
 
 
 def _residual_reach(domains, assignment, bits):
@@ -183,7 +205,7 @@ def _residual_reach(domains, assignment, bits):
         connected = (reach & assignment[card]) != 0
         return reach | jnp.where(connected, reach[card], 0)
 
-    reach = jax.lax.fori_loop(0, domains.size, allow_pivot, domains)
+    reach = _card_steps(0, domains.size, allow_pivot, domains)
 
     # An identity can stay put or move through any of its occupied copies.
     owners = assignment[:, None] == bits[None, :]

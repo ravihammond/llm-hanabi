@@ -922,6 +922,68 @@ def validate_context(context):
     return scope_recovery.validate(context)
 
 
+def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, physical_valid):
+    """Advance all four rounds while preserving each original SELF result.
+
+    Args:
+        state: Immutable original game records.
+        inputs: Card and count premises for each scope.
+        observer_ids: Actual seat of each observer in the current profile.
+        geometry: Prepared positions for the original clue bank.
+        support: Initial identity words for each observer and owner.
+        proof: Dependencies behind the initial identity words.
+        physical_valid: Whether each game's physical frames are feasible.
+
+    Returns:
+        Final scope state, four SELF snapshots, ordinary sources and imports.
+    """
+    # Every round has the same observer and owner layout. Build the import
+    # indices and the original count certificates once for the entire scan.
+    games, _, _ = jnp.indices(support.shape[:-1])
+    observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
+    own_index, foreign = scope_indices(observer_ids, support.shape[2])
+    own_inputs = select_inputs(inputs, own_index)
+    imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
+    ordinary_sources = self_count_sources(own_inputs)
+    foreign_sources = select_inputs(
+        ordinary_sources, (slice(None), slice(None), None))
+
+    def round_step(carry, unused):
+        """Remember this exact SELF stage before the next round can change it.
+
+        Args:
+            carry: Numerical state and observers still making deductions.
+            unused: Unused scan input; the number of rounds is fixed at four.
+
+        Returns:
+            The updated carry and this exact SELF stage for later replay.
+        """
+        # Each foreign owner reads the SELF result produced in this same round.
+        del unused
+        current, active = carry
+        # A settled observer has no more chronological work this turn. Keep its
+        # exact answer while neighbors finish their own four deduction stages.
+        bank = state.clues
+        if workers.parallel_tiles():
+            bank = bank.replace(accepted=bank.accepted & active[..., None])
+        updated = _round(
+            *current, inputs, bank, games, observers, observer_ids,
+            foreign_sources, imports, physical_valid, geometry)
+        if workers.parallel_tiles():
+            updated = workers.select_lanes(active, updated, current)
+            active = _changed_observers(current, updated)
+        words, evidence, sources, _ = updated
+        own_sources = select_inputs(sources, own_index)
+        return ((updated, active),
+                (words[own_index], evidence[own_index], own_sources))
+
+    initial = (support, proof, empty_sources(support.shape),
+               jnp.zeros(support.shape[:-1], jnp.bool_))
+    (final, _), stages = jax.lax.scan(
+        round_step, (initial, jnp.ones(observer_ids.shape, bool)), None, length=4)
+    return final, stages, ordinary_sources, imports
+
+
 # Selected clues and the next boundary reuse this compiled preparation body.
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
@@ -957,40 +1019,10 @@ def prepare_context(state, authority, topology, observer_ids=None):
     geometry = record_geometry.prepare(state, observer_ids)
     support = ground & inputs.raw
     proof = inputs.original_dependencies
-    games, _, _ = jnp.indices(support.shape[:-1])
-    observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
-    own_index, foreign = scope_indices(observer_ids, topology.num_players)
-    own_inputs = select_inputs(inputs, own_index)
-    imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
-    ordinary_sources = self_count_sources(own_inputs)
-    foreign_sources = select_inputs(
-        ordinary_sources, (slice(None), slice(None), None))
     physical_valid = jnp.all(physical.feasible, -1)
-
-    def round_step(current, unused):
-        """Remember this exact SELF stage before the next round can change it.
-
-        Args:
-            current: Support, dependencies, sources and simplification decisions
-                from the preceding round.
-            unused: Unused scan input; the number of rounds is fixed at four.
-
-        Returns:
-            The updated carry and this exact SELF stage for later replay.
-        """
-        # Each foreign owner reads the SELF result produced in this same round.
-        del unused
-        words, evidence, sources, simplified = _round(
-            *current, inputs, state.clues, games, observers, observer_ids,
-            foreign_sources, imports, physical_valid, geometry)
-        own_sources = select_inputs(sources, own_index)
-        return ((words, evidence, sources, simplified),
-                (words[own_index], evidence[own_index], own_sources))
-
-    (words, evidence, sources, simplified), stages = jax.lax.scan(
-        round_step, (support, proof, empty_sources(support.shape),
-                     jnp.zeros(support.shape[:-1], jnp.bool_)),
-        None, length=4)
+    final, stages, ordinary_sources, imports = _deduction_rounds(
+        state, inputs, observer_ids, geometry, support, proof, physical_valid)
+    words, evidence, sources, simplified = final
     words, evidence, feasible, simplified = _semantic_jobs(
         words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
     retained = base.retained[:, :, None, None]
@@ -1000,6 +1032,24 @@ def prepare_context(state, authority, topology, observer_ids=None):
                               stages[0], stages[1], stages[2], ordinary_sources,
                               feasible, observer_ids, simplified, geometry)
     return validate_context(context)
+
+
+def _changed_observers(previous, current):
+    """Check whether repeating a deduction could affect this observer.
+
+    Args:
+        previous: Support, proofs, sources and simplifications before one round.
+        current: Same fields after the observer and all its owners advanced.
+
+    Returns:
+        One bit per game and observer, independent of the neighboring games.
+    """
+    # No private reader borrows another observer's results. Repeating an
+    # unchanged state with immutable premises gives exactly the same output.
+    changed = jnp.zeros(previous[0].shape[:2], bool)
+    for old, new in zip(jax.tree.leaves(previous), jax.tree.leaves(current)):
+        changed |= jnp.any(old != new, axis=tuple(range(2, old.ndim)))
+    return changed
 
 
 def supplier_readers(context):
