@@ -49,12 +49,20 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [JAX Pallas supplier votes](foldsupplier.csv) 9539300 | 0.1106 s | 0.7690 s | 0.6584 s | 11.35 ms | 11.62 ms |
 | [JAX Pallas response attribution](foldprofile-events.csv) 9539823 | 0.1094 s | 0.7572 s | 0.6478 s | 11.17 ms | 11.45 ms |
 | [JAX Pallas direct publication](folddirect.csv) 9539819 | 0.1096 s | 0.7527 s | 0.6432 s | 11.09 ms | 11.36 ms |
+| [Shared ledger](c56e7945.csv) c56e7945, 9543570 | 0.1123 s | 0.7621 s | 0.6498 s | 11.20 ms | 11.47 ms |
+| [Live response votes](74fb3a5c.csv) 74fb3a5c, 9544225 | 0.1111 s | 0.6515 s | 0.5404 s | 9.32 ms | 9.57 ms |
+| [Shared indexing and duplicate proofs](82fa1df1.csv) 82fa1df1, 9544468 | 0.1108 s | 0.5665 s | 0.4556 s | 7.86 ms | 8.09 ms |
+| [Experimental JAX Pallas bounded propagation](countproof.csv) 9544357 | 0.1089 s | 0.5475 s | 0.4386 s | 7.56 ms | 7.79 ms |
+| [Repeat with separate profiling](proofprofile-events.csv) 9544479 | 0.1088 s | 0.5436 s | 0.4348 s | 7.50 ms | 7.73 ms |
+| [Experimental JAX Pallas supplier eligibility](countagenda.csv) 9544584 | 0.1113 s | 0.5344 s | 0.4231 s | 7.30 ms | 7.51 ms |
 | [Experimental JAX with CUDA copy counting](copycuda.csv) 9536109 | 0.1127 s | 0.6181 s | 0.5054 s | 8.71 ms | 9.01 ms |
 | [Experimental CUDA matching and finalization](bothfinish.csv) 9536911 | 0.1108 s | 0.4737 s | 0.3630 s | 6.26 ms | 6.49 ms |
 | [Experimental CUDA connections](routecuda.csv) 9537681 | 0.1100 s | 0.4554 s | 0.3454 s | 5.96 ms | 6.14 ms |
 | [Experimental CUDA shared preparation](publishcuda-events.csv) 9538580 | 0.1104 s | 0.4109 s | 0.3005 s | 5.18 ms | 5.35 ms |
 | [Experimental CUDA supplier votes](votescuda-events.csv) 9543150 | 0.1130 s | 0.3797 s | 0.2667 s | 4.60 ms | 4.73 ms |
 | [Experimental CUDA occupied clues](activecuda-events.csv) 9543306 | 0.1112 s | 0.3250 s | 0.2139 s | 3.69 ms | 3.86 ms |
+| [Experimental CUDA overlapping owner passes](pipeblockcuda-events.csv) 9544355 | 0.1110 s | 0.2827 s | 0.1716 s | 2.96 ms | 3.08 ms |
+| [Experimental CUDA card votes](votesweepcuda-events.csv) 9544577 | 0.1113 s | 0.2720 s | 0.1607 s | 2.77 ms | 2.89 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -93,6 +101,10 @@ The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
 | folddirect | `79970918ef7881e7404c3dfadda12c6d715778768b7e458e8388279e35ed6fe2` |
 | votescuda | `225362f774d3f6832b4973fce3d75dafbd7abf226175d5b29c529451c3016e90` |
 | activecuda | `38e63e8b6b02c6826e2c88b8b7633d673395c054e489925cba0bdc214adde12f` |
+| countproof | `2863742bb1758e453053160b0b3e5c96f7de4ac546e9f770c233207c8c438541` |
+| proofprofile | `fefef19d134fa127723ea32be02d182ef7b9c5a4664cffe6d5bcd2f88d9541a5` |
+| countagenda | `56976ca0f2654f41125ffad2a79b49d0488e9a64a7652128269be675f0d4bb10` |
+| votesweepcuda | `71cf25004a8465c4da570f68d0e6a08d2be09d8298cf8e481a54d1f9686bad0a` |
 
 The [experiment table](trials.csv) includes slower trials. Each row reports
 one job. `mean_ms` covers all paired turns and `full_ms` covers turns with
@@ -144,6 +156,19 @@ The JAX Pallas runs reduced this to [18.54 ms](chronochoice-holdout.csv),
 [11.68 ms](foldsupplier-holdout.csv) and [11.23 ms](folddirect-holdout.csv).
 The [CUDA run](activecuda-holdout.csv) added 3.68 ms.
 
+The production changes matched all 56 independent turns with
+[11.19 ms](c56e7945-holdout.csv), [9.31 ms](74fb3a5c-holdout.csv)
+and [7.94 ms](82fa1df1-holdout.csv) added per turn. The
+[bounded propagation trial](countproof-holdout.csv) added 7.62 ms and
+[CUDA card votes](votesweepcuda-holdout.csv) added 2.83 ms. Replaying
+the CUDA archive in job 9544688 gave 2.83 ms on the original deals.
+
+Two timing anomalies deserve attention. [CUDA job 9544630](warpsweepcuda-holdout.csv)
+had several slow plain calls, including a 5.92 ms plain turn 33, which makes
+its 2.22 ms difference misleading. [Job 9544575](xlagraph.csv) enabled extra
+XLA command buffers. Its worst added turn took 48.61 ms despite warm-up.
+Neither measurement is used for a speed claim.
+
 JAX training at 8012a1cd carries 27.28 MiB of private evidence per 1,024
 games. This includes the original 4.45 MiB plus response information.
 The GPU calculates up to 96 alternate responses alongside real decisions.
@@ -155,17 +180,17 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 
 ## Cost of a training rollout
 
-Using the means for turns with **all games active**, 128 batched steps
-would take about 0.25 s plain or 3.62 s with the JAX tracker at 8012a1cd.
-Job 9538467 implies 2.68 s with JAX Pallas and job 9538580 implies 0.93 s
-with CUDA. The target would allow
-less than 0.128 s of extra work per 128 steps.
+For 128 steps with **all 1,024 games active**, job 9544468 implies
+0.25 s plain and 1.28 s with the JAX tracker at 82fa1df1. The added
+1.04 s exceeds the target of 0.128 s. Experimental jobs 9544479 and
+9544577 imply 1.23 s with JAX Pallas and 0.62 s with CUDA, respectively.
 
 The [training setup](../../../../src/rl/training/training_setup.py)
 rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
 batched turns. At these rates, collecting those rollouts on one GH200
-would take about 5.3 h plain, 76.8 h tracked at 8012a1cd, 56.8 h with
-JAX Pallas or 19.7 h with CUDA. These are linear extrapolations of synchronized
+would take about 5.2 h plain and 27.2 h tracked at 82fa1df1. The
+experiments imply 26.1 h with JAX Pallas and 13.1 h with CUDA.
+These are linear extrapolations of synchronized
 steps with one frozen policy. Training uses a compiled scan, resets games,
 changes policy and incurs optimization, evaluation and checkpoint costs.
 Use the [shaping readiness notes](readiness.md) to interpret the signals.
@@ -198,11 +223,22 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | [cd925554](cd925554-events.csv), job 9537533 | 7,042 | 8,760 | 249 | 171 |
 | [8012a1cd](8012a1cd-events.csv), job 9538132 | 5,236 | 7,583 | 202 | 153 |
 | [JAX Pallas job 9539823](foldprofile-events.csv) | 996 | 1,543 | 89 | 46 |
+| [JAX Pallas job 9544023](fullguard-events.csv) | 980 | 1,518 | 99 | 46 |
+| [JAX Pallas job 9544271](maxplan-events.csv) | 973 | 1,514 | 120 | 51 |
+| [JAX Pallas job 9544479](proofprofile-events.csv) | 954 | 1,490 | 127 | 52 |
 | CUDA job 9536109 | 1,209 | 1,311 | 138 | 108 |
 | CUDA job 9536911 | 857 | 935 | 136 | 113 |
 | CUDA job 9537681 | 418 | 438 | 70 | 57 |
 | [CUDA job 9538580](publishcuda-events.csv) | 212 | 223 | 40 | 26 |
 | [CUDA job 9543306](activecuda-events.csv) | 105 | 110 | 28 | 12 |
+| [CUDA job 9544355](pipeblockcuda-events.csv) | 48 | 48 | 16 | 11 |
+| [CUDA job 9544577](votesweepcuda-events.csv) | 48 | 48 | 17 | 12 |
+
+Job 9544479 would allow 574 total events at the average rate and 499
+at the slowest rate. The 30 HSM programs in its turn 40 trace used
+2.87 ms of GPU time. Owner roles used 0.85 ms, the three foreign
+passes used 0.52 ms and indexing used 0.38 ms. Even removing every
+other operation would leave these three calculations above 1 ms.
 
 Job 9538132 would need about 649 total events at its mean cost, or 600
 at its most expensive per-event rate, including the 447 plain events.
