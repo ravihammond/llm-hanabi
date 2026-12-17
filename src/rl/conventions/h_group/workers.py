@@ -1,10 +1,21 @@
 # Copyright (c) 2026 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Run homogeneous numerical jobs in bounded parallel workspace."""
+"""Map independent games together on GPU and reuse bounded workspace on CPU."""
 
 import jax
 import jax.numpy as jnp
+
+
+def parallel_tiles():
+    """Choose the device schedule while tracing the shared JAX operations.
+
+    Returns:
+        Whether to map independent jobs across the full training batch.
+    """
+    # A training GPU can work on all the small independent tiles concurrently.
+    # On CPU the same tiles reuse one scratch area to bound peak memory.
+    return jax.default_backend() == "gpu"
 
 
 def select_lanes(mask, selected, otherwise):
@@ -50,7 +61,7 @@ def batch_layout(batch, width):
 
 
 def map_batches(operation, *trees, width):
-    """Gather bounded game tiles and keep only their compact result arrays.
+    """Map a batch of independent games and return only compact results.
 
     Args:
         operation: Pure batched operation whose result has the same game axis.
@@ -63,12 +74,49 @@ def map_batches(operation, *trees, width):
     Raises:
         ValueError: The worker width or game count is not positive and bounded.
     """
-    # Whole record banks remain shared inputs. Only the current tile gathers
-    # their rows, before its temporary observer scopes are constructed.
+    # Keep the logical tile layout identical across scheduling choices.
     batch = jax.tree.leaves(trees[0])[0].shape[0]
     width, waves, _ = batch_layout(batch, width)
     if waves == 1:
         return operation(*trees)
+
+    if parallel_tiles():
+        # Reshape views keep adjacent games together. Only the final partial
+        # tile needs a copy of the last valid row, removed from every result.
+        def group(array):
+            """Expose independent tiles as a single leading vector axis."""
+            # Complete tiles are already contiguous.
+            if waves * width != batch:
+                pads = ((0, waves * width - batch),) + ((0, 0),) * (array.ndim - 1)
+                array = jnp.pad(array, pads, mode="edge")
+            return array.reshape((waves, width) + array.shape[1:])
+
+        result = jax.vmap(operation)(*jax.tree.map(group, trees))
+    else:
+        result = _scan_batches(operation, trees, batch, width, waves)
+
+    def restore(array):
+        """Return compact answers without the last tile's repeated padding."""
+        # Each real game has exactly one result in its original position.
+        return array.reshape((-1,) + array.shape[2:])[:batch]
+
+    return jax.tree.map(restore, result)
+
+
+def _scan_batches(operation, trees, batch, width, waves):
+    """Reuse one bounded CPU workspace for all tiles.
+
+    Args:
+        operation: Calculation shared by the CPU and GPU schedules.
+        trees: Game records with matching leading axes.
+        batch: Number of original games.
+        width: Number of game rows per operation.
+        waves: Tile count including the final partial tile.
+
+    Returns:
+        Compact answers indexed by tile and game within that tile.
+    """
+    # Gather each input only when its workspace becomes available.
     offsets = jnp.arange(width)
 
     def run_tile(_, wave):
@@ -79,17 +127,11 @@ def map_batches(operation, *trees, width):
         inputs = jax.tree.map(lambda array: array[indices], trees)
         return None, operation(*inputs)
 
-    def restore(array):
-        """Return compact answers without the last tile's repeated padding."""
-        # Only projected outputs accumulate across waves, never scope banks.
-        return array.reshape((-1,) + array.shape[2:])[:batch]
-
-    _, result = jax.lax.scan(run_tile, None, jnp.arange(waves))
-    return jax.tree.map(restore, result)
+    return jax.lax.scan(run_tile, None, jnp.arange(waves))[1]
 
 
 def map_jobs(operation, *arguments):
-    """Apply one operation to an existing queue in tiles of at most 128 jobs.
+    """Map independent jobs directly on GPU or in bounded CPU workspace.
 
     Args:
         operation: Pure single-job function returning an array pytree.
@@ -100,9 +142,9 @@ def map_jobs(operation, *arguments):
     """
     # Flattening games with calculation indices happens at the caller boundary.
     jobs = arguments[0].shape[0]
-    if jobs <= 128:
-        # One bounded tile needs no padding or workspace-refill loop. It applies
-        # the same parallel operation directly and keeps the original job order.
+    if jobs <= 128 or parallel_tiles():
+        # Direct vectorization needs no numerical padding, even for a partial
+        # queue. Every GPU worker evaluates a real input row.
         return jax.vmap(operation)(*arguments)
     width = min(128, jobs)
     padding = (-jobs) % width

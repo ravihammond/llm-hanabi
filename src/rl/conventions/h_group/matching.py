@@ -7,8 +7,6 @@ import jax.numpy as jnp
 
 from . import provenance
 
-from . import provenance
-
 
 IDENTITIES = 25
 
@@ -29,133 +27,187 @@ class RequiredResult(NamedTuple):
     feasible: jax.Array
 
 
-def _search(domains, assignment, root):
-    """Find all alternating paths from the next card awaiting an assignment.
+def _reachable_identities(domains, assignment, root):
+    """Find the identities reachable from the next card through earlier cards.
 
     Args:
-        domains: Boolean identity permissions for each fixed card slot.
-        assignment: Current identity index, or minus one, for each card.
-        root: Card slot whose augmenting paths are requested.
+        domains: One word of available identities per card.
+        assignment: One chosen identity bit per card, or zero for an empty slot.
+        root: Index of the next card to fit.
 
     Returns:
-        Reached identities and the first predecessor card for each identity.
+        A word of reachable identities and the first distance to each card.
     """
-    # Each expansion crosses one card; there are no alternative hand branches.
-    count = domains.shape[0]
-    identities = jnp.arange(IDENTITIES)
-    initial = (
-        jnp.arange(count) == root,
-        jnp.zeros(IDENTITIES, dtype=jnp.bool_),
-        jnp.full(IDENTITIES, -1, dtype=jnp.int32),
-    )
+    # The new card can use its own identities immediately. Only earlier cards
+    # can already hold one of those identities, so at most root hops remain.
+    count = domains.size
+    distances = jnp.where(jnp.arange(count) == root, 0, count)
 
-    def expand(_, current):
-        """Extend the shared reachability frontier by one bounded step."""
-        # First predecessors make the eventual augmenting path deterministic.
-        cards, reached, parents = current
-        edges = cards[:, None] & domains
-        discovered = edges.any(0) & ~reached
-        parents = jnp.where(discovered, jnp.argmax(edges, axis=0), parents)
-        reached |= discovered
-        occupied = assignment[:, None] == identities[None, :]
-        cards |= jnp.any(reached[None, :] & occupied, axis=1)
-        return cards, reached, parents
+    def expand(distance, current):
+        """Add the alternatives of cards reached at this distance.
 
-    _, reached, parents = jax.lax.fori_loop(0, count + 1, expand, initial)
-    return reached, parents
+        Args:
+            distance: Number of transfers from the new card.
+            current: Reachable identity word and first distances so far.
+
+        Returns:
+            Expanded identity word and updated card distances.
+        """
+        # Remember when each card was first reached. This lets us recover the
+        # same predecessor order without keeping a table for all 25 identities.
+        reached, first = current
+        discovered = ((assignment & reached) != 0) & (first == count)
+        reached |= provenance.union(jnp.where(discovered, domains, 0), 0)
+        return reached, jnp.where(discovered, distance, first)
+
+    return jax.lax.fori_loop(1, root + 1, expand, (domains[root], distances))
 
 
-def _replace_path(assignment, parents, endpoint):
+def _replace_path(assignment, domains, distances, endpoint, root):
     """Move cards along one discovered augmenting path.
 
     Args:
-        assignment: Existing identity assignment for every card slot.
-        parents: Predecessor cards returned by the shared path search.
-        endpoint: Available identity ending the path, or minus one.
+        assignment: Existing identity bits for all card slots.
+        domains: One word of available identities per card.
+        distances: First distance to each card from the new card.
+        endpoint: Available identity bit ending the path, or zero.
+        root: Index of the card being inserted.
 
     Returns:
         The updated assignment, unchanged when no endpoint exists.
     """
-    # A path visits at most every card; remaining iterations perform no writes.
-    def replace(_, current):
-        """Move one predecessor into the currently available identity."""
-        # Clamp inactive indices before gathering; their values are discarded.
-        chosen, identity = current
-        active = identity >= 0
-        card = jnp.maximum(parents[jnp.maximum(identity, 0)], 0)
-        previous = chosen[card]
-        chosen = chosen.at[card].set(jnp.where(active, identity, previous))
-        return chosen, jnp.where(active, previous, -1)
+    # A transfer always brings us closer to the new card. Its previous bit is
+    # zero, so once we reach it the remaining iterations leave the cards alone.
+    slots = jnp.arange(domains.size)
 
-    chosen, _ = jax.lax.fori_loop(
-        0, assignment.shape[0] + 1, replace, (assignment, endpoint)
-    )
+    def replace(_, current):
+        """Move the first predecessor into the available identity.
+
+        Args:
+            _: Unused step number.
+            current: Current assignment and the identity just freed.
+
+        Returns:
+            Updated assignment and the next identity to fill.
+        """
+        # Among cards that reach the identity equally early, the lowest slot
+        # wins. This preserves the original tie break and supplier evidence.
+        chosen, identity = current
+        eligible = (domains & identity) != 0
+        card = jnp.argmin(jnp.where(eligible, distances, domains.size))
+        previous = jnp.where(identity != 0, chosen[card], 0)
+        changed = (identity != 0) & (slots == card)
+        return jnp.where(changed, identity, chosen), previous
+
+    chosen, _ = jax.lax.fori_loop(0, root + 1, replace, (assignment, endpoint))
     return chosen
 
 
-def _assignment(domains, valid, capacity):
+def _available_bits(capacity, bits):
+    """Pack the identities with at least one available copy.
+
+    Args:
+        capacity: Remaining physical copies per identity.
+        bits: One bit for each of the 25 identities.
+
+    Returns:
+        A single word containing every available identity.
+    """
+    # A transfer consumes only one copy, even when several cards change hands.
+    return provenance.union(jnp.where(capacity > 0, bits, 0), 0)
+
+
+def _assignment(domains, valid, capacity, bits):
     """Fit the occupied card slots into the available physical copies.
 
     Args:
-        domains: Boolean identity permissions, with padding already excluded.
+        domains: Packed identity permissions, with padding already excluded.
         valid: Whether each fixed card slot is occupied.
         capacity: Available physical copies of each identity.
+        bits: One bit for each of the 25 identities.
 
     Returns:
-        One assignment and whether every occupied card could be fitted.
+        The assignment, remaining copies and feasibility of the whole frame.
     """
-    # One insertion per slot replaces any need to enumerate complete hands.
-    count = domains.shape[0]
-    identities = jnp.arange(IDENTITIES)
-    initial = (jnp.full(count, -1, dtype=jnp.int32), jnp.all(capacity >= 0))
+    # Every slot starts empty. Keep the remaining counts so we never have to
+    # recount all of the previous assignments when the next card arrives.
+    initial = (jnp.zeros_like(domains), capacity, jnp.all(capacity >= 0))
 
     def insert(root, current):
-        """Use one alternating path to fit the next original card slot."""
-        # Padding pays the same bounded body but cannot change the assignment.
-        assignment, feasible = current
-        reached, parents = _search(domains, assignment, root)
-        used = (assignment[:, None] == identities[None, :]).sum(0)
-        available = reached & (used < capacity)
-        endpoint = jnp.where(available.any(), jnp.argmax(available), -1)
-        chosen = _replace_path(assignment, parents, endpoint)
-        chosen = jnp.where(valid[root], chosen, assignment)
-        return chosen, feasible & (~valid[root] | available.any())
+        """Use one alternating path to fit the next card.
 
-    return jax.lax.fori_loop(0, count, insert, initial)
+        Args:
+            root: Card slot being inserted.
+            current: Assignment, remaining counts and feasibility so far.
+
+        Returns:
+            Assignment, counts and feasibility after this insertion.
+        """
+        # Keep the lowest reachable spare bit. The other transfers along this
+        # path exchange copies, so only this endpoint consumes a new one.
+        assignment, remaining, feasible = current
+        reached, distances = _reachable_identities(domains, assignment, root)
+        available = reached & _available_bits(remaining, bits)
+        endpoint = available & (jnp.uint32(0) - available)
+        chosen = _replace_path(assignment, domains, distances, endpoint, root)
+        remaining -= (bits == endpoint).astype(remaining.dtype)
+        return chosen, remaining, feasible & (~valid[root] | (endpoint != 0))
+
+    return jax.lax.fori_loop(0, domains.size, insert, initial)
 
 
-def _residual_reach(domains, assignment):
+def _residual_reach(domains, assignment, bits):
     """Prepare shared identity transfers for every supported-edge question.
 
     Args:
-        domains: Boolean identity permissions for every fixed card slot.
-        assignment: One completed physical assignment of those slots.
+        domains: Packed identity permissions for every card slot.
+        assignment: One chosen identity bit per card, or zero for an empty slot.
+        bits: One bit for each of the 25 identities.
 
     Returns:
-        Boolean identity-to-identity reachability through alternating transfers.
+        One word of reachable identities per starting identity.
     """
-    # Moving a card from its assigned identity creates one residual transfer.
-    selected = assignment[:, None] == jnp.arange(IDENTITIES)[None, :]
-    reach = jnp.any(selected[:, :, None] & domains[:, None, :], axis=0)
-    reach |= jnp.eye(IDENTITIES, dtype=jnp.bool_)
+    # Only an assigned card can pass an identity on. Use one pivot per slot
+    # and carry one word per card through the closure.
+    def allow_pivot(card, reach):
+        """Extend every transfer that can pass through this card.
 
-    def allow_pivot(pivot, current):
-        """Allow one identity to connect every already reachable pair."""
-        # The 25 pivots are identities, never combinations of card assignments.
-        return current | (current[:, pivot, None] & current[pivot, None, :])
+        Args:
+            card: Index of the next possible intermediate card.
+            reach: Identity words reachable through earlier cards.
 
-    return jax.lax.fori_loop(0, IDENTITIES, allow_pivot, reach)
+        Returns:
+            Identity words including transfers through this card.
+        """
+        # Empty slots have no assigned bit, so they cannot connect two paths.
+        connected = (reach & assignment[card]) != 0
+        return reach | jnp.where(connected, reach[card], 0)
+
+    reach = jax.lax.fori_loop(0, domains.size, allow_pivot, domains)
+
+    # An identity can stay put or move through any of its occupied copies.
+    owners = assignment[:, None] == bits[None, :]
+    return bits | provenance.union(jnp.where(owners, reach[:, None], 0), 0)
 
 
 def _graph(domains, valid, capacity):
-    """Prepare one matching and residual graph for either shared projection."""
+    """Prepare one matching and residual graph for either shared projection.
+
+    Args:
+        domains: Identity words for the original card slots.
+        valid: Flags for occupied card slots.
+        capacity: Available copies per identity.
+
+    Returns:
+        Identity bits, permitted domains, assignment, spare bits, reachability
+        and feasibility for the original frame.
+    """
     # Both physical support and collective useful evidence use the same graph.
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(IDENTITIES, dtype=jnp.uint32))
-    allowed = (domains[:, None] & bits[None, :]) != 0
-    allowed &= valid[:, None] & (capacity[None, :] > 0)
-    assignment, feasible = _assignment(allowed, valid, capacity)
-    reach = _residual_reach(allowed, assignment)
-    return bits, allowed, assignment, feasible, reach
+    allowed = jnp.where(valid, domains & _available_bits(capacity, bits), 0)
+    assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits)
+    reach = _residual_reach(allowed, assignment, bits)
+    return bits, allowed, assignment, _available_bits(remaining, bits), reach, feasible
 
 
 def support(domains, valid, capacity):
@@ -170,17 +222,11 @@ def support(domains, valid, capacity):
         Supported uint32 words and an explicit scalar feasibility flag. Padding
         and infeasible frames return zero words without asserting knowledge.
     """
-    # Unpack only this small frame, then answer every card from the same graph.
-    bits, allowed, assignment, feasible, reach = _graph(domains, valid, capacity)
-    occupied = assignment[:, None] == jnp.arange(IDENTITIES)[None, :]
-    spare = occupied.sum(0) < capacity
-
     # An edge is supported by an alternating cycle or a path to a spare copy.
-    reaches_spare = jnp.any(reach & spare[None, :], axis=1)
-    cycles = reach[:, jnp.maximum(assignment, 0)].T
-    supported = allowed & (cycles | reaches_spare[None, :]) & feasible
+    bits, allowed, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
+    supported = (reach[None, :] & (assignment[:, None] | spare)) != 0
     words = provenance.union(jnp.where(supported, bits[None, :], 0), axis=1)
-    return SupportResult(words, feasible)
+    return SupportResult(jnp.where(feasible, allowed & words, 0), feasible)
 
 
 def required(domains, valid, card_ids, dependencies):
@@ -197,11 +243,12 @@ def required(domains, valid, card_ids, dependencies):
     """
     # Useful copies have unit capacity; qualification remains the caller's rule.
     capacity = jnp.ones(IDENTITIES, jnp.int32)
-    bits, _, assignment, feasible, reach = _graph(domains, valid, capacity)
-    selected = (assignment[:, None] == jnp.arange(IDENTITIES)) & valid[:, None]
-    occupied = selected.any(0)
-    mandatory = occupied & ~jnp.any(reach & ~occupied[None, :], -1) & feasible
-    cohort = reach[:, jnp.maximum(assignment, 0)] & valid[None, :] & mandatory[:, None]
+    bits, _, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
+
+    # Every free identity reaches itself. A mandatory identity therefore has
+    # no route to a spare bit, and its cohort contains all reachable owners.
+    mandatory = ((reach & spare) == 0) & feasible
+    cohort = ((reach[:, None] & assignment[None, :]) != 0) & mandatory[:, None]
     original = provenance.card_bits(card_ids)
     members = provenance.union(jnp.where(cohort[..., None], original[None], 0), 1)
     proof = provenance.union(

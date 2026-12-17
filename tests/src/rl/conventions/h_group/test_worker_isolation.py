@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import workers
+from rl.conventions.h_group import jobs, work_counts, workers
 
 
 def _shift_original(cards, increment, enabled):
@@ -186,3 +186,67 @@ def test_original_requested_questions_keep_disabled_holes_in_their_own_games(
 
     result = jax.jit(partial(workers.map_jobs, answer))(values.reshape(-1), enabled.reshape(-1))
     np.testing.assert_array_equal(result.reshape((2, 5)).sum(axis=-1), expected)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("size", (129, 1024))
+def test_parallel_schedule_preserves_games_without_a_serial_scan(monkeypatch, size):
+    """Check the GPU schedule on partial queues and the full MaxEnt batch.
+
+    Args:
+        monkeypatch: Select the vectorized schedule on any test host.
+        size: Number of real games in this invocation.
+    """
+    # Distinct values at every position expose lost rows and reused padding.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    positions = jnp.arange(size)
+    cards = jnp.stack((positions, -positions), axis=-1)
+    enabled = positions % 7 == 3
+
+    def together(values, offsets, active):
+        """Apply a per-game shift before summing each game's two cards."""
+        # A five-player boundary expands five games per logical tile.
+        shifted = workers.map_jobs(_shift_original, values, offsets, active)
+        return workers.map_batches(
+            _sum_original_questions, shifted["cards"], offsets, width=5)
+
+    result = jax.jit(together)(cards, positions, enabled)
+    expected = 2 * positions * (1 + enabled.astype(jnp.int32))
+    np.testing.assert_array_equal(result["totals"], expected)
+    assert result["optional"] is None
+    graph = jax.make_jaxpr(together)(cards, positions, enabled)
+    assert all(eqn.primitive.name not in ("scan", "while") for eqn in graph.jaxpr.eqns)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("size", (129, 1024))
+def test_parallel_questions_keep_inactive_answers_and_count_work(monkeypatch, size):
+    """Check the empty, sparse and dense GPU question paths.
+
+    Args:
+        monkeypatch: Select the vectorized schedule on any test host.
+        size: Number of games in one question queue.
+    """
+    # Make even the final row observable, including partial worker tiles.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    positions = jnp.arange(size)
+    initial = -positions - 1
+
+    def evaluate(indices, enabled):
+        """Answer every row, so an inactive write would be visible."""
+        # Inactive answers deliberately differ from their original values.
+        assert enabled.shape == (size,)
+        work = work_counts.record(work_counts.empty(size), enabled, "selected", 5)
+        return positions[indices] + 10, work
+
+    run = jax.jit(partial(jobs._run_queue, width=5, initial=initial,
+                          evaluate=evaluate, record_work=True))
+    for active in (positions < 0, positions == size - 1, positions % 7 == 0, positions >= 0):
+        answers, work = run(active)
+        expected = jnp.where(active, positions + 10, initial)
+        np.testing.assert_array_equal(answers, expected)
+        counts = np.array([20, 34, 25])
+        np.testing.assert_array_equal(work.logical, np.asarray(active)[:, None] * counts)
+        inactive = int((~active).sum()) if active.any() else 0
+        np.testing.assert_array_equal(work.inactive, inactive * counts)
+        assert not np.asarray(work.worker_padding).any()

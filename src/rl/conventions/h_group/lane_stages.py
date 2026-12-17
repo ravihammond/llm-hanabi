@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, prompt_waits, record_geometry
+from . import duplicates, prompt_waits, record_geometry, workers
 
 FIVES = sum(1 << (5 * color + 4) for color in range(5))
 
@@ -139,6 +139,8 @@ def _prompt(
         positions.shape[0],
         visit,
         (initial, jnp.bool_(True), playable, jnp.bool_(True)),
+        # Keep the short, ordered window inside the enclosing GPU stage.
+        unroll=workers.parallel_tiles(),
     )
     # Any visible restriction either retains its singleton or makes possible
     # false. A failed lane cannot donate a domain, role or certificate.

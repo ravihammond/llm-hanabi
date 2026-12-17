@@ -3,11 +3,15 @@
 
 """Retain original clue groups without multiplying their interpretations."""
 
+import functools
+
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, prompt_waits
+from . import hsm_types, prompt_waits, workers
 from .game_topology import Topology
+
+_UNUSED_RECORD_ID = 255
 
 
 def _original_record_ids(alive, masks, roles, candidates, conditional, waits=None):
@@ -37,7 +41,7 @@ def _original_record_ids(alive, masks, roles, candidates, conditional, waits=Non
     same &= alive[..., :, None] & alive[..., None, :]
     labels = jnp.arange(hsm_types.MAX_PLAY_ROUTES, dtype=jnp.uint8)
 
-    return jnp.min(jnp.where(same, labels, jnp.uint8(255)), axis=-1)
+    return jnp.min(jnp.where(same, labels, jnp.uint8(_UNUSED_RECORD_ID)), axis=-1)
 
 
 def make_play_routes(identities, alive, stage_identity_masks, stage_roles,
@@ -103,10 +107,24 @@ def empty_play_routes(prefix):
     stages = lanes + (hsm_types.MAX_STAGES,)
     candidates = stages + (hsm_types.MAX_CANDIDATES,)
 
-    return make_play_routes(
-        jnp.full(lanes, -1, jnp.int8), jnp.zeros(lanes, jnp.bool_),
-        jnp.zeros(stages, jnp.uint32), jnp.zeros(stages, jnp.uint8),
-        jnp.full(candidates, -1, jnp.int8), jnp.zeros(stages, jnp.bool_))
+    # No route is alive and every candidate is padding. We already know the
+    # labels and membership bits without comparing any pairs of routes.
+    return hsm_types.PlayRoutes(
+        identities=jnp.full(lanes, -1, jnp.int8),
+        alive=jnp.zeros(lanes, jnp.bool_),
+        evidence_allowed=jnp.zeros(lanes, jnp.bool_),
+        retired=jnp.zeros(lanes, jnp.bool_),
+        record_ids=jnp.full(lanes, _UNUSED_RECORD_ID, jnp.uint8),
+        stage_identity_masks=jnp.zeros(stages, jnp.uint32),
+        stage_roles=jnp.zeros(stages, jnp.uint8),
+        candidate_ids=jnp.full(candidates, -1, jnp.int8),
+        candidate_enabled=jnp.zeros(stages, jnp.uint8),
+        cursor=jnp.zeros(stages, jnp.uint8),
+        done=jnp.zeros(stages, jnp.bool_),
+        conditional=jnp.zeros(stages, jnp.bool_),
+        stage_retired=jnp.zeros(stages, jnp.bool_),
+        fulfilled_by=jnp.full(stages, -1, jnp.int8),
+    )
 
 
 def make_save_routes(identities, kinds, alive):
@@ -188,27 +206,21 @@ def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
     )
 
 
-def _write_group(table, value, group_index, apply, group_axis):
+def _write_group(destination, table, value):
     """Write one original group per game while leaving inactive games intact.
 
     Args:
+        destination: One slot per game, optionally spanning all observers.
         table: Existing array whose first axis identifies games.
         value: One new value per game, with the group axis omitted.
-        group_index: Original clue ordinal [B], clipped before indexing.
-        apply: Boolean [B] atomic insertion flags.
-        group_axis: Axis occupied by the original group index.
 
     Returns:
         Updated array with precisely the accepted insertion lanes changed.
     """
-    # Move only the group axis; the observer and original touch order stay fixed.
-    rows = jnp.moveaxis(table, group_axis, 1)
-    games = jnp.arange(table.shape[0], dtype=jnp.int32)
-    active = apply.reshape((apply.shape[0],) + (1,) * (value.ndim - 1))
-    replacement = jnp.where(active, value, rows[games, group_index])
-    updated = rows.at[games, group_index].set(replacement)
-
-    return jnp.moveaxis(updated, 1, group_axis)
+    # Each game appears once in ascending order. Dropping out-of-range writes
+    # lets inactive games keep their rows without reading them back first.
+    return table.at[destination].set(
+        value, mode="drop", indices_are_sorted=True, unique_indices=True)
 
 
 def insert(state, plan, actual_clue):
@@ -227,69 +239,71 @@ def insert(state, plan, actual_clue):
     bank = state.clues
     overflow = actual_clue & (bank.count >= hsm_types.MAX_CLUES)
     apply = actual_clue & ~overflow
-    index = jnp.minimum(bank.count, hsm_types.MAX_CLUES - 1)
+    # Use the first slot past the bank to suppress every write for a skipped
+    # game. Both layouts use the same game and clue ordinal for every field.
+    games = jnp.arange(bank.count.shape[0], dtype=jnp.int32)
+    slot = jnp.where(apply, bank.count, hsm_types.MAX_CLUES)
+    write_shared = functools.partial(_write_group, (games, slot))
+    write_observed = functools.partial(_write_group, (games, slice(None), slot))
+
     shared = ("giver", "target", "kind", "value", "touched_card_ids")
     observed = ("focus_card_ids", "accepted", "touch_masks", "touch_belief_masks",
                 "touch_strength", "touch_dependencies", "side_reserved_masks",
                 "side_reserved_dependencies")
-    replacing = (apply[:, None] & plan.accepted & (plan.focus_masks != 0))
-    replaced = (replacing[..., None] & bank.accepted
-                & (bank.focus_card_ids == plan.focus_card_ids[..., None]))
+    # Only an inserted clue with a new meaning can supersede an earlier one.
+    focus_masks = plan.focus_masks
+    has_focus = apply[:, None] & (focus_masks != 0)
+    same_card = bank.focus_card_ids == plan.focus_card_ids[..., None]
+    replacing = has_focus & plan.accepted
+    replaced = replacing[..., None] & bank.accepted & same_card
     old_routes = bank.play_routes.replace(
         retired=bank.play_routes.retired | replaced[..., None])
     old_saves = bank.save_routes.replace(
         retired=bank.save_routes.retired | replaced[..., None])
     interpreted = plan.accepted if plan.interpreted is None else plan.interpreted
-    unresolved = (jnp.zeros_like(plan.focus_masks) if plan.unresolved_focus_masks is None
+    unresolved = (jnp.zeros_like(focus_masks) if plan.unresolved_focus_masks is None
                   else plan.unresolved_focus_masks)
-    # Receiver supersession has its own lifetime; it cannot retire trusted facts.
-    replacement = apply[:, None] & interpreted & (plan.focus_masks != 0)
-    prior = (bank.interpreted | bank.accepted) & (
-        bank.focus_card_ids == plan.focus_card_ids[..., None])
+
+    # A receiver can replace a belief while an earlier trusted fact survives.
+    replacement = has_focus & interpreted
+    prior = (bank.interpreted | bank.accepted) & same_card
     retired_beliefs = bank.belief_retired | (replacement[..., None] & prior)
-    updates = {name: _write_group(getattr(bank, name), getattr(plan, name),
-                                 index, apply, 1) for name in shared}
-    updates.update({name: _write_group(getattr(bank, name), getattr(plan, name),
-                                      index, apply, 2) for name in observed})
-    updates["interpreted"] = _write_group(bank.interpreted, interpreted, index, apply, 2)
-    updates["unresolved_focus_masks"] = _write_group(
-        bank.unresolved_focus_masks, unresolved, index, apply, 2)
-    updates["belief_retired"] = _write_group(
-        retired_beliefs, jnp.zeros_like(interpreted), index, apply, 2)
-    updates["play_routes"] = jax.tree.map(
-        lambda old, new: _write_group(old, new, index, apply, 2),
-        old_routes, plan.play_routes)
-    updates["save_routes"] = jax.tree.map(
-        lambda old, new: _write_group(old, new, index, apply, 2),
-        old_saves, plan.save_routes)
-    updates["prompt_waits"] = _write_waits(bank, plan, index, apply)
+
+    updates = {name: write_shared(getattr(bank, name), getattr(plan, name))
+               for name in shared}
+    updates.update({name: write_observed(getattr(bank, name), getattr(plan, name))
+                    for name in observed})
+    updates["interpreted"] = write_observed(bank.interpreted, interpreted)
+    updates["unresolved_focus_masks"] = write_observed(
+        bank.unresolved_focus_masks, unresolved)
+    updates["belief_retired"] = write_observed(
+        retired_beliefs, jnp.zeros_like(interpreted))
+    updates["play_routes"] = jax.tree.map(write_observed, old_routes, plan.play_routes)
+    updates["save_routes"] = jax.tree.map(write_observed, old_saves, plan.save_routes)
+    updates["prompt_waits"] = jax.tree.map(
+        write_observed, bank.prompt_waits, _incoming_waits(bank, plan))
     updates["count"] = bank.count + actual_clue.astype(jnp.int32)
 
     return state.replace(clues=bank.replace(**updates),
                          capacity_overflow=state.capacity_overflow | overflow)
 
 
-def _write_waits(bank, plan, index, apply):
-    """Keep each clue's outside suppliers beside its original response windows.
+def _incoming_waits(bank, plan):
+    """Supply an empty wait record when a clue omits outside suppliers.
 
     Args:
         bank: Existing original clue bank.
         plan: Incoming selected clue and its frozen wait evidence.
-        index: Original clue position per game.
-        apply: Games admitting this real clue.
 
     Returns:
-        Updated shared wait records, with legacy empty plans remaining empty.
+        The incoming wait evidence with the bank's observer and card axes.
     """
     # Native component premises can omit waits. They receive the same empty
     # packet as a clue with no independently established outside supplier.
-    incoming = plan.prompt_waits
-    if incoming is None:
-        incoming = prompt_waits.empty(
-            plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
-    return jax.tree.map(
-        lambda old, new: _write_group(old, new, index, apply, 2),
-        bank.prompt_waits, incoming)
+    if plan.prompt_waits is not None:
+        return plan.prompt_waits
+    return prompt_waits.empty(
+        plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
 
 
 def reset(bank, reset_mask, topology):
@@ -303,9 +317,6 @@ def reset(bank, reset_mask, topology):
     Returns:
         A bank with reset lanes empty and every continuing lane preserved.
     """
-    # Reset all fields together so no old stable-ID reference enters a new game.
-    fresh = empty(reset_mask.shape[0], topology)
-    return jax.tree.map(
-        lambda old, new: jnp.where(
-            reset_mask.reshape((reset_mask.shape[0],) + (1,) * (old.ndim - 1)),
-            new, old), bank, fresh)
+    # Every game starts with identical empty history. Broadcast one fresh bank
+    # across the reset lanes and keep all continuing games together.
+    return workers.select_lanes(reset_mask, empty(1, topology), bank)

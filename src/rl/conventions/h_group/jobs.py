@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
-from . import work_counts
+from . import work_counts, workers
 
 
 def _gather_games(tree, indices):
@@ -49,6 +49,48 @@ def _store_answers(answers, indices, tile_answers):
     return jax.tree.map(store, answers, tile_answers)
 
 
+def _run_queue(active, width, initial, evaluate, record_work):
+    """Schedule one independent question per eligible game.
+
+    Args:
+        active: Mask of games needing this calculation.
+        width: Number of games sharing one CPU workspace.
+        initial: Unchanged answers for games with no question.
+        evaluate: Shared calculation accepting game indices and an active mask.
+        record_work: Whether to retain the existing profiler counters.
+
+    Returns:
+        Answers and optional work counts in original game order.
+    """
+    # On GPU preserve the game axis directly. A scalar condition avoids the
+    # entire calculation when no game needs it, including late-game discards.
+    batch = active.size
+    work = work_counts.empty(batch) if record_work else None
+    if batch > 128 and workers.parallel_tiles():
+        def run_all():
+            """Use the original contiguous bank without gathering or scattering."""
+            # Inactive rows can do padded work but cannot change an answer.
+            answers, counts = evaluate(slice(None), active)
+            return workers.select_lanes(active, answers, initial), counts
+
+        return jax.lax.cond(jnp.any(active), run_all, lambda: (initial, work))
+
+    # CPU and small queues retain the compact schedule and its padding counts.
+    indices = jnp.nonzero(active, size=batch, fill_value=batch)[0]
+    indices = jnp.pad(indices, (0, (-batch) % width), constant_values=batch)
+    waves = (active.sum() + width - 1) // width
+
+    def run_tile(wave, carry):
+        """Gather one compact tile and restore its completed game answers."""
+        # Use the sentinel only as a dropped output destination.
+        answers, counts = carry
+        jobs = jax.lax.dynamic_slice_in_dim(indices, wave * width, width)
+        result, tile = evaluate(jnp.minimum(jobs, batch - 1), jobs < batch)
+        return _store_answers(answers, jobs, result), work_counts.scatter(counts, jobs, tile)
+
+    return jax.lax.fori_loop(0, waves, run_tile, (initial, work))
+
+
 def selected_clues(state, authority_state, action_ids, legal, topology, *, record_work=False):
     """Prepare original clue plans only for games whose selected move is a clue.
 
@@ -63,33 +105,23 @@ def selected_clues(state, authority_state, action_ids, legal, topology, *, recor
     Returns:
         One compact clue plan per game; other games have empty plans.
     """
-    # Job count is bounded by B. Different action branches never cause ordinary
-    # play lanes to pay for hypothetical clue matchings in a mixed batch.
+    # A clue needs the complete set of observer-owner pairs for its game.
     batch = action_ids.shape[0]
-    # A selected clue prepares every observer-owner pair within this tile.
     width = min(128 // (topology.num_players ** 2), batch)
     active = authority.decode_clue(
         state, authority_state, action_ids, legal, topology).active
-    indices = jnp.nonzero(active, size=batch, fill_value=batch)[0]
-    indices = jnp.pad(indices, (0, (-batch) % width), constant_values=batch)
-    waves = (active.sum() + width - 1) // width
     empty = clue_rules.empty_plan(batch, topology)
 
-    def run_tile(wave, carry):
-        """Evaluate one parallel wave of actual clue questions."""
-        # Invalid input rows are masked before evaluation and dropped on output.
-        answers, work = carry
-        jobs = jax.lax.dynamic_slice_in_dim(indices, wave * width, width)
-        safe = jnp.minimum(jobs, batch - 1)
+    def analyze(indices, enabled):
+        """Read each selected clue from its own original game."""
+        # Inactive lanes are excluded before the shared clue rule runs.
         result = clue_rules.analyze(
-            _gather_games(state, safe), _gather_games(authority_state, safe),
-            action_ids[safe], legal[safe] & (jobs < batch), topology)
-        tile = work_counts.empty(width) if record_work else None
-        tile = work_counts.record(tile, jobs < batch, "selected", topology.num_players)
-        return _store_answers(answers, jobs, result), work_counts.scatter(work, jobs, tile)
+            _gather_games(state, indices), _gather_games(authority_state, indices),
+            action_ids[indices], legal[indices] & enabled, topology)
+        work = work_counts.empty(enabled.size) if record_work else None
+        return result, work_counts.record(work, enabled, "selected", topology.num_players)
 
-    work = work_counts.empty(batch) if record_work else None
-    result, work = jax.lax.fori_loop(0, waves, run_tile, (empty, work))
+    result, work = _run_queue(active, width, empty, analyze, record_work)
     return (result, work) if record_work else result
 
 
@@ -369,24 +401,17 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     # Actor-only preparation expands each queued game into P owner scopes.
     batch = action_ids.shape[0]
     width = min(128 // topology.num_players, batch)
-    indices = jnp.nonzero(active, size=batch, fill_value=batch)[0]
-    indices = jnp.pad(indices, (0, (-batch) % width), constant_values=batch)
-    waves = (active.sum() + width - 1) // width
 
-    def run_tile(wave, carry):
-        """Gather one game tile once and scatter only its compact answers."""
-        # Padding reads a valid input game but owns no question or output row.
-        answers, work = carry
-        jobs = jax.lax.dynamic_slice_in_dim(indices, wave * width, width)
-        safe = jnp.minimum(jobs, batch - 1)
-        result, tile = _actor_questions(_gather_games(state, safe),
-            _gather_games(authority_state, safe), action_ids[safe], legal[safe],
-            needed[safe], possible[safe], requested[safe], jobs < batch,
-            _gather_games(initial, safe), topology, profile, record_work)
-        return _store_answers(answers, jobs, result), work_counts.scatter(work, jobs, tile)
+    def answer(indices, enabled):
+        """Share the actor context across this game's distinct questions."""
+        # Keep the same requested and legal masks in both device schedules.
+        return _actor_questions(
+            _gather_games(state, indices), _gather_games(authority_state, indices),
+            action_ids[indices], legal[indices], needed[indices], possible[indices],
+            requested[indices], enabled, _gather_games(initial, indices),
+            topology, profile, record_work)
 
-    work = work_counts.empty(batch) if record_work else None
-    result, work = jax.lax.fori_loop(0, waves, run_tile, (initial, work))
+    result, work = _run_queue(active, width, initial, answer, record_work)
     result = result._replace(available=result.available & needed,
         incomplete=result.incomplete & needed & ~result.available)
     return (result, work) if record_work else result

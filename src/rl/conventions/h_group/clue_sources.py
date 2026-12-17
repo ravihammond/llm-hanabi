@@ -6,7 +6,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, hsm_types, prompt_waits, provenance, record_geometry, support_lanes, support_rules
+from . import (
+    duplicates, hsm_types, prompt_waits, provenance, record_geometry,
+    support_lanes, support_rules, workers,
+)
 
 
 class SourceProofs(NamedTuple):
@@ -395,8 +398,10 @@ def _sparse_prompt_stage(
             *prompt_waits.stage(geometry, index),
         )
 
+    # The window has at most five candidates. Keep their original order while
+    # avoiding a separate GPU loop for each stage of each prior clue.
     selected, sources, dependency, _, _, playable = jax.lax.fori_loop(
-        0, positions.shape[0], attempt, initial
+        0, positions.shape[0], attempt, initial, unroll=workers.parallel_tiles()
     )
     consumed |= jnp.arange(cards.shape[0]) == selected
     window = provenance.union(jnp.where(valid[:, None], bits[positions], 0), 0)
