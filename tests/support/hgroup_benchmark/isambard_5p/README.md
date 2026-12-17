@@ -40,9 +40,14 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Training evidence reuse](724f38fd.csv) 724f38fd, 9536788 | 0.1106 s | 1.9262 s | 1.8156 s | 31.30 ms | 32.79 ms |
 | [Parallel owner proofs](ownerwave.csv) cd925554, 9537146 | 0.1103 s | 1.7351 s | 1.6248 s | 28.01 ms | 29.08 ms |
 | [Experimental JAX response reuse](wholeturn.csv) 9537184 | 0.1102 s | 1.6735 s | 1.5633 s | 26.95 ms | 27.53 ms |
+| [Response reuse](c4914e4f.csv) c4914e4f, 9537883 | 0.1106 s | 1.6856 s | 1.5750 s | 27.15 ms | 27.74 ms |
+| [Identity words](8012a1cd-events.csv) 8012a1cd, 9538132 | 0.1127 s | 1.6114 s | 1.4987 s | 25.84 ms | 26.35 ms |
+| [JAX Pallas supplier and touch proofs](fastwaves.csv) 9538447 | 0.1119 s | 1.2383 s | 1.1264 s | 19.42 ms | 20.02 ms |
+| [JAX Pallas ordered clues](chronochoice.csv) 9538467 | 0.1119 s | 1.1852 s | 1.0734 s | 18.51 ms | 18.98 ms |
 | [Experimental JAX with CUDA copy counting](copycuda.csv) 9536109 | 0.1127 s | 0.6181 s | 0.5054 s | 8.71 ms | 9.01 ms |
 | [Experimental CUDA matching and finalization](bothfinish.csv) 9536911 | 0.1108 s | 0.4737 s | 0.3630 s | 6.26 ms | 6.49 ms |
 | [Experimental CUDA connections](routecuda.csv) 9537681 | 0.1100 s | 0.4554 s | 0.3454 s | 5.96 ms | 6.14 ms |
+| [Experimental CUDA shared preparation](publishcuda-events.csv) 9538580 | 0.1104 s | 0.4109 s | 0.3005 s | 5.18 ms | 5.35 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -64,6 +69,19 @@ archive SHA-256 is
 Job 9537681 kept five candidate readings together through qualification.
 Its archive SHA-256 is
 `9083c46e21721edf410c9622bc8445fb9bc8ea38f94e3fadc2cbf0f479f039d2`.
+
+Job 9538467 uses JAX Pallas with the Triton backend. Each reader keeps
+up to eight adjustable card domains and their evidence through the ordered
+clues. The other games and readers run concurrently. Job 9538580 uses
+separate CUDA source. Both carried a compact training history and expanded
+the public fields for comparison. Each archive is stored under
+`runs/hsm-5p-optimization-20261217/` in the measurement workspace.
+The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
+
+| Run | Archive SHA-256 |
+| --- | --- |
+| chronochoice | `0394683450d2079460fe24cc13b5d08b8bf231def250e9a931ee8188aafec59b` |
+| publishcuda | `03d80a90ed6aa20df1737b63f5bfbd0a2c8c16067c531e9be3f8878b9af83a0b` |
 
 The [experiment table](trials.csv) includes slower trials. Each row reports
 one job. `mean_ms` covers all paired turns and `full_ms` covers turns with
@@ -103,7 +121,17 @@ Job 9537497 checked [parallel owner proofs](cd925554-holdout.csv) and
 averaged 29.20 ms. Job 9537716 checked [CUDA connections](routecuda-holdout.csv)
 and averaged 6.14 ms. Both matched every decision and state hash.
 
-JAX training may now carry 4.45 MiB of private evidence per 1,024 games.
+Independent deals added [28.29 ms with response reuse](c4914e4f-holdout.csv),
+[26.06 ms with identity words](8012a1cd-holdout.csv) and
+[5.15 ms with CUDA shared preparation](publishcuda-holdout.csv).
+All three matched every decision and state hash. Jobs 9537679 and 9537895
+tested identity words on the same first deals at 25.34 and 25.57 ms.
+
+JAX training at 8012a1cd carries 27.28 MiB of private evidence per 1,024
+games. This includes the original 4.45 MiB plus response information.
+The GPU calculates up to 96 alternate responses alongside real decisions.
+If these guesses are insufficient or disagree with the public outcome, the
+affected readers use the original calculation. All games still advance once.
 The 67 fields compared above cover the public HSM state. The new cache is
 checked through its effects on every subsequent decision and separately in
 the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_history.py).
@@ -111,15 +139,16 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 ## Cost of a training rollout
 
 Using the means for turns with **all games active**, 128 batched steps
-would take about 0.245 s plain or 3.97 s with the JAX tracker at cd925554.
-The experimental CUDA result implies 1.03 s tracked. The target would allow
+would take about 0.25 s plain or 3.62 s with the JAX tracker at 8012a1cd.
+Job 9538467 implies 2.68 s with JAX Pallas and job 9538580 implies 0.93 s
+with CUDA. The target would allow
 less than 0.128 s of extra work per 128 steps.
 
 The [training setup](../../../../src/rl/training/training_setup.py)
 rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
 batched turns. At these rates, collecting those rollouts on one GH200
-would take about 5.2 h plain, 84.1 h tracked in JAX or 21.8 h with the
-experimental kernels. These are linear extrapolations of synchronized
+would take about 5.3 h plain, 76.8 h tracked at 8012a1cd, 56.8 h with
+JAX Pallas or 19.7 h with CUDA. These are linear extrapolations of synchronized
 steps with one frozen policy. Training uses a compiled scan, resets games,
 changes policy and incurs optimization, evaluation and checkpoint costs.
 Use the [shaping readiness notes](readiness.md) to interpret the signals.
@@ -149,9 +178,17 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | e110214e | 9,470 | 12,568 | 243 | 161 |
 | 68cc97e2 | 9,210 | 12,283 | 254 | 174 |
 | [724f38fd](724f38fd-events.csv), job 9537178 | 7,397 | 9,752 | 233 | 154 |
+| [cd925554](cd925554-events.csv), job 9537533 | 7,042 | 8,760 | 249 | 171 |
+| [8012a1cd](8012a1cd-events.csv), job 9538132 | 5,236 | 7,583 | 202 | 153 |
 | CUDA job 9536109 | 1,209 | 1,311 | 138 | 108 |
 | CUDA job 9536911 | 857 | 935 | 136 | 113 |
 | CUDA job 9537681 | 418 | 438 | 70 | 57 |
+| [CUDA job 9538580](publishcuda-events.csv) | 212 | 223 | 40 | 26 |
+
+Job 9538132 would need about 649 total events at its mean cost, or 600
+at its most expensive per-event rate, including the 447 plain events.
+The fused CUDA example shows why an event budget alone cannot guarantee
+latency. It already averages 212 added events but takes 5.18 ms on average.
 
 ## What the algorithm spends time on
 
