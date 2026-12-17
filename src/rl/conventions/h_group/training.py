@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import game_topology, hsm_types, jobs, preview_history, semantic_model
-from . import response_preview
+from . import response_preview, storage
 
 
 @struct.dataclass
@@ -49,7 +49,8 @@ class HGroupTrainingState:
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
                 if players == 5:
-                    history = response_preview.empty(tracker)
+                    tracker = storage.trim(tracker)
+                    return _PackedTrainingState(authority, tracker, response_preview.empty(tracker))
                 else:
                     history = preview_history.empty(batch, players, hand)
         return cls(authority, tracker, history)
@@ -77,6 +78,40 @@ class HGroupTrainingState:
             update, history = semantic_model._step_selected(
                 *inputs, runtime.topology, history=history)
         return HGroupTrainingState(after, update.next_state, history), update
+
+
+@struct.dataclass
+class _PackedTrainingState:
+    """Keep the compact ledger private to five-player GPU training."""
+
+    env_state: Any
+    tracker: hsm_types.HSMState
+    history: response_preview.Boundary
+
+    @property
+    def hsm_state(self):
+        """Present every clue in the public tracker layout for inspection."""
+        # Training only reads verdicts, so the compiler can skip this expansion.
+        return storage.publish(self.tracker)
+
+    def advance(self, runtime, after, actions, legal, resets):
+        """Reuse the ordinary transition and publish the full tracker on demand.
+
+        Args:
+            runtime: Tracker that prepared this training batch.
+            after: Actual physical games after actions and resets.
+            actions: One selected action per game.
+            legal: Which selected actions were legal.
+            resets: Games whose physical authority was newly dealt.
+
+        Returns:
+            A private training carry and the public update with the same verdict.
+        """
+        # The history stays paired with the same private group coordinates.
+        before = HGroupTrainingState(self.env_state, self.tracker, self.history)
+        result, update = before.advance(runtime, after, actions, legal, resets)
+        current = _PackedTrainingState(after, result.hsm_state, result.history)
+        return current, update.replace(next_state=current.hsm_state)
 
 
 @dataclass(frozen=True)

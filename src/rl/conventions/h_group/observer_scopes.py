@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources, hsm_types, projection_batch, provenance, scope_records, workers
+from . import clue_sources, hsm_types, projection_batch, provenance, scope_records, storage, workers
 
 
 class ObserverBank(NamedTuple):
@@ -374,7 +374,7 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only,
         # geometry and both proof channels required by the packed reduction.
         if (workers.parallel_tiles() and shape[0] > 128 and shape[1:] == (5, 5, 20)
                 and visible_sources is not None and include_receivers
-                and bank.accepted.shape[-1] == 64
+                and (bank.accepted.shape[-1] == hsm_types.MAX_CLUES or storage.packed(bank))
                 and context.geometry is not None and context.geometry.program is not None):
             return projection_batch.project(context, bank, fields[-1], visible_sources)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in fields]

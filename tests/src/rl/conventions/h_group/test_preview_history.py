@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import knowledge, preview_history, response_preview, workers
+from rl.conventions.h_group import knowledge, preview_history, records, response_preview, storage, workers
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -142,6 +142,58 @@ def test_response_preview_requires_the_same_cursor_and_a_covered_game():
     np.testing.assert_array_equal(selected.support[:, 0, 0, 0], [15, 0, 0])
     expected = state.ready.support_masks.at[0, 0].set(31)
     np.testing.assert_array_equal(ready.support_masks, expected)
+
+
+@pytest.mark.jax
+def test_every_predecessor_round_trips_in_the_private_layout():
+    """Check every original colour, required rank and encodable predecessor."""
+    # For each required identity, cover the four lower ranks of every other
+    # colour both independently and all together. Include the absent stage.
+    identities = jnp.arange(25)
+    bits = jnp.uint32(1) << identities.astype(jnp.uint32)
+    permitted = (identities[:, None] // 5 != identities[None, :] // 5)
+    permitted &= identities[None, :] % 5 < 4
+    words = jnp.where(permitted, bits[None, :], 0)
+    words = jnp.concatenate((words, words.sum(1, keepdims=True)), axis=1)
+    masks = jnp.pad(bits, (0, 1))
+    words = jnp.pad(words, ((0, 1), (0, 0)))
+
+    packed = storage.encode(masks, words)
+    assert packed.dtype == jnp.uint16
+    np.testing.assert_array_equal(packed[:-1, -1], 65535)
+    np.testing.assert_array_equal(storage.decode(masks, packed), words)
+
+
+@pytest.mark.jax
+def test_packed_training_ledger_preserves_originals_and_reset_padding():
+    """Check that compact rows publish the ordinary tracker before and after reset."""
+    # Put a retained wait in the last reserved column of just one game.
+    # Both a shared and an observer-specific field must survive publication.
+    authority = scenario_support.arranged_authority(5, {})
+    games = jax.tree.map(lambda value: jnp.stack((value, value)), authority)
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(5))
+    initial = runtime.initialize(games)
+    bank = initial.clues
+    slot = storage.GROUPS - 1
+    key = 0, 4, slot, 2, 3
+    routes = bank.play_routes
+    masks = routes.stage_identity_masks.at[key].set(1 << 12)
+    waits = bank.prompt_waits
+    words = waits.required_masks.at[(*key, 3)].set((1 << 23) | 1)
+    bank = bank.replace(count=bank.count.at[0].set(storage.GROUPS),
+                        giver=bank.giver.at[0, slot].set(2),
+                        play_routes=routes.replace(stage_identity_masks=masks),
+                        prompt_waits=waits.replace(required_masks=words))
+    full = initial.replace(clues=bank)
+    private = storage.trim(full)
+    jax.tree.map(np.testing.assert_array_equal, storage.publish(private), full)
+
+    # Resetting the other game must leave that wait intact. Then clear both.
+
+    for reset, expected in (([False, True], full), ([True, True], initial)):
+        cleared = records.reset(private.clues, jnp.asarray(reset), runtime.topology)
+        published = storage.publish(private.replace(clues=cleared))
+        jax.tree.map(np.testing.assert_array_equal, published, expected)
 
 
 def test_adapter_retains_original_positional_selected_call():

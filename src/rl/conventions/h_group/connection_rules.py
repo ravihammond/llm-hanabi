@@ -1199,6 +1199,25 @@ def _build_observer(saved_masks, *values):
 
     lanes, delayed = _lower_fallback(facts, lanes)
     lanes, unsafe, completed = _admit_safe_routes(facts, lanes, bits)
+    return _qualify(facts, lanes, saved_masks, bits, unsafe, completed, delayed)
+
+
+def _qualify(facts, lanes, saved_masks, bits, unsafe, completed, delayed):
+    """Finish admitted routes with the existing cross-reading qualification.
+
+    Args:
+        facts: Current clue and observer evidence.
+        lanes: Original admitted route geometry and permission fields.
+        saved_masks: Independent Save meanings.
+        bits: Original focus identity bits in ascending order.
+        unsafe: Original failed proposal evidence.
+        completed: Routes satisfying the complete-stack exemption.
+        delayed: Shared lower-focus readings awaiting qualification.
+
+    Returns:
+        Final lanes, recognized, unsafe, completed, unresolved and established masks.
+    """
+    # No delayed fallback may enter until its original source survives.
     lanes = connection_qualification.qualify(facts, lanes, saved_masks)
     lanes = _attach_delayed_fallback(lanes, delayed)
     evidence = lanes.valid & lanes.evidence_allowed
@@ -1232,7 +1251,15 @@ def build(inputs, saved_masks=None):
     if saved_masks is None:
         saved_masks = jnp.zeros(shape, jnp.uint32)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in inputs]
-    result = workers.map_jobs(_build_observer, saved_masks.reshape(-1), *queued)
+    # The compiled lanes use five named readers and four cards per hand.
+    # A prospective clue can also ask for just its giver's interpretation.
+    if (workers.parallel_tiles() and shape[0] > 128 and shape[1] in (1, 5)
+            and inputs.cards.shape[-1] == 20 and inputs.required.shape[-1] == 5):
+        from . import meaning_kernel
+
+        result = meaning_kernel.build(Inputs(*queued), saved_masks.reshape(-1))
+    else:
+        result = workers.map_jobs(_build_observer, saved_masks.reshape(-1), *queued)
 
     def restore(value):
         """Restore the original game and observer coordinates after the tile."""

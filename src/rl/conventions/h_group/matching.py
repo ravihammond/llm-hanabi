@@ -27,6 +27,26 @@ class RequiredResult(NamedTuple):
     feasible: jax.Array
 
 
+def _reduction(width):
+    """Combine identity or proof bits using the active device reduction."""
+    # CPU JAX already supplies a general reduction. Inside the GPU program
+    # the same unsigned OR operates directly on the warp's register rows.
+    if width > IDENTITIES:
+        from . import matching_kernel
+        return matching_kernel.union
+    return provenance.union
+
+
+def _card(values, slot):
+    """Read one scalar from the current assignment or domain vector."""
+    # A Pallas register array has no dynamic indexing operation. Exactly one
+    # row contributes to this sum, including when the selected word is zero.
+    if workers.parallel_tiles():
+        selected = jnp.arange(values.size) == slot
+        return jnp.sum(jnp.where(selected, values, 0), dtype=values.dtype)
+    return values[slot]
+
+
 def _card_steps(start, stop, step, initial):
     """Trace fixed card steps on GPU and reuse the loop body on CPU.
 
@@ -49,12 +69,13 @@ def _card_steps(start, stop, step, initial):
     return jax.lax.fori_loop(start, stop, step, initial)
 
 
-def _reachable_identities(domains, assignment, root):
+def _reachable_identities(domains, assignment, root, combine):
     """Find the identities reachable from the next card through earlier cards.
 
     Args:
         domains: One word of available identities per card.
         assignment: One chosen identity bit per card, or zero for an empty slot.
+        combine: Native bitwise union for this register or array layout.
         root: Index of the next card to fit.
 
     Returns:
@@ -79,10 +100,10 @@ def _reachable_identities(domains, assignment, root):
         # same predecessor order without keeping a table for all 25 identities.
         reached, first = current
         discovered = ((assignment & reached) != 0) & (first == count)
-        reached |= provenance.union(jnp.where(discovered, domains, 0), 0)
+        reached |= combine(jnp.where(discovered, domains, 0), 0)
         return reached, jnp.where(discovered, distance, first)
 
-    return _card_steps(1, root + 1, expand, (domains[root], distances))
+    return _card_steps(1, root + 1, expand, (_card(domains, root), distances))
 
 
 def _replace_path(assignment, domains, distances, endpoint, root):
@@ -117,7 +138,7 @@ def _replace_path(assignment, domains, distances, endpoint, root):
         chosen, identity = current
         eligible = (domains & identity) != 0
         card = jnp.argmin(jnp.where(eligible, distances, domains.size))
-        previous = jnp.where(identity != 0, chosen[card], 0)
+        previous = jnp.where(identity != 0, _card(chosen, card), 0)
         changed = (identity != 0) & (slots == card)
         return jnp.where(changed, identity, chosen), previous
 
@@ -136,10 +157,10 @@ def _available_bits(capacity, bits):
         A single word containing every available identity.
     """
     # A transfer consumes only one copy, even when several cards change hands.
-    return provenance.union(jnp.where(capacity > 0, bits, 0), 0)
+    return _reduction(bits.size)(jnp.where(capacity > 0, bits, 0), 0)
 
 
-def _assignment(domains, valid, capacity, bits):
+def _assignment(domains, valid, capacity, bits, cards=None):
     """Fit the occupied card slots into the available physical copies.
 
     Args:
@@ -147,13 +168,15 @@ def _assignment(domains, valid, capacity, bits):
         valid: Whether each fixed card slot is occupied.
         capacity: Available physical copies of each identity.
         bits: One bit for each of the 25 identities.
+        cards: Number of original card slots before any register padding.
 
     Returns:
         The assignment, remaining copies and feasibility of the whole frame.
     """
     # Every slot starts empty. Keep the remaining counts so we never have to
     # recount all of the previous assignments when the next card arrives.
-    initial = (jnp.zeros_like(domains), capacity, jnp.all(capacity >= 0))
+    cards = domains.size if cards is None else cards
+    initial = (jnp.zeros_like(domains), capacity, jnp.min(capacity) >= 0)
 
     def insert(root, current):
         """Use one alternating path to fit the next card.
@@ -168,23 +191,25 @@ def _assignment(domains, valid, capacity, bits):
         # Keep the lowest reachable spare bit. The other transfers along this
         # path exchange copies, so only this endpoint consumes a new one.
         assignment, remaining, feasible = current
-        reached, distances = _reachable_identities(domains, assignment, root)
+        reached, distances = _reachable_identities(domains, assignment, root, _reduction(bits.size))
         available = reached & _available_bits(remaining, bits)
         endpoint = available & (jnp.uint32(0) - available)
         chosen = _replace_path(assignment, domains, distances, endpoint, root)
         remaining -= (bits == endpoint).astype(remaining.dtype)
-        return chosen, remaining, feasible & (~valid[root] | (endpoint != 0))
+        empty = _card(valid.astype(jnp.int32), root) == 0
+        return chosen, remaining, feasible & (empty | (endpoint != 0))
 
-    return _card_steps(0, domains.size, insert, initial)
+    return _card_steps(0, cards, insert, initial)
 
 
-def _residual_reach(domains, assignment, bits):
+def _residual_reach(domains, assignment, bits, cards):
     """Prepare shared identity transfers for every supported-edge question.
 
     Args:
         domains: Packed identity permissions for every card slot.
         assignment: One chosen identity bit per card, or zero for an empty slot.
         bits: One bit for each of the 25 identities.
+        cards: Number of original card slots before any register padding.
 
     Returns:
         One word of reachable identities per starting identity.
@@ -202,14 +227,14 @@ def _residual_reach(domains, assignment, bits):
             Identity words including transfers through this card.
         """
         # Empty slots have no assigned bit, so they cannot connect two paths.
-        connected = (reach & assignment[card]) != 0
-        return reach | jnp.where(connected, reach[card], 0)
+        connected = (reach & _card(assignment, card)) != 0
+        return reach | jnp.where(connected, _card(reach, card), 0)
 
-    reach = _card_steps(0, domains.size, allow_pivot, domains)
+    reach = _card_steps(0, cards, allow_pivot, domains)
 
     # An identity can stay put or move through any of its occupied copies.
     owners = assignment[:, None] == bits[None, :]
-    return bits | provenance.union(jnp.where(owners, reach[:, None], 0), 0)
+    return bits | _reduction(bits.size)(jnp.where(owners, reach[:, None], 0), 0)
 
 
 def _connections(words, occupied, origin):
@@ -303,29 +328,29 @@ def _word_assignment(allowed, valid, capacity, bits):
     return jnp.stack(assigned), supply[0], feasible
 
 
-def _graph(domains, valid, capacity):
+def _graph(domains, valid, capacity, cards):
     """Prepare one matching and residual graph for either shared projection.
 
     Args:
         domains: Identity words for the original card slots.
         valid: Flags for occupied card slots.
         capacity: Available copies per identity.
+        cards: Number of original card slots before any register padding.
 
     Returns:
         Identity bits, permitted domains, assignment, spare bits, reachability
         and feasibility for the original frame.
     """
     # Both physical support and collective useful evidence use the same graph.
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(IDENTITIES, dtype=jnp.uint32))
+    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(capacity.size, dtype=jnp.uint32))
     allowed = jnp.where(valid, domains & _available_bits(capacity, bits), 0)
-    # Independent GPU frames can keep each card and its predecessor word
-    # in registers. The same residual graph serves both projections.
-    if workers.parallel_tiles() and 0 < domains.size <= 10:
+    if workers.parallel_tiles() and bits.size == IDENTITIES and 0 < cards <= 10:
+        # Standard unpadded JAX still uses the register-word assignment.
         assignment, spare, feasible = _word_assignment(allowed, valid, capacity, bits)
     else:
-        assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits)
+        assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits, cards)
         spare = _available_bits(remaining, bits)
-    reach = _residual_reach(allowed, assignment, bits)
+    reach = _residual_reach(allowed, assignment, bits, cards)
     return bits, allowed, assignment, spare, reach, feasible
 
 
@@ -341,11 +366,23 @@ def support(domains, valid, capacity):
         Supported uint32 words and an explicit scalar feasibility flag. Padding
         and infeasible frames return zero words without asserting knowledge.
     """
-    # An edge is supported by an alternating cycle or a path to a spare copy.
-    bits, allowed, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
-    supported = (reach[None, :] & (assignment[:, None] | spare)) != 0
-    words = provenance.union(jnp.where(supported, bits[None, :], 0), axis=1)
-    return SupportResult(jnp.where(feasible, allowed & words, 0), feasible)
+    # Only the original slots can consume a physical copy.
+    cards = domains.size
+
+    def supported_edges(words, occupied, copies):
+        """Mark edges supported by an alternating cycle or a path to a spare."""
+        # The same assignment supplies every card's supported identities.
+        bits, allowed, assigned, spare, reach, feasible = _graph(words, occupied, copies, cards)
+        supported = (reach[None, :] & (assigned[:, None] | spare)) != 0
+        masks = _reduction(bits.size)(jnp.where(supported, bits[None, :], 0), axis=1)
+        return SupportResult(jnp.where(feasible, allowed & masks, 0), feasible)
+
+    if workers.parallel_tiles() and cards in (4, 8):
+        from . import matching_kernel
+        output = SupportResult(jax.ShapeDtypeStruct((cards,), jnp.uint32),
+                               jax.ShapeDtypeStruct((), jnp.bool_))
+        return matching_kernel.launch(supported_edges, output, domains, valid, capacity)
+    return supported_edges(domains, valid, capacity)
 
 
 def required(domains, valid, card_ids, dependencies):
@@ -360,17 +397,31 @@ def required(domains, valid, card_ids, dependencies):
     Returns:
         Required identity word, cohorts and evidence [25, 2], and feasibility.
     """
-    # Useful copies have unit capacity; qualification remains the caller's rule.
-    capacity = jnp.ones(IDENTITIES, jnp.int32)
-    bits, _, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
+    # Useful copies have unit capacity. Extra GPU register lanes have none.
+    cards = domains.size
+    width = 32 if workers.parallel_tiles() and cards in (4, 8) else IDENTITIES
 
-    # Every free identity reaches itself. A mandatory identity therefore has
-    # no route to a spare bit, and its cohort contains all reachable owners.
-    mandatory = ((reach & spare) == 0) & feasible
-    cohort = ((reach[:, None] & assignment[None, :]) != 0) & mandatory[:, None]
-    original = provenance.card_bits(card_ids)
-    members = provenance.union(jnp.where(cohort[..., None], original[None], 0), 1)
-    proof = provenance.union(
-        jnp.where(cohort[..., None], (dependencies | original)[None], 0), 1)
-    return RequiredResult(provenance.union(jnp.where(mandatory, bits, 0), 0),
-                          members, proof, feasible)
+    def required_sources(words, occupied, ids, evidence):
+        """Read every mandatory identity and its original-card cohort."""
+        # Every free identity reaches itself. A mandatory identity therefore
+        # has no route to a spare bit and keeps all reachable owners.
+        present = jnp.arange(width) < IDENTITIES
+        capacity = present.astype(jnp.int32)
+        bits, _, assignment, spare, reach, feasible = _graph(words, occupied, capacity, cards)
+        mandatory = ((reach & spare) == 0) & feasible & present
+        cohort = ((reach[:, None] & assignment[None, :]) != 0) & mandatory[:, None]
+        original = provenance.card_bits(ids)
+        combine = _reduction(width)
+        members = combine(jnp.where(cohort[..., None], original[None], 0), 1)
+        proof = combine(jnp.where(cohort[..., None], (evidence | original)[None], 0), 1)
+        return RequiredResult(combine(jnp.where(mandatory, bits, 0), 0),
+                              members, proof, feasible)
+
+    if width > IDENTITIES:
+        from . import matching_kernel
+        packet = jax.ShapeDtypeStruct((IDENTITIES, 2), jnp.uint32)
+        output = RequiredResult(jax.ShapeDtypeStruct((), jnp.uint32), packet,
+                                packet, jax.ShapeDtypeStruct((), jnp.bool_))
+        return matching_kernel.launch(required_sources, output, domains, valid,
+                                      card_ids, dependencies)
+    return required_sources(domains, valid, card_ids, dependencies)

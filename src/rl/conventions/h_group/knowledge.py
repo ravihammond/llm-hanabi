@@ -33,6 +33,7 @@ from . import (
     scope_records,
     scope_recovery,
     scope_wave,
+    storage,
 )
 
 
@@ -173,6 +174,16 @@ def _base_facts(state, observer_ids, geometry=None):
         jnp.zeros((batch, observers), jnp.bool_),
     )
     clues = state.clues
+    bits = provenance.card_bits(cards)
+    present_bits = provenance.union(bits, -2)
+    if geometry is not None:
+        retained = observer_scopes.live_relations(geometry, clues, observer_ids, present_bits)
+        base = base._replace(retained=retained)
+        if storage.packed(clues) and cards.shape[-1] == 20:
+            from . import unary_kernel
+            return unary_kernel.apply(base, cards, bits, observer_ids, clues)
+
+    # Standalone and uncompressed records keep their original per-group view.
     fields = [
         clues.accepted,
         clues.focus_card_ids,
@@ -185,11 +196,6 @@ def _base_facts(state, observer_ids, geometry=None):
     ]
     rows = [jnp.moveaxis(value[games, observer_ids], 2, 0) for value in fields]
     rows.insert(4, jnp.moveaxis(clues.touched_card_ids, 1, 0))
-    bits = provenance.card_bits(cards)
-    present_bits = provenance.union(bits, -2)
-    if geometry is not None:
-        retained = observer_scopes.live_relations(geometry, clues, observer_ids, present_bits)
-        base = base._replace(retained=retained)
 
     def add(index, current):
         """Retain one original group's independent unary consequences.
@@ -940,6 +946,24 @@ def validate_context(context):
     return scope_recovery.validate(context)
 
 
+def packed_rounds(bank, geometry):
+    """Check that each GPU program can read all five physical observers.
+
+    Args:
+        bank: Ledger containing the original games, before candidate gathering.
+        geometry: Prepared positions and rule inputs for those same games.
+
+    Returns:
+        Whether the complete five-player GPU layout is available.
+    """
+    # Actor-only geometry can carry a single local column. The shared GPU
+    # kernels address all five columns by the observer's actual seat.
+    return (storage.packed(bank) and scope_wave.enabled(bank, geometry)
+            and geometry.focus_position.shape == bank.accepted.shape
+            and geometry.routes.positions.shape[-3:] == (5, 4, 4)
+            and geometry.waits is not None and geometry.routes.wait_masks is not None)
+
+
 def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
                       physical_valid, needed=None):
     """Advance all four rounds while preserving each original SELF result.
@@ -959,16 +983,23 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     """
     # Every round has the same observer and owner layout. Build the import
     # indices and the original count certificates once for the entire scan.
-    games, _, _ = jnp.indices(support.shape[:-1])
-    observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
     own_index, foreign = scope_indices(observer_ids, support.shape[2])
     own_inputs = select_inputs(inputs, own_index)
     imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
+    bank = state.clues
+    if needed is None and support.shape[1:] == (5, 5, 20) and packed_rounds(bank, geometry):
+        from . import round_kernel
+        current, stages, ordinary_sources = round_kernel.advance(
+            inputs, geometry, support, proof, physical_valid, bank, own_index, foreign, imports)
+        return current, stages, ordinary_sources, imports
+
+    # Partial preparations must preserve each unrequested owner's old facts.
+    games, _, _ = jnp.indices(support.shape[:-1])
+    observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
     ordinary_sources = self_count_sources(own_inputs)
     foreign_sources = select_inputs(
         ordinary_sources, (slice(None), slice(None), None))
 
-    bank = state.clues
     initial = (support, proof, empty_sources(support.shape),
                jnp.zeros(support.shape[:-1], bool))
     active = jnp.ones_like(initial[3]) if needed is None else needed

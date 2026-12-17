@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, prompt_waits, provenance, record_program, workers
+from . import hsm_types, prompt_waits, provenance, record_program, storage, workers
 
 
 FOCUS_FALLBACK_FLAG = 1 << 7
@@ -406,6 +406,8 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     if waits is not None:
         prepared_waits = prompt_waits.prepare(waits, cards, lookup)
         wait_masks = waits.required_masks[..., :candidate_limit]
+        if wait_masks.dtype == jnp.uint16:
+            wait_masks = storage.decode(routes.stage_identity_masks, wait_masks)
         readers |= provenance.union(waits.source_proof, axis=0)
     return GroupGeometry(
         RouteGeometry(positions, flags, wait_masks,
@@ -550,6 +552,9 @@ def prepare(state, observer_ids):
     # P-2 intervening seats plus the focus. For P5/H4 the largest window is4.
     candidate_limit = 4 if (players, hand) == (5, 4) else 5
     cards = state.hand_card_ids.reshape((batch, -1))
+    if storage.packed(state.clues):
+        from . import index_kernel
+        return index_kernel.prepare(state, observer_ids, cards)
     games = jnp.broadcast_to(jnp.arange(batch)[:, None], observer_ids.shape)
 
     def observer(game, seat):

@@ -9,7 +9,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import authority, card_rules, hsm_types, literal, provenance, record_geometry, workers
+from . import authority, card_rules, hsm_types, literal, provenance, record_geometry, storage, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -318,7 +318,7 @@ def _current_window(routes, first):
         stage_retired=read(routes.stage_retired), fulfilled_by=read(routes.fulfilled_by))
 
 
-def _clue_progress(routes, focus, lookup, event, usable):
+def _clue_progress(routes, focus, lookup, event, usable, *, capture=False):
     """Advance only the window a prospective clue can actually pass.
 
     Args:
@@ -327,19 +327,24 @@ def _clue_progress(routes, focus, lookup, event, usable):
         lookup: Current card membership and frozen observer readiness.
         event: Prospective clue with no public play or revealed identity.
         usable: Whether this observer and actor retain convention evidence.
+        capture: Include the hand positions that would block this pass.
 
     Returns:
-        Original lane survival and the cursor of every original stage.
+        Original lane survival, response cursors and optional blocking slots.
     """
     # A clue cannot complete a later rank or reveal a played card. The only
     # possible changes are a missed current Finesse and a conditional pass.
     _, first, current = _pending_stage(routes)
     selected = _current_window(routes, first)
-    progress = _advance_routes(selected, focus, lookup, event, usable, None)
-    return progress.alive, jnp.where(current, progress.cursor, routes.cursor)
+    progress = _advance_routes(selected, focus, lookup, event, usable, None, capture=capture)
+    if capture:
+        progress, blockers = progress
+    cursor = jnp.where(current, progress.cursor, routes.cursor)
+    return (progress.alive, cursor, blockers) if capture else (progress.alive, cursor)
 
 
-def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refusal):
+def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refusal,
+                    *, capture=False):
     """Advance all independent original lanes from the same frozen response.
 
     Args:
@@ -349,9 +354,10 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
         event: Public response, with no identity for a prospective clue pass.
         allow_nonresponse: Trusted actual action or assumed prospective clue.
         allow_refusal: Actual refusal flags per group, or None for a clue preview.
+        capture: Save readiness gates for a prospective pass before preparation.
 
     Returns:
-        Changed compatibility and stage progress, retaining original geometry.
+        Original response progress and, when requested, its blocking slots.
     """
     # Freeze the original current stage; answering one rank cannot create a
     # second response opportunity during the same selected action.
@@ -402,11 +408,18 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
     refuted = missed | (prompt & ~prefix) | finesse | (passing & (cursor == length))
     # Public completion alone does not disprove the original identity relation.
     # The caller separately applies any demonstrated conflicting response.
-    return ResponseProgress(routes.alive & ~jnp.any(refuted, axis=-1),
-                             cursor, routes.done | matches,
-                             jnp.where(matches, event.card_id, routes.fulfilled_by)
-                             .astype(routes.fulfilled_by.dtype),
-                             routes.candidate_enabled)
+    fulfilled = jnp.where(matches, event.card_id, routes.fulfilled_by)
+    progress = ResponseProgress(
+        routes.alive & ~jnp.any(refuted, axis=-1), cursor, routes.done | matches,
+        fulfilled.astype(routes.fulfilled_by.dtype), routes.candidate_enabled)
+    if not capture:
+        return progress
+
+    # A conditional pass checks only its own slot. A tentative Finesse also
+    # waits for every later slot, exactly the suffix represented by -bit.
+    bit = jnp.uint8(1) << jnp.maximum(first.slot, 0).astype(jnp.uint8)
+    guards = jnp.where(missed, -bit, jnp.where(passing, bit, 0))
+    return progress, provenance.union(guards, -1)
 
 
 def _possible_count_exhaustion(state, before, game, observer, actor, blockers):
@@ -928,9 +941,9 @@ def _establish_deferred(state, before, game, observer, routes, lookup,
 
 # A clue preview has no successful play to explain. Keep that fact static so
 # its observer jobs can skip all play-specific fields in the original bank.
-@partial(jax.jit, static_argnames=("hypothetical",))
+@partial(jax.jit, static_argnames=("hypothetical", "capture"))
 def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False,
-                       actual_complete=False):
+                       actual_complete=False, capture=False):
     """Run independent observer response jobs in bounded worker tiles.
 
     Args:
@@ -940,9 +953,10 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         trusted_follow: Frozen actual actor Follow flags, false for clue passes.
         hypothetical: Assume a candidate clue follows while preparing its context.
         actual_complete: Frozen resolved verdict flags, false for prospective passes.
+        capture: Return blocking hand slots for a prospective boundary pass.
 
     Returns:
-        State with changed original response progress and unchanged cached facts.
+        State with changed original response progress and optional blockers.
     """
     # Each job owns one observer's small local bank. The lookup avoids a dense
     # comparison between every candidate and every card in the game.
@@ -962,7 +976,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
             observer: Actual observer seat whose original records are being read.
 
         Returns:
-            Changed Play fields, plus compatible Save flags for actual events.
+            Updated Play fields with Save flags or prospective blocking slots.
         """
         # Only readiness has an observer axis; membership and literals are public.
         routes = jax.tree.map(lambda value: value[game, observer], state.clues.play_routes)
@@ -979,8 +993,8 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         if hypothetical:
             # A pass can close a route or move its cursor. Every other field
             # stays in the original bank, including completions and Save claims.
-            alive, cursor = _clue_progress(routes, focus, facts, selected, usable)
-            return {"alive": alive, "cursor": cursor}, None
+            result = _clue_progress(routes, focus, facts, selected, usable, capture=capture)
+            return {"alive": result[0], "cursor": result[1]}, result[2] if capture else None
 
         # Only a trusted play can distinguish explanations or defer a supplier.
         saves = jax.tree.map(lambda value: value[game, observer], state.clues.save_routes)
@@ -1006,18 +1020,18 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
             progress.candidate_enabled))
         return progress._asdict(), saves.alive
 
-    updates, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
+    updates, extra = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
     fields = {name: value.reshape((batch, players) + value.shape[1:])
               for name, value in updates.items()}
     routes = state.clues.play_routes.replace(**fields)
     saves = state.clues.save_routes
-    if save_alive is not None:
-        saves = saves.replace(alive=save_alive.reshape(saves.alive.shape))
+    if extra is not None and not capture:
+        saves = saves.replace(alive=extra.reshape(saves.alive.shape))
+    result = state.replace(clues=state.clues.replace(play_routes=routes, save_routes=saves))
+    return (result, extra.reshape(routes.alive.shape)) if capture else result
 
-    return state.replace(clues=state.clues.replace(play_routes=routes, save_routes=saves))
 
-
-def pass_clue_response(state, authority_state, active, topology):
+def pass_clue_response(state, authority_state, active, topology, *, capture=False):
     """Prepare the one shared old-record bank after a prospective clue pass.
 
     Args:
@@ -1025,10 +1039,10 @@ def pass_clue_response(state, authority_state, active, topology):
         authority_state: Original public boundary before any candidate clue.
         active: Games with an actual prospective clue question [B].
         topology: Standard game geometry, shared with the actual event caller.
+        capture: Include readiness blockers while preparing a training boundary.
 
     Returns:
-        New original-record bank. The caller prepares its prospective facts once
-        before applying candidate-specific literals; ready still holds old facts.
+        New original-record bank and optional hand slots that can veto the pass.
     """
     # Every clue passes the same response without revealing or removing a card.
     del topology
@@ -1038,7 +1052,13 @@ def pass_clue_response(state, authority_state, active, topology):
     event = ResponseEvent(actor, absent, absent, false, false,
                            active & ~authority_state.terminal)
 
-    return _advance_responses(state, authority_state, event, false, hypothetical=True)
+    if storage.packed(state.clues):
+        from . import response_kernel
+
+        lookup = _response_lookup(state, authority_state, actor)
+        return response_kernel.passed(state, lookup, event, capture)
+    return _advance_responses(
+        state, authority_state, event, false, hypothetical=True, capture=capture)
 
 
 def _retire_focus_roles(routes, departed, identity, dead):
@@ -1089,14 +1109,20 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
     is_play = event.active & (action_ids >= topology.hand_size)
     response = ResponseEvent(event.actor, event.card_id, event.identity,
                               event.successful, is_play, actual)
+    # Only real legal events may retire a duty using the resulting board.
+    dead = jnp.where(actual, card_rules.dead_mask(after), jnp.uint32(0))
+    if storage.packed(state.clues):
+        from . import response_kernel
+
+        lookup = _response_lookup(state, before, event.actor)
+        return response_kernel.advance(
+            state, before, lookup, response, trusted_follow, response_complete,
+            event.active, dead)
     state = _advance_responses(state, before, response, trusted_follow,
                                actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes
     departed = event.active[:, None, None] & (bank.focus_card_ids
                                               == event.card_id[:, None, None])
-    # A publicly dead rank ends its role, not the original identity restriction.
-    # Only actual legal events can borrow the supplied after-board here.
-    dead = jnp.where(actual, card_rules.dead_mask(after), jnp.uint32(0))
     routes = _retire_focus_roles(routes, departed, event.identity, dead)
     saves = _retire_focus_roles(bank.save_routes, departed, event.identity, dead)
     required = routes.stage_identity_masks

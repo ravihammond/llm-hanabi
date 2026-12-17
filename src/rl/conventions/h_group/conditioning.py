@@ -10,7 +10,7 @@ import jax.numpy as jnp
 
 from . import authority as public_authority
 from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
-from . import receiver_projection, support_rules, workers
+from . import receiver_projection, storage, support_rules, workers
 
 
 class ConditionedSupport(NamedTuple):
@@ -590,6 +590,12 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     Returns:
         Results aligned with the original queued scopes.
     """
+    # A shared actor queue addresses the original clue ledger by game. Its
+    # numerical premises stay in candidate order even on the ordinary path.
+    if isinstance(bank, storage.History):
+        queue = queue._replace(games=bank.rows[queue.games])
+        bank = bank.original
+
     # The previous walk, new SELF import and new count sweeps only remove
     # identities. Each writes proof solely on a loss. Equal words therefore
     # identify the same historical input even after a productive first count.
@@ -639,6 +645,19 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
     # Always begin with unary premises. Only a full-observer clue changes
     # a SELF scope, and that scope never depends on a foreign result.
     full = original.observer_ids.shape[1] != 1
+    if (support_only and not full and isinstance(bank, storage.History)
+            and queue.inputs.raw.shape[1:] == (1, 20)
+            and knowledge.packed_rounds(bank.original, original.geometry)):
+        from . import round_kernel
+        return round_kernel.actor(original, queue, bank, imports)
+
+    # The recipient contributes one new SELF frame and four dependent hands.
+    # Each other observer can keep its frozen SELF and update just one hand.
+    if (full and not support_only and queue.inputs.raw.shape[1:] == (9, 20)
+            and knowledge.packed_rounds(bank, original.geometry)):
+        from . import round_kernel
+        return round_kernel.condition(original, queue, bank, imports)
+
     foreign = _slice_queue(queue, slice(1, None)) if full else queue
     words = queue.inputs.raw & queue.inputs.ground
     simplified = original.simplified[queue.games, queue.columns, queue.owners]

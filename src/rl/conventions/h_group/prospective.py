@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, workers
-from . import response_preview
+from . import response_preview, storage
 
 
 class PreparedClues(NamedTuple):
@@ -221,7 +221,13 @@ def select_actor(shared, authority):
     physical = context.physical._replace(feasible=None)
     ordinary = context._replace(physical=physical, self_support=None,
                                 self_dependencies=None, self_sources=None)
+    packed = storage.packed(shared.state.clues)
+    if packed:
+        # A hypothetical clue needs the original observer's geometry in place.
+        ordinary = ordinary._replace(geometry=None)
     selected = jax.tree.map(observer, ordinary)
+    if packed:
+        selected = selected._replace(geometry=context.geometry)
     selected = selected._replace(
         physical=selected.physical._replace(feasible=feasible),
         self_support=history(context.self_support),

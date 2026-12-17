@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance, role_projection, scope_records
+from . import provenance, role_projection, scope_records, storage
 
 
 # A longer owner history still takes the complete original walk.
@@ -25,6 +25,28 @@ class Owner(NamedTuple):
     original: jax.Array
     qualified: tuple
     closure: object
+
+
+def _schedule(initial, bank, index, scope, targets, reservations, touches):
+    """Schedule side groups in their original order beside the role queue.
+
+    Args:
+        initial: Empty projection that will be initialized by the GPU.
+        bank: Original observer records.
+        index: Current physical game and observer.
+        scope: Immutable owner information.
+        targets: Requested hand positions.
+        reservations: Qualifying original side proofs.
+        touches: Independent side readings outside the law walk.
+
+    Returns:
+        Two chronological membership words for each independent channel.
+    """
+    # A side group can contribute to both channels. Both are retained.
+    del initial, scope, targets
+    count = bank.count[index[0]]
+    return tuple(scope_records.group_order(count, flags)[0]
+                 for flags in (reservations, touches))
 
 
 def _prepare(bank, geometry, game, observer, support, proof, scope, sources,
@@ -50,16 +72,17 @@ def _prepare(bank, geometry, game, observer, support, proof, scope, sources,
     # groups need a law calculation, regardless of how full the batch is.
     indices = jnp.nonzero(scope.hidden, size=2 * targets.size, fill_value=support.size)[0]
     closure = scope_records._closure_geometry(support, scope, indices)
-    initial = scope_records._empty_projection(targets.shape, False, True, True)
-    eligible, initial, _ = scope_records._projection_plan(
-        bank, geometry, game, observer, scope, True, True,
-        support, closure, targets, initial)
-    order, _ = scope_records.group_order(bank.count[game], eligible)
-
     original = scope_records.window_readers(support, sources, scope)
     qualified = role_projection._group_supplier_inputs(proof, sources, scope, visible)
     owner = Owner(game, observer, support, proof, scope, targets, original,
                   qualified, closure)
+    collect = (_schedule if _owner_program(bank, geometry, owner)
+               else scope_records._collect_sides)
+    initial = scope_records._empty_projection(targets.shape, False, True, True)
+    eligible, initial, _ = scope_records._projection_plan(
+        bank, geometry, game, observer, scope, True, True,
+        support, closure, targets, initial, collect_sides=collect)
+    order, _ = scope_records.group_order(bank.count[game], eligible)
     return owner, order, initial
 
 
@@ -320,6 +343,27 @@ def _reduce(fields, initial, start, count):
     return scope_records._finish_projection(result, True, True)
 
 
+def _owner_program(bank, geometry, owners):
+    """Recognize the prepared five-player layout supported by the GPU kernel.
+
+    Args:
+        bank: Immutable physical clue records.
+        geometry: Prepared observer views, or None for direct callers.
+        owners: Full-card reader frames and current hand targets.
+
+    Returns:
+        Whether the owner program can read every field in its original layout.
+    """
+    # Other hand sizes and original candidate layouts retain the generic walk.
+    return (storage.packed(bank) and geometry is not None
+            and geometry.program is not None and geometry.waits is not None
+            and geometry.routes.wait_masks is not None
+            and geometry.focus_position.shape[1] == bank.accepted.shape[1]
+            and geometry.routes.positions.shape[-3:] == (5, 4, 4)
+            and bank.touched_card_ids.shape[-1] == 4
+            and owners.targets.shape[-1] == 4 and owners.support.shape[-1] == 20)
+
+
 def _compact(bank, geometry, owners, keep, initial, counts, capacity):
     """Read all participating owner and clue pairs together before merging.
 
@@ -374,6 +418,14 @@ def project(context, bank, targets, visible):
     # One scalar choice serves all games. No game has to wait for a second
     # batch and a longer-than-average history can use any unclaimed capacity.
     counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
+    if _owner_program(bank, context.geometry, owners):
+        # Every owner can finish its own original ledger within one program.
+        # No packed lane workspace, padding, scatter or overflow pass is needed.
+        from . import owner_kernel
+
+        result = owner_kernel.project(bank, context.geometry, owners, initial, keep, counts)
+        return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)
+
     capacity = (25 * counts.size + 31) // 32
     args = bank, context.geometry, owners, keep, initial
     result = jax.lax.cond(

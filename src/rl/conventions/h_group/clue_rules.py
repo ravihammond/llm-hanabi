@@ -16,6 +16,7 @@ from . import (
     connection_rules,
     hsm_types,
     identity_witness,
+    storage,
     prospective,
     provenance,
     receiver_decisions,
@@ -414,6 +415,10 @@ def _focus_has_pending_finesse(state, context):
     words = words.reshape((batch, observers, -1))
     lookup = lookup.at[games[..., None], columns[..., None], positions[:, None]].set(words)
     bank = state.clues
+    if isinstance(bank, storage.History):
+        # The new lookup belongs to the question and the old records to its game.
+        games = bank.rows[games]
+        bank = bank.original
     routes = jax.tree.map(lambda value: value[games, context.observer_ids], bank.play_routes)
     old_focus = bank.focus_card_ids[games, context.observer_ids]
     old_words = jnp.take_along_axis(lookup, jnp.maximum(old_focus, 0), -1)
@@ -1020,6 +1025,9 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
     if actor_mask is None:
         return plan(shared, authority, clue)
     actors = prospective.select_actor(shared, authority)
+    if storage.packed(state.clues):
+        # Every reader now indexes the same ledger without gathering it.
+        return actors, plan(shared, authority, clue)
     return actors, _shared_plan(shared, authority, clue, topology, plan)
 
 

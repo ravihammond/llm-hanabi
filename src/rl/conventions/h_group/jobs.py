@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
-from . import preview_history, response_preview, work_counts, workers
+from . import preview_history, response_preview, storage, work_counts, workers
 
 
 def _gather_games(tree, indices):
@@ -357,7 +357,17 @@ def _gather_actors(actor, games):
     # selecting them and gather the other fields by their leading game axis.
     context = actor.prepared
     ordinary = context._replace(self_support=None, self_dependencies=None, self_sources=None)
+    bank = actor.state.clues
+    shared = storage.packed(bank)
+    if shared:
+        # Only the question changes. Read the ledger and geometry in place.
+        ordinary = ordinary._replace(geometry=None)
+        actor = actor._replace(state=actor.state.replace(clues=None))
     queued = _gather_games(actor._replace(prepared=ordinary), games)
+    if shared:
+        history = storage.History(bank.count[games], games.astype(jnp.int32), bank)
+        queued = queued._replace(state=queued.state.replace(clues=history),
+                                 prepared=queued.prepared._replace(geometry=context.geometry))
 
     def select_stage(values):
         """Keep every original deduction stage for each selected game."""
@@ -496,10 +506,14 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         clues = None
     else:
         clues = selected.active
-        actor, plan = jax.lax.cond(
-            jnp.any(clues),
-            lambda: selected_clues(state, authority_state, selected, topology, actors=active),
-            lambda: (prepare_actor(), selected.empty))
+
+        def selected_plan():
+            """Use one original reading for selected and hypothetical clues."""
+            # A packed ledger stays at full width through both questions.
+            return selected_clues(state, authority_state, selected, topology, actors=active)
+
+        actor, plan = selected_plan() if storage.packed(state.clues) else jax.lax.cond(
+            jnp.any(clues), selected_plan, lambda: (prepare_actor(), selected.empty))
 
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
@@ -586,6 +600,9 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     # alternative questions after the shared preparation has finished.
     if selected is None:
         result, work = _run_queue(active, width, initial, answer, record_work)
+    elif storage.packed(state.clues):
+        # The actor and the selected clue now share the physical game axis.
+        (result, plan), work = answer(slice(None), active)
     else:
         (result, plan), work = _run_queue(
             active | selected.active, width, (initial, selected.empty), answer, record_work)

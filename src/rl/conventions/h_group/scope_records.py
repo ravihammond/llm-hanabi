@@ -14,6 +14,7 @@ from . import (
     receiver_projection,
     record_geometry,
     role_projection,
+    storage,
     support_lanes,
     support_rules,
 )
@@ -243,11 +244,12 @@ def group_order(count, eligible):
     """
     # Retain every eligible record. Padding never enters the chronological walk.
     keep = eligible & (jnp.arange(eligible.size) < count)
-    if workers.parallel_tiles() and keep.size == 64:
+    if workers.parallel_tiles() and keep.size in (storage.GROUPS, hsm_types.MAX_CLUES):
         # Two words preserve every original position. Reading their lowest
         # remaining bit gives the exact chronological order without a scatter.
         bits = jnp.uint32(1) << jnp.arange(32, dtype=jnp.uint32)
-        packed = provenance.union(jnp.where(keep.reshape(2, 32), bits, 0), -1)
+        padded = jnp.pad(keep, (0, 64 - keep.size)).reshape(2, 32)
+        packed = provenance.union(jnp.where(padded, bits, 0), -1)
         return packed, None
     return jnp.nonzero(keep, size=keep.size)[0], keep.sum(dtype=jnp.int32)
 
@@ -454,7 +456,7 @@ def _group_orders(bank, game, observer, geometry, support, scope, closure_indice
     stages = present & ~answered & (routes.stage_roles != 0)
     qualified = routes.alive & routes.evidence_allowed
     compact = (workers.parallel_tiles() and closure_indices is not None
-               and accepted.size == hsm_types.MAX_CLUES)
+               and (accepted.size == hsm_types.MAX_CLUES or storage.packed(bank)))
     if compact:
         if groups.readings is None:
             # Small direct callers may have prepared position lookups by hand.
@@ -1210,7 +1212,8 @@ def _collect_sides(initial, bank, index, scope, targets, reservations, touches):
 
 
 def _projection_plan(bank, geometry, game, observer, scope, guarantees, receiver,
-                     support, closure, targets, initial):
+                     support, closure, targets, initial, *,
+                     collect_sides=_collect_sides):
     """Keep only records that can contribute to the ordered lane projection.
 
     Args:
@@ -1225,6 +1228,8 @@ def _projection_plan(bank, geometry, game, observer, scope, guarantees, receiver
         closure: Concealed workspace premises, or None for full-card views.
         targets: Current card positions requested by this projection.
         initial: Empty projection packets before reading the original clues.
+        collect_sides: Read the supporting side groups now or queue them for
+            the same compiled pass as the contributing owner groups.
 
     Returns:
         Eligible groups, initialized projection and independent side proof flag.
@@ -1272,7 +1277,7 @@ def _projection_plan(bank, geometry, game, observer, scope, guarantees, receiver
     if touches is not None:
         touches &= ~live
     if guarantees or receiver:
-        initial = _collect_sides(initial, bank, index, scope, targets, reservations, touches)
+        initial = collect_sides(initial, bank, index, scope, targets, reservations, touches)
     return admitted & live, initial, True
 
 

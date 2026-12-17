@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import clue_sources, duplicates, hsm_types, projection_batch, record_geometry
-from . import scope_records, support_rules, workers
+from . import scope_records, storage, support_rules, workers
 
 
 # These sizes only determine when to use the compact GPU layout. They put
@@ -45,7 +45,7 @@ def enabled(bank, geometry):
     # Small component calls without the shared geometry keep their own layout.
     return (workers.parallel_tiles() and geometry is not None
             and geometry.readings is not None and geometry.program is not None
-            and bank.accepted.shape[-1] == hsm_types.MAX_CLUES == 64)
+            and (bank.accepted.shape[-1] == hsm_types.MAX_CLUES or storage.packed(bank)))
 
 
 def _plan(bank, geometry, counted, support, proof, scope, game, observer, active):
@@ -218,6 +218,13 @@ def _proofs(bank, geometry, readers, keep, counts, capacity):
     begins = jnp.cumsum(counts) - counts
     flat = projection_batch._locations(keep, begins, capacity)
     owners, groups = flat >> 6, flat & 63
+    # A five-player prepared reader can keep both barriers in one warp.
+    # Other layouts retain the same two ordinary batched evaluations below.
+    if (storage.packed(bank) and readers.support.shape[-1] == 20 and geometry.routes.positions.shape[-1] == 4
+            and bank.accepted.shape[1] == geometry.focus_position.shape[1] == 5
+            and geometry.waits is not None and geometry.routes.wait_masks is not None):
+        from . import supplier_kernel
+        return supplier_kernel.certify(bank, geometry, readers, groups, begins, counts)
     certify = partial(_certify, bank, geometry)
     sources = certify(readers, owners, groups, begins, counts, False)
     words, proof = jax.vmap(clue_sources.apply)(readers.support, readers.proof, sources)
@@ -272,7 +279,11 @@ def _pack(bank, geometry, plan, counts, width, capacity):
     valid = jnp.arange(width) < active.sum()
     current = jax.tree.map(lambda field: field[selected], readers)
     order = jax.tree.map(lambda field: jnp.where(valid[:, None], field[selected], 0), order)
-    current = jax.vmap(partial(_join, bank, geometry))(current, order)
+    if storage.packed(bank) and current.indices.shape[-1] == 8 and current.support.shape[-1] == 20:
+        from . import join_kernel
+        current = join_kernel.join(bank, geometry, current, order)
+    else:
+        current = jax.vmap(partial(_join, bank, geometry))(current, order)
     keep = jnp.where(valid[:, None], keep[selected], 0)
     counts = jnp.where(valid, counts[selected], 0)
     result = _proofs(bank, geometry, current, keep, counts, capacity)
