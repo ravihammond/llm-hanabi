@@ -212,6 +212,97 @@ def _residual_reach(domains, assignment, bits):
     return bits | provenance.union(jnp.where(owners, reach[:, None], 0), 0)
 
 
+def _connections(words, occupied, origin):
+    """Assign each reachable identity to its earliest original predecessor.
+
+    Args:
+        words: Allowed identities for each hidden slot.
+        occupied: Current single-bit assignment for each slot.
+        origin: Identity choices for the next card.
+
+    Returns:
+        Reachable identities and the first card exposing each identity.
+    """
+    # Discoveries from a single layer become usable in the following layer.
+    # The lowest slot publishing each new bit wins ties inside the layer.
+    parents = [jnp.uint32(0) for _ in words]
+    reachable = origin
+    for _ in words:
+        start = reachable
+        for slot, domain in enumerate(words):
+            new = jnp.where(occupied[slot] & start != 0, domain & ~reachable, 0)
+            parents[slot] |= new
+            reachable |= new
+    return reachable, parents
+
+
+def _exchange(occupied, first, endpoint, origin):
+    """Move predecessor cards into the spare identity without a dynamic index.
+
+    Args:
+        occupied: Assignment before inserting the next card.
+        first: Identities attributed to each earliest predecessor.
+        endpoint: First reachable spare identity, or zero.
+        origin: Identity choices for the new card.
+
+    Returns:
+        Updated old assignments and the identity assigned to the new card.
+    """
+    # The first source of any identity is unique. Keep walking backwards
+    # until the new card receives the last free identity.
+    chosen = list(occupied)
+    free = endpoint
+    found = jnp.uint32(0)
+    for _ in range(len(occupied) + 1):
+        found |= free & origin
+        previous = jnp.uint32(0)
+        for slot, matches in enumerate(first):
+            change = (matches & free) != 0
+            previous |= jnp.where(change, occupied[slot], 0)
+            chosen[slot] = jnp.where(change, free, chosen[slot])
+        free = previous
+    return tuple(chosen), found
+
+
+def _word_assignment(allowed, valid, capacity, bits):
+    """Keep each hidden slot and each remaining copy threshold in one word.
+
+    Args:
+        allowed: Permitted identity bits in original card order.
+        valid: Occupied card slots.
+        capacity: Publicly available copies of each identity.
+        bits: Identity bits in the same order as the capacities.
+
+    Returns:
+        Assignment, spare identity bits and feasibility of the entire frame.
+    """
+    # At most N copies of any identity can be assigned to N hidden cards.
+    slots = range(allowed.size)
+    words = tuple(allowed[i] for i in slots)
+    supply = tuple(_available_bits(capacity - i, bits) for i in range(len(words) + 1))
+    assigned = tuple(jnp.uint32(0) for _ in slots)
+    feasible = jnp.all(capacity >= 0)
+
+    def insert(root, state):
+        """Transfer one spare and leave all unaffected capacities unchanged."""
+        # The root is the only varying slot in the entire numerical program.
+        taken, levels, possible = state
+        origin = allowed[root]
+        reachable, first = _connections(words, taken, origin)
+        free = reachable & levels[0]
+        endpoint = free & -free
+        exchanged, replacement = _exchange(taken, first, endpoint, origin)
+        chosen = tuple(jnp.where(root == i, replacement, exchanged[i]) for i in slots)
+        after = levels[1:] + (jnp.uint32(0),)
+        remaining = tuple((old & ~endpoint) | (new & endpoint)
+                          for old, new in zip(levels, after))
+        return chosen, remaining, possible & (~valid[root] | (endpoint != 0))
+
+    assigned, supply, feasible = jax.lax.fori_loop(
+        0, len(words), insert, (assigned, supply, feasible))
+    return jnp.stack(assigned), supply[0], feasible
+
+
 def _graph(domains, valid, capacity):
     """Prepare one matching and residual graph for either shared projection.
 
@@ -227,9 +318,15 @@ def _graph(domains, valid, capacity):
     # Both physical support and collective useful evidence use the same graph.
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(IDENTITIES, dtype=jnp.uint32))
     allowed = jnp.where(valid, domains & _available_bits(capacity, bits), 0)
-    assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits)
+    # Independent GPU frames can keep each card and its predecessor word
+    # in registers. The same residual graph serves both projections.
+    if workers.parallel_tiles() and 0 < domains.size <= 10:
+        assignment, spare, feasible = _word_assignment(allowed, valid, capacity, bits)
+    else:
+        assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits)
+        spare = _available_bits(remaining, bits)
     reach = _residual_reach(allowed, assignment, bits)
-    return bits, allowed, assignment, _available_bits(remaining, bits), reach, feasible
+    return bits, allowed, assignment, spare, reach, feasible
 
 
 def support(domains, valid, capacity):
