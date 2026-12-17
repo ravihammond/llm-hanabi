@@ -205,12 +205,14 @@ def test_parallel_schedule_preserves_games_without_a_serial_scan(monkeypatch, si
 
     def together(values, offsets, active):
         """Apply a per-game shift before summing each game's two cards."""
-        # A five-player boundary expands five games per logical tile.
+        # The original workspace holds only five games at this boundary.
         shifted = workers.map_jobs(_shift_original, values, offsets, active)
         return workers.map_batches(
             _sum_original_questions, shifted["cards"], offsets, width=5)
 
     result = jax.jit(together)(cards, positions, enabled)
+    assert workers.batch_layout(size, 5) == (size, 1, 0)
+    np.testing.assert_array_equal(work_counts.boundary(size, 5).inactive, np.zeros(3))
     expected = 2 * positions * (1 + enabled.astype(jnp.int32))
     np.testing.assert_array_equal(result["totals"], expected)
     assert result["optional"] is None

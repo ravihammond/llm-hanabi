@@ -434,7 +434,10 @@ def prepare(state, observer_ids):
             )
             return geometry._replace(program=record_program.prepare(routes))
 
-        # Fixed work covers every slot; only four groups occupy preparation workspace.
+        # Each group reads the same unchanged hand. A GPU prepares the entire
+        # bank at once while the CPU reuses four temporary group slots.
+        if workers.parallel_tiles():
+            return jax.vmap(group)(jnp.arange(64))
         return jax.lax.map(group, jnp.arange(64), batch_size=4)
 
     # Four group bodies per observer stay within the shared 128-job budget.

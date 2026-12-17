@@ -13,8 +13,7 @@ def parallel_tiles():
     Returns:
         Whether to map independent jobs across the full training batch.
     """
-    # A training GPU can work on all the small independent tiles concurrently.
-    # On CPU the same tiles reuse one scratch area to bound peak memory.
+    # Training GPUs use the whole array. CPU work reuses a bounded workspace.
     return jax.default_backend() == "gpu"
 
 
@@ -44,7 +43,7 @@ def batch_layout(batch, width):
 
     Args:
         batch: Positive number of real games.
-        width: Maximum games per tile, from one through 128.
+        width: Bounded workspace size for CPU and small queues, from 1 to 128.
 
     Returns:
         Effective tile width, wave count, and repeated final rows.
@@ -52,9 +51,13 @@ def batch_layout(batch, width):
     Raises:
         ValueError: The game count or tile width is invalid.
     """
-    # Small batches execute once without padding; larger ones reuse fixed tiles.
+    # Validate the caller's budget even when the GPU can use a wider operation.
     if not 1 <= width <= 128 or batch < 1:
         raise ValueError("batch tiles require games and a width from 1 through 128")
+    # Each GPU operation can consume the entire axis in its original layout.
+    # The profiler uses this same layout to count real and repeated rows.
+    if batch > 128 and parallel_tiles():
+        return batch, 1, 0
     width = min(batch, width)
     waves = (batch + width - 1) // width
     return width, waves, waves * width - batch
@@ -66,7 +69,7 @@ def map_batches(operation, *trees, width):
     Args:
         operation: Pure batched operation whose result has the same game axis.
         *trees: Immutable array trees sharing a positive leading game dimension.
-        width: Maximum games per tile, from one through 128.
+        width: Bounded workspace size for CPU and small queues, from 1 to 128.
 
     Returns:
         The operation's result tree in the original game order.
@@ -74,26 +77,13 @@ def map_batches(operation, *trees, width):
     Raises:
         ValueError: The worker width or game count is not positive and bounded.
     """
-    # Keep the logical tile layout identical across scheduling choices.
+    # The common large GPU case keeps the original axis and has no padding.
     batch = jax.tree.leaves(trees[0])[0].shape[0]
     width, waves, _ = batch_layout(batch, width)
     if waves == 1:
         return operation(*trees)
 
-    if parallel_tiles():
-        # Reshape views keep adjacent games together. Only the final partial
-        # tile needs a copy of the last valid row, removed from every result.
-        def group(array):
-            """Expose independent tiles as a single leading vector axis."""
-            # Complete tiles are already contiguous.
-            if waves * width != batch:
-                pads = ((0, waves * width - batch),) + ((0, 0),) * (array.ndim - 1)
-                array = jnp.pad(array, pads, mode="edge")
-            return array.reshape((waves, width) + array.shape[1:])
-
-        result = jax.vmap(operation)(*jax.tree.map(group, trees))
-    else:
-        result = _scan_batches(operation, trees, batch, width, waves)
+    result = _scan_batches(operation, trees, batch, width, waves)
 
     def restore(array):
         """Return compact answers without the last tile's repeated padding."""
@@ -104,7 +94,7 @@ def map_batches(operation, *trees, width):
 
 
 def _scan_batches(operation, trees, batch, width, waves):
-    """Reuse one bounded CPU workspace for all tiles.
+    """Reuse one bounded workspace for the CPU or a small queue.
 
     Args:
         operation: Calculation shared by the CPU and GPU schedules.
