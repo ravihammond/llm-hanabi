@@ -276,6 +276,25 @@ def _responders(groups):
     return ((flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) >> cursor) != 0
 
 
+def _writer_lanes(groups, present, discharged):
+    """Locate lanes that can narrow a supplier before physical closure.
+
+    Args:
+        groups: Prepared geometry and original stage policy.
+        present: Stages with a remaining original before consumption.
+        discharged: Stages released by an answer or a proved correction.
+
+    Returns:
+        A flag per original Play lane that can change a supplier domain.
+    """
+    # A retired requirement can still identify a supplier. Only a live Prompt
+    # can also narrow earlier attempts to their safe incidental replies.
+    routes = groups.program
+    force = (routes.stage_roles != 0) & ~routes.conditional & ~discharged
+    prompt = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
+    return (present & (force | prompt)).any(-1)
+
+
 def _join_order(count, groups, accepted, saves, support, scope, present):
     """Classify original groups by the restrictions they can still publish.
 
@@ -311,9 +330,7 @@ def _join_order(count, groups, accepted, saves, support, scope, present):
     # Retirement can stop a Prompt without discharging its ordinary identity
     # requirement. Keep both paths to a narrowing exactly as in lane_stages.
     discharged = (groups.routes.flags & jnp.uint8(64)) != 0
-    force = (routes.stage_roles != 0) & ~routes.conditional & ~discharged
-    prompt = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
-    attempts = (present & (force | prompt)).any(-1)
+    attempts = _writer_lanes(groups, present, discharged)
     relevant = provenance.intersects(groups.supplier_bits, readers)
     informative = ~fixed | (relevant & (qualified & attempts).any(-1))
     return _JoinOrder(group_order(count, usable)[0],
@@ -773,7 +790,7 @@ def window_readers(support, sources, scope):
 
 
 def _projection_sources(current, rows, routes, saves, focus, possible,
-                        qualified, scope, geometry, bank, index):
+                        qualified, scope, geometry, bank, index, separate_sides):
     """Merge the existing factual group and side certificates together.
 
     Args:
@@ -788,6 +805,7 @@ def _projection_sources(current, rows, routes, saves, focus, possible,
         geometry: Prepared original group geometry.
         bank: Original records containing side reservations.
         index: Shared game, observer, and group coordinates.
+        separate_sides: Whether the independent side proofs are complete.
 
     Returns:
         Combined packet with group and side reductions still separate.
@@ -796,6 +814,8 @@ def _projection_sources(current, rows, routes, saves, focus, possible,
     word, evidence = role_projection._group_guarantee(
         routes, saves, focus, possible, rows[2], qualified, scope, geometry)
     collective = role_projection._merge_group_guarantee(current[3:5], word, evidence)
+    if separate_sides:
+        return collective + current[5:7]
     active = bank.accepted[index] & (jnp.any(routes.alive) | jnp.any(saves.alive))
     side = duplicates._merge_reserved_group(current[5:7],
         bank.side_reserved_masks[index], bank.side_reserved_dependencies[index], active, scope)
@@ -855,7 +875,7 @@ def _project_group(
     index, current, support, proof, bank, game, observer, scope, original,
     qualified, diagnostics, include_guarantees, lookup=None,
     target_indices=None, closure_indices=None, geometry=None,
-    closure_geometry=None, include_receivers=False,
+    closure_geometry=None, include_receivers=False, separate_sides=False,
 ):
     """Read one group's laws and useful guarantees from the same local lanes.
 
@@ -887,6 +907,7 @@ def _project_group(
         closure_geometry: Optional shared capacities and fixed visible donors
             for this scope.
         include_receivers: Append alternative permissions and receiver beliefs.
+        separate_sides: Whether the independent side proofs are complete.
 
     Returns:
         Accumulated laws and, when requested, separate group and side supplier
@@ -920,7 +941,7 @@ def _project_group(
         if include_guarantees:
             certificates = _projection_sources(current, rows, routes, saves,
                 focus, possible, qualified, scope, group_geometry, bank,
-                (game, observer, index))
+                (game, observer, index), separate_sides)
     condition_operation = (role_projection.group_condition_words if diagnostics
                            else role_projection.group_conditions)
     extra_conditions = condition_operation(
@@ -967,9 +988,130 @@ def _receiver_permissions(current, focus_plays, possible, bank, index, scope,
     return allowed, factual, receiver
 
 
-def _projection_order(bank, geometry, game, observer, scope, guarantees, receiver,
-                      support, closure, targets):
-    """Identify original clues that can still affect this observer's results.
+def _factual_lanes(groups, saves, support, scope, closure):
+    """Bound the effects of a local interpretation on this owner.
+
+    Args:
+        groups: Prepared geometry and original Play operands for this reader.
+        saves: Original Save alternatives for the same clues.
+        support: Final shared identities used in the factual projection.
+        scope: Observer and owner premises before any local interpretation.
+        closure: Concealed-card workspace used by the local lanes.
+
+    Returns:
+        Potential compatibility, focus roles, links and nonfocus narrowing.
+    """
+    # Even a retired stage needs its original supplier until discharged.
+    # Consumption and local restrictions can only refute more alternatives.
+    routes = groups.program
+    present = _responders(groups)
+    discharged = (groups.routes.flags & jnp.uint8(64)) != 0
+    possible = ((routes.stage_roles == 0) | discharged | present).all(-1)
+    focus = record_geometry.focus_domain(groups, support)
+    play = possible & routes.alive & ((routes.identity_masks & focus[:, None]) != 0)
+    compatible = play.any(-1) | ((saves.masks & focus) != 0)
+    active = (play & ~routes.retired).any(-1) | ((saves.active_masks & focus) != 0)
+
+    # A possible but unqualified explanation still describes its focus. It
+    # never contributes a response, condition or restriction of another card.
+    qualified = play & routes.evidence_allowed
+    pending = ((routes.stage_roles != 0) | routes.conditional)
+    pending &= ~routes.done & ~routes.stage_retired
+    linked = (qualified & pending.any(-1)).any(-1)
+
+    # A narrower local domain can change a nonfocus veto even without an
+    # active response. Keep every possible source of that change.
+    mutable = scope.hidden & ~duplicates.singleton(support)
+    readers = provenance.union(jnp.where(mutable[:, None], scope.bits, 0), 0)
+    writers = _writer_lanes(groups, present, discharged)
+    narrows = provenance.intersects(groups.supplier_bits, readers)
+    narrows &= (qualified & writers).any(-1)
+    narrows |= ~duplicates.singleton(focus) | ~_settled(support, closure)
+    return compatible, active, linked, narrows
+
+
+def _side_groups(bank, index, scope):
+    """Identify independent reservations that could prove a useful copy.
+
+    Args:
+        bank: Shared original clue records.
+        index: Game and observer coordinates.
+        scope: Current observer and modeled-owner premises.
+
+    Returns:
+        Flags for groups containing a potentially usable reservation.
+    """
+    # Removed originals do not donate. For the remaining originals the
+    # reservation must read a hidden member and no visible member.
+    held = scope.cards >= 0
+    hidden = provenance.union(jnp.where((held & scope.hidden)[:, None], scope.bits, 0), 0)
+    visible = provenance.union(jnp.where((held & ~scope.hidden)[:, None], scope.bits, 0), 0)
+    members = bank.side_reserved_dependencies[index]
+    eligible = provenance.intersects(members, hidden)
+    eligible &= ~provenance.intersects(members, visible)
+    eligible &= (bank.side_reserved_masks[index] & ~scope.dead) != 0
+    alive = bank.play_routes.alive[index].any(-1) | bank.save_routes.alive[index].any(-1)
+    return bank.accepted[index] & alive & eligible.any(-1)
+
+
+def _collect_sides(initial, bank, index, scope, targets, reservations, touches):
+    """Collect independent side facts without constructing any local lanes.
+
+    Args:
+        initial: Original empty projection packets.
+        bank: Original clue records shared by all readers.
+        index: Current game and observer.
+        scope: Existing visible and concealed card facts.
+        targets: Requested owner-card positions.
+        reservations: Eligible original copy groups, or None if unused.
+        touches: Unreserved side touches outside the law walk, or None if unused.
+
+    Returns:
+        Initial projection with the independent side facts already included.
+    """
+    # Copy proofs use their original chronological tie order. A touch outside
+    # the law walk can only add allowed identities or independent beliefs.
+    eligible = jnp.zeros_like(bank.accepted[index])
+    if reservations is not None:
+        eligible |= reservations
+    if touches is not None:
+        eligible |= touches
+    count = bank.count[index[0]]
+
+    def collect(group, current):
+        """Merge this original side contribution into the existing packets.
+
+        Args:
+            group: Original clue index, in chronological order.
+            current: Projection containing the preceding side facts.
+
+        Returns:
+            Projection with this clue's independent side facts included.
+        """
+        # A reservation that also has a live focus keeps its receiver facts
+        # in the full projection. Only its independent proof is handled here.
+        key = (*index, group)
+        if reservations is not None:
+            proofs = duplicates._merge_reserved_group(
+                current[5:7], bank.side_reserved_masks[key],
+                bank.side_reserved_dependencies[key], reservations[group], scope)
+            current = current[:5] + proofs + current[7:]
+        if touches is not None:
+            allowed, factual, receiver = current[-3:]
+            sides, _, permitted = receiver_projection._side_words(
+                receiver, allowed, bank, key, scope, targets, jnp.uint32(0))
+            allowed = jnp.where(touches[group], permitted, allowed)
+            receiver = receiver.replace(side_beliefs=jnp.where(
+                touches[group], sides, receiver.side_beliefs))
+            current = current[:-3] + (allowed, factual, receiver)
+        return current
+
+    return visit_groups(count, group_order(count, eligible), collect, initial)
+
+
+def _projection_plan(bank, geometry, game, observer, scope, guarantees, receiver,
+                     support, closure, targets, initial):
+    """Keep only records that can contribute to the ordered lane projection.
 
     Args:
         bank: Unchanged original clue records.
@@ -982,9 +1124,10 @@ def _projection_order(bank, geometry, game, observer, scope, guarantees, receive
         support: Final shared words used by the original law projection.
         closure: Concealed workspace premises, or None for full-card views.
         targets: Current card positions requested by this projection.
+        initial: Empty projection packets before reading the original clues.
 
     Returns:
-        The chronological positions that can participate in the projection.
+        Ordered groups, initialized projection and independent side proof flag.
     """
     # Preserve rejected readings that supply receiver facts. Full-card and
     # diagnostic calls retain their entire original projection walk.
@@ -994,42 +1137,43 @@ def _projection_order(bank, geometry, game, observer, scope, guarantees, receive
         admitted |= bank.interpreted[index]
     if (targets is None or geometry is None or geometry.program is None
             or closure is None or not workers.parallel_tiles()):
-        return group_order(bank.count[game], admitted)
+        return group_order(bank.count[game], admitted), initial, False
 
-    # A departed focus no longer asks another player to respond. Preserve
-    # any local identity effects separately from its original role below.
+    # Rejected beliefs use independent Grounded premises. Preserve all such
+    # readings on this owner, regardless of factual lane compatibility.
     groups = record_geometry.group_at(geometry, game, observer, slice(None))
-    # A focus visible to both players cannot claim an unseen copy or
-    # prescribe a role outside its own hand without a live prerequisite.
     held = groups.focus_position >= 0
     position = jnp.maximum(groups.focus_position, 0)
-    program = groups.program
-    stages = ((program.stage_roles != 0) | program.conditional)
-    stages &= ~program.done & ~program.stage_retired
-    linked = (program.alive & stages.any(-1)).any(-1)
-    live = held & (scope.hidden[position] | linked)
-
-    # Even a retired relation can narrow a nonfocus domain used to veto a
-    # role. Keep any such group and every unsettled physical deduction.
-    mutable = scope.hidden & ~duplicates.singleton(support)
-    readers = provenance.union(jnp.where(mutable[:, None], scope.bits, 0), 0)
-    narrows = provenance.intersects(groups.supplier_bits, readers)
-    live |= bank.accepted[index] & (narrows | ~_settled(support, closure))
+    owned = held & scope.owned[position]
+    saves = jax.tree.map(lambda field: field[index], bank.save_routes)
+    compatible, active, linked, narrows = _factual_lanes(
+        groups, saves, support, scope, closure)
+    live = owned | (held & linked) | narrows
+    reservations = touches = None
     if guarantees:
-        # A reserved copy may remain evidence after the original cards leave.
-        live |= bank.accepted[index] & jnp.any(bank.side_reserved_masks[index] != 0, -1)
+        # A visible focus cannot guarantee an unseen copy except through a
+        # linked lower fallback, which was retained above.
+        live |= held & active & scope.hidden[position]
+        reservations = _side_groups(bank, index, scope)
     if receiver:
-        # A surviving side touch can preserve a receiver belief or cancel
-        # another group's exclusion even after this focus has gone.
+        # Only an accepted, present and active focus can reserve a side
+        # against another reading. The other positive touches commute.
         current = provenance.union(jnp.where(scope.owned[:, None], scope.bits, 0), 0)
-        touches = provenance.card_bits(bank.touched_card_ids[game])
-        present = provenance.intersects(touches, current)
+        present = provenance.intersects(provenance.card_bits(bank.touched_card_ids[game]), current)
         positive = bank.touch_belief_masks[index] != 0
         positive |= bank.accepted[index][..., None] & (bank.touch_strength[index] != 0)
-        live |= jnp.any(present & positive, -1)
-    # A component caller may request a hand other than this modeled owner.
+        touches = admitted & jnp.any(present & positive, -1)
+        live |= touches & held & active
+    live &= bank.accepted[index] & compatible
+    if receiver:
+        live |= ~bank.accepted[index] & owned & ~bank.belief_retired[index]
+    # Other component profiles retain their complete original law walk.
     live |= ~jnp.all(scope.owned[targets])
-    return group_order(bank.count[game], admitted & live)
+    if touches is not None:
+        touches &= ~live
+    if guarantees or receiver:
+        initial = _collect_sides(initial, bank, index, scope, targets, reservations, touches)
+    return group_order(bank.count[game], admitted & live), initial, True
 
 
 def project_clues(support, proof, sources, bank, game, observer, scope, *,
@@ -1085,7 +1229,7 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
         qualified = role_projection._group_supplier_inputs(
             proof, sources, scope, visible_sources=visible_sources)
         empty_packet = (jnp.uint32(0), jnp.zeros((25, 2), jnp.uint32))
-        # Keep GROUP and SIDE reductions separate throughout this one visit.
+        # Keep GROUP and SIDE reductions separate throughout the projection.
         # Their final merge below retains the original global SIDE-first order.
         initial += empty_packet + empty_packet
     if include_receivers:
@@ -1116,12 +1260,12 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
                               observer, scope, original, qualified, diagnostics,
                               include_guarantees, lookup, target_indices,
                               closure_indices, geometry,
-                              closure_geometry, include_receivers)
+                              closure_geometry, include_receivers, separate_sides)
 
     # Keep each original group's receiver and factual contributions together.
-    order = _projection_order(
+    order, initial, separate_sides = _projection_plan(
         bank, geometry, game, observer, scope, include_guarantees, include_receivers,
-        support, None if closure_indices is None else closure_geometry, target_indices)
+        support, None if closure_indices is None else closure_geometry, target_indices, initial)
     result = visit_groups(bank.count[game], order, project, initial)
     if include_receivers:
         # Retain one compact exclusion word after every independent clue has

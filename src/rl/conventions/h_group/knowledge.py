@@ -632,7 +632,7 @@ def scope_indices(observer_ids, players):
 
 def _round(support, proof, sources, simplified, inputs, bank, games, observers,
            observer_ids, ordinary_sources, imports, physical, geometry=None,
-           needed=None):
+           needed=None, own_active=None):
     """Advance SELF first, retaining the least-dependent source certificates.
 
     Args:
@@ -651,21 +651,30 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         imports: Per-owner donor exclusions for this observer's hidden hand.
         physical: Whether each game's ordinary physical frames are possible.
         geometry: Optional prepared original-card positions and route metadata.
-        needed: Requested prospective foreign readers, or None for all.
+        needed: Requested foreign readers, or None for all.
+        own_active: SELF scopes still changing, or None for every SELF.
 
     Returns:
-        Support, dependencies, sources and simplifications after one round.
+        Updated state and flags for changing SELF and foreign readers.
     """
     # Every foreign scope reads precisely this stage's SELF facts and sources.
     own_index, index = scope_indices(observer_ids, support.shape[2])
     own_inputs = select_inputs(inputs, own_index)
+    own_bank = bank
+    if own_active is not None:
+        own_bank = bank.replace(accepted=bank.accepted & own_active[..., None])
     own, own_proof, candidate = map_scopes(scope_records.advance,
-        support[own_index], proof[own_index], own_inputs, bank,
+        support[own_index], proof[own_index], own_inputs, own_bank,
         games[own_index], observers[own_index], geometry)
     own_sources = clue_sources.choose(
         select_inputs(sources, own_index), candidate, require_same=False)
     own, own_proof, own_sources, own_simplified = scope_recovery.stage(
         own, own_proof, own_sources, own_inputs, simplified[own_index], physical)
+    if own_active is not None:
+        previous = select_inputs((support, proof, sources, simplified), own_index)
+        own, own_proof, own_sources, own_simplified = workers.select_lanes(
+            own_active, (own, own_proof, own_sources, own_simplified), previous)
+    own_changed = ~own_simplified & jnp.any(own != support[own_index], -1)
     simplified = scope_recovery.close(
         simplified.at[own_index].set(own_simplified), observer_ids)
     support, proof = (support.at[own_index].set(own),
@@ -677,6 +686,7 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         select_inputs(own_sources, (slice(None), slice(None), None)),
         own_inputs.owned[:, :, None], scope_recovery.clear_sources(
             ordinary_sources, own_simplified[..., None]))
+    imported = words
     words, evidence, candidate = observer_scopes.advance_needed(
         map_scopes, needed, words, evidence, select_inputs(inputs, index),
         bank, games[index], observers[index], geometry)
@@ -685,8 +695,13 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         words, evidence, candidate, select_inputs(inputs, index),
         simplified[index], physical)
     sources = put_sources(sources, index, candidate)
-    return (support.at[index].set(words), proof.at[index].set(evidence), sources,
-            simplified.at[index].set(foreign_simplified))
+    # Once SELF settles, importing its same words again cannot narrow this
+    # reader further. A local change after that import can still propagate.
+    changed = ~foreign_simplified & jnp.any(words != imported, -1)
+    result = (support.at[index].set(words), proof.at[index].set(evidence), sources,
+              simplified.at[index].set(foreign_simplified))
+    pending = jnp.zeros_like(simplified).at[own_index].set(own_changed)
+    return result, pending.at[index].set(changed | own_changed[..., None])
 
 
 def _semantic_scope(support, proof, indices, valid, capacity):
@@ -946,7 +961,6 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     games, _, _ = jnp.indices(support.shape[:-1])
     observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
     own_index, foreign = scope_indices(observer_ids, support.shape[2])
-    required = None if needed is None else needed[foreign]
     own_inputs = select_inputs(inputs, own_index)
     imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
@@ -966,17 +980,21 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         # Each foreign owner reads the SELF result produced in this same round.
         del unused
         current, active = carry
-        # A settled observer has no more chronological work this turn. Keep its
-        # exact answer while neighbors finish their own four deduction stages.
+        # A settled owner keeps its answer. An observer's history remains
+        # available until the last owner finishes its four deduction stages.
         bank = state.clues
+        own_active = required = None
         if workers.parallel_tiles():
-            bank = bank.replace(accepted=bank.accepted & active[..., None])
-        updated = _round(
+            own_active, required = active[own_index], active[foreign]
+            bank = bank.replace(accepted=bank.accepted & jnp.any(active, -1, keepdims=True))
+        updated, changed = _round(
             *current, inputs, bank, games, observers, observer_ids,
-            foreign_sources, imports, physical_valid, geometry, required)
+            foreign_sources, imports, physical_valid, geometry, required, own_active)
         if workers.parallel_tiles():
+            # Proofs grow only when words narrow. Reoffering the same sources
+            # keeps the earliest least-dependent certificate on every tie.
             updated = workers.select_lanes(active, updated, current)
-            active = _changed_observers(current, updated)
+            active &= changed
         words, evidence, sources, _ = updated
         own_sources = select_inputs(sources, own_index)
         return ((updated, active),
@@ -984,8 +1002,9 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
 
     initial = (support, proof, empty_sources(support.shape),
                jnp.zeros(support.shape[:-1], jnp.bool_))
+    active = jnp.ones_like(initial[3]) if needed is None else needed
     (final, _), stages = jax.lax.scan(
-        round_step, (initial, jnp.ones(observer_ids.shape, bool)), None, length=4)
+        round_step, (initial, active), None, length=4)
     return final, stages, ordinary_sources, imports
 
 
@@ -1055,8 +1074,9 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     needed = None
     if changes is not None:
         needed = observer_scopes.needed_owners(
-            changes, state.ready, _owner_hands(support, topology.hand_size),
-            observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid)
+            changes, state, _owner_hands(support, topology.hand_size),
+            observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid,
+            geometry, base.retained)
     final, stages, ordinary_sources, imports = _deduction_rounds(
         state, inputs, observer_ids, geometry, support, proof, physical_valid, needed)
     words, evidence, sources, simplified = final

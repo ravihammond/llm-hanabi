@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources, scope_records, workers
+from . import clue_sources, hsm_types, scope_records, workers
 
 
 class ObserverBank(NamedTuple):
@@ -29,32 +29,53 @@ class ObserverBank(NamedTuple):
     touched_card_ids: jax.Array
 
 
-def needed_owners(changes, ready, initial, observers, giver, physical):
+def needed_owners(changes, state, initial, observers, giver, physical, geometry, retained):
     """Keep the original readers needed after a prospective response.
 
     Args:
         changes: Observer changes and requested games in the shared queue.
-        ready: Last committed owner hands and simplification flags.
+        state: Committed owner hands and original records after a response.
         initial: Original raw domains intersected with physical knowledge.
         observers: Actual reader seat at each game and observer position.
         giver: Current acting seat for each game.
         physical: Games whose literal frames all remained feasible.
+        geometry: Prepared reader positions and original membership flags.
+        retained: Observers with current factual assumptions.
 
     Returns:
-        Required original scopes, including all SELF and giver readers.
+        Original scopes still requiring support or supplier calculations.
     """
     # Every owner may supply a Prompt. A proof grows only when its card loses
     # possibilities, so unchanged final hands still have their initial proofs.
     changed, active = changes
     owners = jnp.arange(initial.shape[2])
+    ready = state.ready
     need = jnp.any(initial != ready.support_masks, -1) | ready.simplified
 
     # Each observer borrows the giver's hidden reader for original suppliers.
     # Every target reader is independently recomputed after the new clue.
-    need |= owners == giver[:, None, None]
+    own = owners == observers[..., None]
+    need |= ~own & (owners == giver[:, None, None])
+
+    # In SELF, a visible card starts as a singleton. Any loss there would
+    # have simplified the scope. An unchanged hand thus fixes every word and
+    # proof at all four stages. Only an unanswered supplier can add a packet.
+    accepted = state.clues.accepted
+    routes = geometry.program
+    flags = geometry.routes.flags
+    present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
+    pending = present & ((flags & (1 << hsm_types.MAX_CANDIDATES)) == 0)
+    eligible = routes.alive & routes.evidence_allowed & accepted[..., None]
+    suppliers = eligible & jnp.any(pending & (routes.stage_roles != 0), axis=-1)
+    must_read = jnp.any(suppliers, axis=(-2, -1))
+
+    # A discarded old assumption can also produce raw final support after
+    # different temporary stages. Keep those readers on the ordinary path.
+    must_read |= ~retained & jnp.any(accepted, -1)
+    need |= own & must_read[..., None]
     need &= active[:, None, None]
     need |= changed[..., None] | ~physical[:, None, None]
-    return need | (owners == observers[..., None])
+    return need
 
 
 def advance_needed(advance, needed, words, proof, inputs, bank, games, seats,
