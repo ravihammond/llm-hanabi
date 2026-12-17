@@ -272,9 +272,27 @@ def _close(data, rows, words, possible):
             for word, flag, donor in zip(domains, strong, donors))
         return domains, valid & ((repeated & once) == 0)
 
-    # The count pass has no loop index, so expose all four rounds to Triton.
-    for _ in range(4):
-        words, possible = propagate((words, possible))
+
+    # Every pass only removes bits. Once words stop changing, repeating
+    # the exact same count tests cannot introduce another failure.
+    def running(state):
+        """Stop at a fixed hand or the original fourth pass."""
+        # A single row covers all simultaneous alternative readings.
+        step, _, _, changed = state
+        return (step < 4) & changed
+
+    def advance(state):
+        """Report whether any surviving reading still lost a card possibility."""
+        # Compare the complete eight-word inputs before reconsidering a donor.
+        step, before, possible, _ = state
+        after, live = propagate((before, possible))
+        changed = jnp.zeros_like(live)
+        for old, new in zip(before, after):
+            changed |= old != new
+        return step + 1, after, live, jnp.max((changed & live).astype(jnp.int32)) != 0
+
+    initial = jnp.int32(0), words, possible, jnp.bool_(True)
+    _, words, possible, _ = jax.lax.while_loop(running, advance, initial)
     for index, word in enumerate(words):
         possible &= ~data.occupied[rows, index] | (word != 0)
     return words, possible

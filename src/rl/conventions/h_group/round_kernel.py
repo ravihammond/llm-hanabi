@@ -203,6 +203,16 @@ def _closure(reader, row):
         dead=scope.dead)
 
 
+def _frame(reader):
+    """Give both supplier passes the same physical owner and visibility."""
+    # Only support and proof can change. All other fields are the original
+    # evidence, whether this is the first eligibility test or the final one.
+    scope = reader.scope
+    return suppliers._Frame(reader.support, reader.proof, scope.raw, scope.ground,
+                            scope.original_dependencies, scope.bits, scope.hidden,
+                            scope.owned, scope.strong, scope.dead, scope.playable)
+
+
 def _prepare(program, row):
     """Keep ordered supplier positions and closure premises in this owner.
 
@@ -220,7 +230,19 @@ def _prepare(program, row):
     width = program.accepted.shape[-1]
     key = agenda.games[row], agenda.observers[row], jnp.minimum(slots, width - 1)
     eligible = (slots < width) & program.accepted[key]
-    eligible &= agenda.geometry.readings.sources[key] != 0
+    # Only the modeled owner's concealed hand can later lose a veto. The
+    # observer's raw facts, a visible hand and a departed focus stay fixed.
+    # Every active duty is also a potential historical supplier.
+    group = agenda.geometry
+    frame = _frame(program.reader)
+    position = group.focus_position[key].astype(jnp.int32)
+    safe = jnp.maximum(position, 0)
+    domain = jnp.where(position >= 0, suppliers._reader(frame, row, safe),
+                       group.focus_public[key])
+    choices = domain & group.readings.possible[key]
+    sources = group.readings.sources[key]
+    mutable = (position >= 0) & frame.hidden[row, safe] & frame.owned[row, safe]
+    eligible &= ((choices & sources) != 0) & (mutable | ((choices & ~sources) == 0))
     bits = jnp.uint32(1) << (slots & 31).astype(jnp.uint32)
     original = (union(jnp.where(eligible & (slots < 32), bits, 0), 0),
                 union(jnp.where(eligible & (slots >= 32), bits, 0), 0))
@@ -342,7 +364,7 @@ def _schedule(program, row, scope, table, current, inert):
         scope: Original immutable card premises.
         table: Published domains after both ordinary sweeps.
         current: Same domains in the warp's registers.
-        inert: Whether both ordinary sweeps left all domains unchanged.
+        inert: Whether another ordinary sweep would leave these domains intact.
 
     Returns:
         Chronological membership after removing just the inert prefix.
@@ -368,7 +390,16 @@ def _schedule(program, row, scope, table, current, inert):
     related = ((group.supplier_bits[(*key, 0)] & readers[0])
                | (group.supplier_bits[(*key, 1)] & readers[1])) != 0
     useful = ~fixed | (related & ((focus & masks.writers[key]) != 0))
-    simple = fixed & ((focus & ~masks.simple[key]) == 0)
+    # A simple witness for every focus identity preserves this entire hand
+    # unless pinning one could force a second card. Only a different two-way
+    # choice can turn into a new certainty under a single additional donor.
+    pair = valid & (jax.lax.population_count(current.astype(jnp.int32)) == 2)
+    pairs = jnp.where(pair, current, 0)
+    identities = jnp.uint32(1) << jnp.arange(32).astype(jnp.uint32)
+    repeated = union(jnp.where(_counts(pairs) > 1, identities, 0), 0)
+    two = jax.lax.population_count(focus.astype(jnp.int32)) == 2
+    shared = jnp.where(two, repeated, union(pairs, 0))
+    simple = ((focus & ~masks.simple[key]) == 0) & (fixed | ((focus & shared) == 0))
     keep = (slots < width) & program.accepted[key] & match
     keep &= (jnp.max(invalid.astype(jnp.int32)) == 0) & ((readers[0] | readers[1]) != 0)
     first = jnp.min(jnp.where(keep & useful & ~simple, slots, 64))
@@ -399,7 +430,10 @@ def _join(program, row, words, proof, incoming):
     suppliers._write(words, proof, row, counted)
     plgpu.debug_barrier()
     _, valid = _coordinates()
-    changed = valid & (counted[0] != incoming[0])
+    # A physical count removes every spent choice or preserves a word made
+    # entirely of spent choices. A later narrowing cannot undo either case.
+    # Both sweeps therefore repeat unchanged until another singleton appears.
+    changed = valid & (counted[0] != incoming[0]) & duplicates.singleton(counted[0])
     inert = jnp.max(changed.astype(jnp.int32)) == 0
     order = _schedule(program, row, scope, words, counted[0], inert)
     operands = program.closure, program.slots, order, order
@@ -407,9 +441,7 @@ def _join(program, row, words, proof, incoming):
     join_kernel._kernel(reader, agenda.geometry, agenda.focus, program.saves,
                         operands, words, proof)
     plgpu.debug_barrier()
-    return suppliers._Frame(words, proof, scope.raw, scope.ground,
-                            scope.original_dependencies, scope.bits, scope.hidden,
-                            scope.owned, scope.strong, scope.dead, scope.playable)
+    return _frame(reader)
 
 
 def _prove(frame, agenda, row):
@@ -434,15 +466,28 @@ def _prove(frame, agenda, row):
     low = frame.proof[row, cards, 0] | jnp.where(changed, sources.low, 0)
     high = frame.proof[row, cards, 1] | jnp.where(changed, sources.high, 0)
     result = updated, low, high
-    plgpu.debug_barrier()
-    suppliers._write(frame.words, frame.proof, row, result)
-    plgpu.debug_barrier()
+    # A duty cannot remove a card's last live identity. Even the strongest
+    # possible certificates need a genuinely uncertain recipient and either
+    # an exact donor or a mixed strong promise sharing one of those choices.
+    live = updated & ~frame.dead[row]
+    strong = valid & frame.strong[row, cards]
+    ambiguous = strong & ~duplicates.singleton(live)
+    targets = union(jnp.where(ambiguous, live, 0), 0)
+    mixed = strong & duplicates.singleton(live) & ((updated & frame.dead[row]) != 0)
+    possible = valid & (mixed | duplicates.singleton(updated))
+    offered = union(jnp.where(possible, live, 0), 0)
 
-    # Every active duty now sees exactly that updated evidence, irrespective
-    # of the order in which the independent supplier packets were reduced.
-    donors = suppliers._donors(frame, row, updated, cards, valid)
-    duties = suppliers._collect(frame, agenda, row, donors)
-    final = suppliers._exclude(frame, row, duties, result, cards, valid)
+    def refine(_):
+        """Read the updated ordinary evidence before checking any duties."""
+        # Write the new support only if another reader can use it.
+        plgpu.debug_barrier()
+        suppliers._write(frame.words, frame.proof, row, result)
+        plgpu.debug_barrier()
+        donors = suppliers._donors(frame, row, updated, cards, valid)
+        duties = suppliers._collect(frame, agenda, row, donors)
+        return suppliers._exclude(frame, row, duties, result, cards, valid)
+
+    final = jax.lax.cond((targets & offered) != 0, refine, lambda _: result, None)
     plgpu.debug_barrier()
     return final, sources
 
