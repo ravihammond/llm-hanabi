@@ -461,6 +461,11 @@ def _prepare_touch_inputs(state, context):
     useful = _recipient_useful(state, context)
     focus = jnp.maximum(context.focus_slots, 0)[..., None]
     reserved = jnp.take_along_axis(jnp.where(known, 0, useful), focus, axis=-1)[..., 0]
+
+    # An optional old duty can change which new card is the focus. Neither
+    # a side waiver nor a giver Prompt can rely on that reservation.
+    changing_focus = (new.sum(-1) >= 2) & _focus_has_pending_finesse(state, context)
+    reserved = jnp.where(changing_focus, 0, reserved)
     source = jnp.take_along_axis(_target(context.sources, clue), focus, axis=-1)[..., 0]
     side = clue.touched[:, None, :] & (jnp.arange(known.shape[-1]) != focus)
     covered = _contained(_target(context.conditioned.support_masks, clue),
@@ -468,10 +473,6 @@ def _prepare_touch_inputs(state, context):
                          | _target(state.ready.duplicated_masks, clue))
     redundant = (duplicate_rules.singleton(reserved) & ((source & reserved) != 0)
                  & jnp.any(side, axis=-1) & jnp.all(~side | covered, axis=-1))
-    # An optional old duty can make this original already gotten in one local
-    # meaning, changing the focus. Such a clue has no shared fresh reservation.
-    changing_focus = (new.sum(-1) >= 2) & _focus_has_pending_finesse(state, context)
-    redundant &= ~changing_focus
 
     # Usually a fresh side must have been able to hold the reserved identity.
     # If the entire colour or rank has only that identity left, a recognized
@@ -663,6 +664,37 @@ def _connection_inputs(state, authority, context, domain, known_side, original):
         playable, dead, heights.astype(jnp.int32), _existing_counts(context), *waits)
 
 
+def _receiver_connections(inputs, reserved, remaining):
+    """Resolve a protected giver card when the receiver accounts for a last copy.
+
+    Args:
+        inputs: Original connection facts for each game and observer.
+        reserved: Independently useful focus identities in each healthy scope.
+        remaining: Public copy counts for each game and identity.
+
+    Returns:
+        Connection inputs with the receiver's local giver restrictions refined.
+    """
+    # The whole focus domain must agree before we try any connection. Choosing
+    # one possible route here would let that route supply its own evidence.
+    fresh = jnp.take_along_axis(
+        inputs.touched & ~inputs.gotten, inputs.focus[..., None], axis=-1
+    )[..., 0]
+    last = public_authority.pack_identities(remaining == 1)
+    certain = fresh & (inputs.observer == inputs.target)
+    certain &= duplicate_rules.singleton(reserved) & (inputs.domain == reserved)
+    certain &= (reserved & last[:, None]) != 0
+
+    # The giver can see the focus. Remove its sole copy only where the
+    # receiver sees a compatible live original. The usual witness check
+    # still decides whether the remaining possibilities identify that card.
+    protected = inputs.gotten & (inputs.owners == inputs.giver[..., None])
+    other = inputs.sources & ~reserved[..., None] & ~inputs.dead[..., None]
+    compatible = protected & ((other & inputs.visible) != 0)
+    excluded = jnp.where(certain[..., None] & compatible, reserved[..., None], 0)
+    return inputs._replace(restriction=inputs.restriction & ~excluded)
+
+
 def _complete_touch(context, connected, touch):
     """Apply the complete-stack side waiver before the shared touch judgement."""
     # Completion reserves every useful side identity through original suppliers.
@@ -828,7 +860,15 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     saved = save_rules.build(candidates, clue, inputs, original_ready,
                              _all_chop_slots(state), remaining,
                              receiver_sources=_receiver_save_sources(context))
-    # Reuse the existing Saves when deciding what an observed clue requires.
+    # Actor-only previews have no receiving observer. In a selected clue,
+    # a simplified giver scope has already withdrawn its supplier evidence.
+    if context.conditioned.supplier_readers is not None:
+        simplified = jnp.take_along_axis(
+            context.ready.simplified, inputs.giver[..., None], axis=-1
+        )[..., 0]
+        reserved = jnp.where(simplified, 0, touch_inputs.reserved)
+        inputs = _receiver_connections(inputs, reserved, remaining)
+
     connected = connection_rules.build(inputs, saved.masks)
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
                           prepared=touch_inputs)

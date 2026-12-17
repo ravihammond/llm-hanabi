@@ -163,16 +163,32 @@ def _witness(facts, restriction):
 
     Args:
         facts: Original observer-safe input frame.
-        restriction: Real candidate literal restrictions per original card.
+        restriction: Identity restrictions permitted for this supplier check.
 
     Returns:
         Independently guaranteed giver-source identity words per card.
     """
-    # Literal restrictions may isolate a hidden guarantee without creating a role.
+    # The permitted restriction may isolate a hidden guarantee without creating a role.
     domain = facts.sources & restriction
     visible = (facts.owners != facts.giver) & (facts.owners != facts.observer)
     return identity_witness.witnessed(
         domain, visible, facts.dead, facts.useful_copy_guaranteed)
+
+
+def _independent_witness(facts):
+    """Keep the giver's own proof independent of the receiver's deduction.
+
+    Args:
+        facts: Original sources with the incoming clue's local restrictions.
+
+    Returns:
+        Identity witnesses for existing Plays and new Finesse prerequisites.
+    """
+    # The clue changes literal knowledge only in the recipient's hand.
+    # Explaining a giver Prompt cannot establish a separate blind response.
+    literal = jnp.where(facts.owners == facts.giver,
+                        jnp.uint32(hsm_types.FULL_IDENTITY_MASK), facts.restriction)
+    return _witness(facts, literal)
 
 
 def _stage_frontier(facts, identity):
@@ -276,8 +292,8 @@ def _retained_supplier(facts, required, established, eligible):
     retained = facts.roles[:, 0] | facts.roles[:, 2]
     domain = jnp.where((facts.owners == facts.giver) | (facts.owners == facts.target),
                        facts.conditioned, facts.conditioned_sources)
-    guarantee = jnp.where(facts.owners == facts.giver, _witness(facts, jnp.uint32((1 << 25) - 1)),
-                          jnp.uint32((1 << 25) - 1))
+    guarantee = jnp.where(facts.owners == facts.giver, _independent_witness(facts),
+                          jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
     compatible = eligible & ((domain & guarantee & required) != 0)
     own = facts.owners == facts.observer
 
@@ -330,10 +346,8 @@ def _finesse_prerequisite(facts, identity, supplier, member, playable, retained)
     established = facts.gotten & ((permission & required) != 0)
     complete = jnp.any(selected) & jnp.all(~selected | established)
 
-    # Preserve the ordinary window's dependence on every matching original.
-    # Existing shared-copy independence is reused separately by the caller;
-    # this certificate cannot release a selected conditional candidate.
-    witnessed = (_witness(facts, facts.restriction) & required) != 0
+    # A selected conditional card cannot certify a new blind response.
+    witnessed = (_independent_witness(facts) & required) != 0
     basis = selected & witnessed
     independent = jnp.any(basis) & ~jnp.any(basis & facts.conditions)
     return (supplier.role != 0) & complete & independent
@@ -413,8 +427,10 @@ def _clued_supplier(facts, identity, established, committed=False):
     players = facts.required.size
     attempts = eligible.reshape((players, -1))
     possible = jnp.any(attempts, axis=-1)
-    witnessed = eligible & ((_witness(facts, facts.restriction) & required) != 0)
-    proven = jnp.any(witnessed.reshape((players, -1)), axis=-1)
+    # The receiver can explain a Prompt using the last copy. Reusing an
+    # existing Play still needs the original independent identity witness.
+    compatible = eligible & ((_witness(facts, facts.restriction) & required) != 0)
+    proven = jnp.any(compatible.reshape((players, -1)), axis=-1)
     collective = ((facts.required & required) != 0) & (jnp.arange(players) == facts.giver)
     proven |= collective & possible
     count = jnp.sum(proven)
@@ -422,6 +438,7 @@ def _clued_supplier(facts, identity, established, committed=False):
     # A witnessed, currently playable Finesse already supplies this response.
     # Broader owner possibilities do not turn that existing duty into a Prompt.
     current_finesse = connection_qualification.current_finesse_masks(facts)
+    witnessed = eligible & ((_independent_witness(facts) & required) != 0)
     old_play |= witnessed & ((current_finesse & required) != 0)
     guaranteed = old_play & witnessed
     preferred = _preferred_owners(proven, collective, eligible, old_play, guaranteed)

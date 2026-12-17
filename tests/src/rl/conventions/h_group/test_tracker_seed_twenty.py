@@ -1,4 +1,4 @@
-"""Follow the green connection and white receiver beliefs in seed twenty."""
+"""Follow the green and red connections and white receiver beliefs in seed twenty."""
 
 import pytest
 
@@ -9,13 +9,16 @@ from tests.src.rl.conventions.h_group.test_tracker_seed_five_recovery import (
 )
 from tests.src.rl.hsm_profiler.profiler_generation_test_support import (
     advance_following,
+    assert_runtime_complete,
     original_stage,
     runtime_for,
+    seeded_scenario_with_exchange,
 )
 
 
 GREEN_PREFIX = (33, 10, 5, 15)
 COMPLETE_PREFIX = GREEN_PREFIX + (18, 5, 21)
+RED_PREFIX = COMPLETE_PREFIX + (4, 22, 6, 8)
 
 
 @pytest.mark.jax
@@ -147,3 +150,103 @@ def test_a_visible_focus_cannot_be_restricted_to_incompatible_lower_ranks():
     assert clues.play_routes.masks[0, 0, 2] == (1 << 0) | (1 << 1)
     assert not clues.play_routes.evidence_allowed[0, 0, 2].any()
     assert not runtime.state.ready.simplified.any()
+
+
+def _assert_waiting_red_connection(snapshot, *, red_height):
+    """Check the delayed Play and Prompt while the red stack catches up.
+
+    Args:
+        snapshot: One observer's canonical boundary after Bob's red clue.
+        red_height: Expected top rank before or after Cathy plays the Two.
+    """
+    # The clue identifies the Five immediately. Alice and Bob must both wait
+    # for the lower ranks before playing the two newly connected cards.
+    cards = _cards(snapshot)
+    five, four, three = cards[0, 0], cards[1, 2], cards[1, 1]
+    assert (five["card_id"], four["card_id"], three["card_id"]) == (0, 6, 5)
+    assert five["meanings"]["good_touch"] == five["meanings"]["play"] == ["R5"]
+    assert four["meanings"]["good_touch"] == four["meanings"]["prompt"] == ["R4"]
+    assert five["ready"]["play"] == four["ready"]["prompt"] == []
+    assert format_card_note(five) == "r5"
+    assert format_card_note(four) == "r4"
+
+    # Cathy's R2 makes only Bob's R3 ready.
+    assert snapshot["board"]["fireworks"]["R"] == red_height
+    if red_height == 1:
+        two = cards[2, 2]
+        assert two["card_id"] == 20
+        assert two["meanings"]["play"] == two["ready"]["play"] == ["R2"]
+    assert three["meanings"]["play"] == ["R3"]
+    assert three["ready"]["play"] == (["R3"] if red_height == 2 else [])
+
+
+@pytest.mark.jax
+def test_alice_resolves_bobs_red_four_when_he_clues_her_only_useful_red():
+    """Keep all five perspectives on the original red chain through Alice's turn."""
+    runtime = runtime_for(5)
+    runtime.reset(20)
+    advance_following(runtime, RED_PREFIX)
+
+    # Bob can see Alice's unique R5. Alice cannot yet explain how he knows R4.
+    before = _observer_snapshots(runtime)
+    assert _cards(before[0])[1, 2]["meanings"]["good_touch"] == ["R4", "R5"]
+    assert _cards(before[1])[1, 2]["meanings"]["good_touch"] == ["R4"]
+    assert before[1]["actions"][23]["meaning_identities"] == {"delayed_play": ["R5"]}
+
+    # Bob's clue connects to the existing R2 and R3 Plays, then prompts R4.
+    advance_following(runtime, (23,))
+    for observer, snapshot in enumerate(_observer_snapshots(runtime)):
+        _assert_waiting_red_connection(snapshot, red_height=1)
+        for required, role, card_id in ((1, 1, 20), (2, 1, 5), (3, 2, 6)):
+            stage = original_stage(
+                runtime.state, observer, focus=0, identity=4, required=required)
+            assert (stage["role"], stage["candidates"]) == (role, (card_id,))
+
+    # Cathy plays R2, Donald discards, and Emily clues yellow. None of these
+    # events releases Bob's Prompt or lets Alice play her Five prematurely.
+    for action in (6, 0, 24):
+        advance_following(runtime, (action,))
+        observers = _observer_snapshots(runtime)
+        for snapshot in observers:
+            _assert_waiting_red_connection(snapshot, red_height=2)
+
+    alice = observers[0]
+    cards = _cards(alice)
+    assert cards[0, 0]["grounded"] == ["R1", "R2", "R4", "R5"]
+    assert cards[0, 0]["meanings"]["trash"] == ["R1", "R2"]
+    assert cards[0, 0]["meanings"]["duplicated"] == ["R4"]
+    assert cards[1, 1]["meanings"]["duplicated"] == ["R4"]
+    assert cards[1, 2]["meanings"]["duplicated"] == []
+    assert [row["action_id"] for row in alice["actions"] if row["follows"]] == [3]
+
+    # Alice discards on chop. If Bob now discards the prompted R4, neither
+    # the shifted card nor his new draw can inherit the original response.
+    advance_following(runtime, (3,))
+    runtime.advance(2)
+    assert_runtime_complete(runtime)
+    assert runtime.state.hand_card_ids[0, 1, 2:].tolist() == [7, 27]
+    assert not runtime.state.ready.role_masks[0, :, 1, :, 1].any()
+
+
+@pytest.mark.jax
+def test_rejected_red_clue_cannot_establish_bobs_prompt():
+    """Keep a mistaken reading separate from the giver's original evidence."""
+    # Exchange Alice's R5 for an undealt R1. Alice sees the same hands, but
+    # Bob can no longer rule out R5 on his side card and now clues Trash.
+    game = seeded_scenario_with_exchange(20, seat=0, slot=0, identity=0)
+    for action in RED_PREFIX:
+        game.advance(action)
+    group = int(game.state.clues.count[0])
+    assert int(game.state.ready.support_masks[0, 1, 1, 2]) == (1 << 3) | (1 << 4)
+
+    # The rejected clue still marks Alice's red card. It cannot teach an
+    # identity to Bob or establish a Prompt in any observer's records.
+    result = game.advance(23)
+    assert result.violations.tolist() == [True]
+    assert result.follows.tolist() == [False]
+    assert_runtime_complete(game)
+    assert game.state.literal_positive[0, 0]
+    assert int(game.state.literal_masks[0, 0]) == 0b11111
+    assert not game.state.clues.play_routes.evidence_allowed[0, :, group].any()
+    assert not game.state.ready.role_masks[0, :, 1, 2, 1].any()
+    assert int(game.state.ready.support_masks[0, 1, 1, 2]) == (1 << 3) | (1 << 4)
