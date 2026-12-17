@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 
-from . import lane_closure, lane_stages, support_lanes
+from . import lane_closure, lane_stages, support_lanes, workers
 
 
 def _save(save, focus, cards, revealed, support, stages, original):
@@ -65,6 +65,46 @@ def _close(words, possible, certified, cards, geometry):
     return support_lanes.LaneView(words, possible, certified & possible)
 
 
+def _gpu_views(routes, saves, focus, cards, revealed, support, playable,
+               original, stages, closure):
+    """Condition the ten original meanings before one fused GPU calculation.
+
+    Args:
+        routes: Prepared Play program for this observer.
+        saves: Stage-free Save alternatives.
+        focus: Stable card ID of the original focus.
+        cards: Current hand positions.
+        revealed: Public reveal ledger.
+        support: Identity words before this clue.
+        playable: Publicly playable ranks.
+        original: Prepared immutable group geometry.
+        stages: Shared adjustable slot map.
+        closure: Physical counts and fixed donors for the current scope.
+
+    Returns:
+        Closed lane words before the shared evidence projection.
+    """
+    # Read the focus with the same public-reveal and hidden-hand rules as
+    # the ordinary path. The kernel needs only the compact resulting words.
+    from . import lane_kernel
+
+    identities = jnp.concatenate((routes.identities, saves.identities))
+    alive = jnp.concatenate((routes.alive, saves.alive))
+    words, possible = jax.vmap(
+        lane_stages.focus_words, in_axes=(0, 0) + (None,) * 6)(
+            identities, alive, focus, cards, revealed, support, stages, original)
+    geometry = original.routes
+    safe = jnp.minimum(closure.indices, cards.shape[0] - 1)
+    occupied = closure.valid & (cards[safe] >= 0)
+    return lane_kernel.close(lane_kernel.Inputs(
+        words, possible, support, stages.slots, playable,
+        routes.stage_identity_masks, routes.stage_words, routes.window_words,
+        geometry.positions, geometry.flags, geometry.wait_masks,
+        geometry.wait_sources, closure.hidden, closure.strong, occupied,
+        closure.capacity_words, closure.external_once, closure.external_twice,
+        closure.dead))
+
+
 @jax.jit
 def views(
     routes,
@@ -104,29 +144,27 @@ def views(
     # Restrict every original meaning separately and close them with the same
     # shared premises.
     route_geometry = None if original is None else original.routes
-    play = jax.vmap(
-        lane_stages.restrict_words, in_axes=(0,) + (None,) * 8 + (0,)
-    )(
-        routes,
-        focus,
-        cards,
-        revealed,
-        support,
-        playable,
-        lookup,
-        stages,
-        original,
-        route_geometry,
-    )
-    save = jax.vmap(_save, in_axes=(0,) + (None,) * 6)(
-        saves, focus, cards, revealed, support, stages, original
-    )
-    provisional = jax.tree.map(
-        lambda a, b: jnp.concatenate((a, b), 0), play, save
-    )
-    local = jax.vmap(_close, in_axes=(0, 0, 0, None, None))(
-        *provisional, cards, closure
-    )
+    if (workers.parallel_tiles() and hasattr(routes, "stage_words")
+            and route_geometry is not None and route_geometry.wait_masks is not None
+            and route_geometry.wait_sources is not None
+            and route_geometry.positions.shape == (5, 4, 4)
+            and cards.shape == (20,) and stages.indices.shape == (8,)):
+        local = _gpu_views(routes, saves, focus, cards, revealed, support, playable,
+                           original, stages, closure)
+    else:
+        play = jax.vmap(
+            lane_stages.restrict_words, in_axes=(0,) + (None,) * 8 + (0,)
+        )(routes, focus, cards, revealed, support, playable, lookup, stages,
+          original, route_geometry)
+        save = jax.vmap(_save, in_axes=(0,) + (None,) * 6)(
+            saves, focus, cards, revealed, support, stages, original
+        )
+        provisional = jax.tree.map(
+            lambda a, b: jnp.concatenate((a, b), 0), play, save
+        )
+        local = jax.vmap(_close, in_axes=(0, 0, 0, None, None))(
+            *provisional, cards, closure
+        )
     # Publish through the same evidence rule as full scopes, after all original
     # connector assumptions have passed their compatibility checks.
     indices = jnp.minimum(stages.indices, cards.shape[0] - 1)

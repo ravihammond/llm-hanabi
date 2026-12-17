@@ -1,5 +1,7 @@
 """Keep local alternatives and evidence exact in concealed-card storage."""
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -73,6 +75,53 @@ def test_compact_alternatives_publish_one_exact_scope_update():
     np.testing.assert_array_equal(result, [2, 1, 2, 64, 32, 1024])
     np.testing.assert_array_equal(evidence[:, 0], [3, 2, 7, 8, 16, 32])
     np.testing.assert_array_equal(evidence[:, 1], 0)
+
+
+@pytest.mark.jax
+def test_fused_five_player_closure_matches_original_prompt_and_save(monkeypatch):
+    """Compare every surviving lane and its certification on a five-seat hand.
+
+    Args:
+        monkeypatch: Run the same Pallas program through JAX's interpreter.
+    """
+    from rl.conventions.h_group import lane_closure, lane_compact, lane_kernel
+    from rl.conventions.h_group import lane_stages, prompt_waits
+
+    # Extend the aliased Prompt example with fixed visible cards and a Save.
+    routes, _, words, strong, _, capacity = _local_example()
+    cards = jnp.arange(20, dtype=jnp.int32)
+    words = jnp.pad(words, (0, 14), constant_values=2048)
+    strong = jnp.pad(strong, (0, 14))
+    saves = records.make_save_routes(
+        jnp.array([1, -1, -1, -1, -1]), jnp.array([4, 0, 0, 0, 0]),
+        jnp.array([True, False, False, False, False]))
+    indices = cards[:8]
+    lookup = record_geometry.current_positions(cards)
+    public = jnp.full(50, -1, jnp.int32)
+    geometry = record_geometry.prepare_group(
+        routes, jnp.int32(0), cards, public, lookup, 4, prompt_waits.empty((), 20))
+    stages = lane_stages.prepare(indices, cards)
+    closure = lane_closure.prepare(
+        indices, cards, words, strong, cards < 8, capacity, jnp.uint32(0))
+    program = record_program.prepare(routes)
+    playable = jnp.uint32(1)
+    reference = lane_compact.views(
+        program, saves, 0, cards, public, words, playable, lookup,
+        geometry, stages, closure)
+
+    # The kernel computes conditional assumptions before the evidence gate.
+    # Publish through that same gate before comparing them with the reference.
+    interpret = functools.partial(lane_kernel.pl.pallas_call, interpret=True)
+    monkeypatch.setattr(lane_kernel.pl, "pallas_call", interpret)
+    local = lane_compact._gpu_views(
+        program, saves, 0, cards, public, words, playable, geometry, stages, closure)
+    result = support_lanes.export_view(
+        local, words[indices], indices == 0, routes.evidence_allowed)
+    np.testing.assert_array_equal(result.possible, reference.possible)
+    np.testing.assert_array_equal(result.certified, reference.certified)
+    assert result.possible[0] and result.possible[5]
+    np.testing.assert_array_equal(result.domains[result.possible],
+                                  reference.domains[reference.possible])
 
 
 def _retained_scope():

@@ -12,6 +12,10 @@ from . import hsm_types, provenance
 
 ONES = sum(1 << (5 * color) for color in range(5))
 FIVES = ONES << 4
+# Fold constant complements before tracing, including inside Triton kernels.
+NOT_FIVES = FIVES ^ 0xFFFFFFFF
+NOT_ONES = ONES ^ 0xFFFFFFFF
+ABOVE_TWO = (ONES | (ONES << 1)) ^ 0xFFFFFFFF
 
 
 class WaitGeometry(NamedTuple):
@@ -87,9 +91,8 @@ def completed_prefix(words):
     """
     # A successful Yellow Two accounts for Yellow One without copying its chain.
     words = jnp.asarray(words, jnp.uint32)
-    words |= (words & ~jnp.uint32(ONES)) >> jnp.uint32(1)
-    lower_two = jnp.uint32(ONES | (ONES << 1))
-    words |= (words & ~lower_two) >> jnp.uint32(2)
+    words |= (words & jnp.uint32(NOT_ONES)) >> jnp.uint32(1)
+    words |= (words & jnp.uint32(ABOVE_TWO)) >> jnp.uint32(2)
     return words | ((words & jnp.uint32(FIVES)) >> jnp.uint32(4))
 
 
@@ -186,7 +189,7 @@ def _safe_words(words, required, available, waits):
         Preserved candidate words and the frontier after any necessary wait.
     """
     # An uncertain card retains both its current reply and its delayed reading.
-    enabled = (waits & ~jnp.uint32(FIVES)) << jnp.uint32(1)
+    enabled = (waits & jnp.uint32(NOT_FIVES)) << jnp.uint32(1)
     safe = words & (available | required | enabled)
     certain = (safe != 0) & ((safe & (safe - jnp.uint32(1))) == 0)
     certain &= (safe & enabled) != 0

@@ -127,7 +127,7 @@ def advance_prefix_ranks(playable, safe):
     remaining = jnp.where(
         duplicates.singleton(safe), playable & ~safe, playable
     )
-    return remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
+    return remaining | ((safe & jnp.uint32(prompt_waits.NOT_FIVES)) << jnp.uint32(1))
 
 
 def _prompt_prefix(domains, positions, valid, mask, playable, enabled,
