@@ -414,20 +414,10 @@ def _sparse_prompt_stage(
 
 
 def _prompt_sources(
-    route,
-    cards,
-    original,
-    original_proof,
-    visible,
-    focus_dependency,
-    focus_reader,
-    playable,
-    lookup=None,
-    geometry=None,
-    *,
-    focus_id,
+    route, cards, original, original_proof, visible, focus_dependency,
+    focus_reader, playable, lookup, geometry, compatible, *, focus_id,
 ):
-    """Materialize original Prompt certificates once after all four stages.
+    """Materialize certificates through the last eligible original Prompt.
 
     Args:
         route: One original Play alternative and its ordered response stages.
@@ -443,45 +433,49 @@ def _prompt_sources(
         playable: Public identity word for ranks currently available to play.
         lookup: Optional stable-ID lookup storing current position plus one.
         geometry: Optional candidate geometry for this one Play alternative.
+        compatible: Whether this alternative fits the current focus reader.
         focus_id: Stable ID of the original clue focus.
 
     Returns:
         Card-sized Prompt certificates with their original prefix dependencies.
     """
-    # Only the small predecessor state crosses stages; card packets are built
-    # once.
+    # A prefix can publish evidence only at an open Prompt with an original
+    # attempt. Retain every earlier stage because it can change that attempt.
+    prompt = (route.stage_roles == 2) & ~route.done & ~route.stage_retired
+    if geometry is not None:
+        prompt &= (geometry.flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
+    prompt &= compatible & route.evidence_allowed
+    stages = prompt.shape[0]
+    stop = jnp.max(jnp.where(prompt, jnp.arange(stages) + 1, 0))
     initial = jnp.zeros_like(cards, jnp.bool_), focus_dependency, playable
-    if lookup is None and geometry is None:
-        lookup = support_lanes.current_positions(cards)
+    unused = jnp.full(stages, -1, jnp.int32)
 
-    def stage(current, index):
+    def stage(index, current):
         """Keep supplier consumption and evidence in original predecessor order.
 
         Args:
-            current: Consumed cards, preceding dependencies and available playable
-                ranks.
             index: Original stage index from zero through three.
+            current: Prefix state, selected positions and scalar certificates.
 
         Returns:
-            The next-stage carry and this stage's optional certificate.
+            The new prefix and the sparse certificates collected so far.
         """
         # The next original stage inherits only earlier consumption and prefix
         # evidence.
-        return _sparse_prompt_stage(
-            route,
-            index,
-            cards,
-            original,
-            original_proof,
-            visible,
-            focus_reader,
-            current,
-            lookup,
-            geometry,
-            focus_id=focus_id,
-        )
+        prefix, indices, sources = current
+        prefix, (selected, packet) = _sparse_prompt_stage(
+            route, index, cards, original, original_proof, visible, focus_reader,
+            prefix, lookup, geometry, focus_id=focus_id)
 
-    _, (indices, sources) = jax.lax.scan(stage, initial, jnp.arange(4))
+        # Each stage writes only its own slot. Later stages keep their original
+        # priority even when they name a card selected earlier.
+        store = partial(jax.lax.dynamic_update_index_in_dim, index=index, axis=0)
+        indices = store(indices, selected.astype(indices.dtype))
+        sources = jax.tree.map(store, sources, packet)
+        return prefix, indices, sources
+
+    _, indices, sources = jax.lax.fori_loop(
+        0, stop, stage, (initial, unused, empty(stages)))
     return _scatter_sources(cards.shape[0], indices, sources)
 
 
@@ -578,9 +572,9 @@ def group_proofs(
     )
     if not active_only:
         prompt = partial(_prompt_sources, focus_id=focus)
-        prefixes = jax.vmap(prompt, in_axes=(0,) + (None,) * 8 + (0,))(
+        prefixes = jax.vmap(prompt, in_axes=(0,) + (None,) * 8 + (0, 0))(
             routes, cards, raw & ground, original_proof, ~hidden, dependency,
-            visible_reader, playable, lookup, route_geometry,
+            visible_reader, playable, lookup, route_geometry, compatible,
         )
         results = choose(results, prefixes, require_same=False)
     # Both certificate producers obey the same admission permission. Keep all

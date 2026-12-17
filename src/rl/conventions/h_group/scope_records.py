@@ -230,6 +230,21 @@ def _reader_dependencies(routes, focus, proof, scope, geometry=None):
     )
 
 
+def group_order(count, eligible):
+    """List contributing groups in their original chronological order.
+
+    Args:
+        count: Number of clues recorded for this game.
+        eligible: Flags for groups that could affect this calculation.
+
+    Returns:
+        A fixed-width list of original indices and its used length.
+    """
+    # Retain every eligible record. Padding never enters the chronological walk.
+    keep = eligible & (jnp.arange(eligible.size) < count)
+    return jnp.nonzero(keep, size=keep.size)[0], keep.sum(dtype=jnp.int32)
+
+
 def _group_orders(bank, game, observer, geometry):
     """Keep the original clue indices that can affect each deduction.
 
@@ -240,45 +255,42 @@ def _group_orders(bank, game, observer, geometry):
         geometry: Prepared original positions and route operands, if available.
 
     Returns:
-        Ordered indices and counts for joins and supplier proofs respectively.
-        Without prepared operands, both walks use the complete original order.
+        Separate orders for joins, historical certificates and current duties.
+        Without prepared operands, each walk uses the complete original order.
     """
     # The geometry already identifies original candidates still in hand. Direct
     # callers without it can walk the bank without rebuilding that information.
     if geometry is None or geometry.program is None:
-        return None, None
+        return None, None, None
     groups = record_geometry.group_at(geometry, game, observer, slice(None))
     routes = groups.program
     accepted = bank.accepted[game, observer]
-    accepted &= jnp.arange(accepted.size) < bank.count[game]
+    count = bank.count[game]
 
     # Even a retired meaning can restrict an identity. Omit a join only when
     # this observer has no surviving Play or Save to contribute to its union.
     meanings = routes.alive.any(-1) | bank.save_routes.alive[game, observer].any(-1)
 
-    # Both proof passes need a qualified Play with an original supplier. Keep
-    # the whole group so all sibling readings still participate in unanimity.
-    present = (groups.routes.flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
-    stages = jnp.any(present & (routes.stage_roles != 0), axis=-1)
-    suppliers = jnp.any(routes.alive & routes.evidence_allowed & stages, axis=-1)
+    # The ordinary certificate requires an unanswered stage. A Prompt prefix
+    # needs an unfinished stage, so an answered stage cannot certify either way.
+    flags = groups.routes.flags
+    present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
+    answered = ((flags >> jnp.uint8(5)) & 1) != 0
+    stages = present & ~answered & (routes.stage_roles != 0)
+    qualified = routes.alive & routes.evidence_allowed
+    suppliers = jnp.any(qualified & stages.any(-1), axis=-1)
 
-    def order(eligible):
-        """Return a fixed-width list of original indices and its used length.
-
-        Args:
-            eligible: Groups that could contribute to this deduction.
-
-        Returns:
-            Original indices in chronological order and their count.
-        """
-        # Keep all eligible slots. Padding never enters the chronological walk.
-        keep = accepted & eligible
-        return jnp.nonzero(keep, size=keep.size)[0], keep.sum(dtype=jnp.int32)
-
-    return order(meanings), order(suppliers)
+    # Historical facts can survive retirement or focus departure. A current
+    # duty needs a held focus and an open stage in the same live alternative.
+    active = stages & ~routes.done & ~routes.stage_retired
+    duties = jnp.any(qualified & ~routes.retired & active.any(-1), axis=-1)
+    duties &= groups.focus_position >= 0
+    return (group_order(count, accepted & meanings),
+            group_order(count, accepted & suppliers),
+            group_order(count, accepted & duties))
 
 
-def _visit_groups(count, order, operation, initial):
+def visit_groups(count, order, operation, initial):
     """Apply one deduction in the original order of the retained clues.
 
     Args:
@@ -384,7 +396,7 @@ def join_clues(support, proof, bank, game, observer, scope,
         return (jnp.where(changed, narrowed, words),
                 evidence | jnp.where(changed[:, None], dependency, 0))
 
-    return _visit_groups(bank.count[game], order, join, (support, proof))
+    return visit_groups(bank.count[game], order, join, (support, proof))
 
 
 def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
@@ -460,7 +472,7 @@ def certify_clues(support, proof, bank, game, observer, scope, geometry=None,
         )
         return clue_sources.choose(current, candidate)
 
-    return _visit_groups(
+    return visit_groups(
         bank.count[game], order, certify, clue_sources.empty(support.shape[0]))
 
 
@@ -508,9 +520,9 @@ def advance(
         scope.dead,
         scope.bits,
     )
-    # Only the original records determine eligibility. Both certificate passes
-    # can share indices while still reading their own current support and proof.
-    joins, suppliers = _group_orders(bank, game, observer, geometry)
+    # The observer's eligibility lists are shared across every modeled owner.
+    # Each owner still reads all sibling alternatives with its own premises.
+    joins, suppliers, active = _group_orders(bank, game, observer, geometry)
     support, proof = join_clues(
         support, proof, bank, game, observer, scope, closure_indices, geometry,
         order=joins)
@@ -521,7 +533,7 @@ def advance(
     # useful-copy refinement. Qualify each exclusion independently of its target.
     duties = certify_clues(
         support, proof, bank, game, observer, scope, geometry, active_only=True,
-        order=suppliers)
+        order=active)
     support, proof = clue_sources.exclude_active_copies(
         support, proof, duties, scope.strong, scope.dead, scope.bits
     )
@@ -837,8 +849,13 @@ def project_clues(support, proof, sources, bank, game, observer, scope, *,
                               closure_indices, geometry,
                               closure_geometry, include_receivers)
 
-    result = jax.lax.fori_loop(
-        0, jnp.minimum(bank.count[game], 64), project, initial)
+    # Rejected interpretations can still carry receiver beliefs. Keep every
+    # admitted group, including touch contributions without a live focus lane.
+    admitted = bank.accepted[game, observer]
+    if include_receivers:
+        admitted |= bank.interpreted[game, observer]
+    count = bank.count[game]
+    result = visit_groups(count, group_order(count, admitted), project, initial)
     if include_receivers:
         # Retain one compact exclusion word after every independent clue has
         # had its chance to preserve an identity on the same original card.

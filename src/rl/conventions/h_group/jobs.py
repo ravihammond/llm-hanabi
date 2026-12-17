@@ -65,6 +65,12 @@ def _store_answers(answers, indices, tile_answers):
     return jax.tree.map(store, answers, tile_answers)
 
 
+def _parallel_queue(batch):
+    """Choose the full game axis for large GPU question queues."""
+    # Small queues already fit inside the original bounded workspace.
+    return batch > 128 and workers.parallel_tiles()
+
+
 def _run_queue(active, width, initial, evaluate, record_work):
     """Schedule one independent question per eligible game.
 
@@ -82,7 +88,7 @@ def _run_queue(active, width, initial, evaluate, record_work):
     # entire calculation when no game needs it, including late-game discards.
     batch = active.size
     work = work_counts.empty(batch) if record_work else None
-    if batch > 128 and workers.parallel_tiles():
+    if _parallel_queue(batch):
         def run_all():
             """Use the original contiguous bank without gathering or scattering."""
             # Inactive rows can do padded work but cannot change an answer.
@@ -299,8 +305,93 @@ def _store_requested(previous, verdict, action_ids, legal, selected, enabled):
     return jax.tree.map(publish, previous, verdict)
 
 
+def _pack_alternatives(pending):
+    """Share idle GPU rows among games still needing a clue witness.
+
+    Args:
+        pending: Unanswered legal clues in canonical order for each game.
+
+    Returns:
+        Scheduled membership, game indices, clue codes and real worker flags.
+    """
+    # Give each unfinished game the same allowance. Its first question always
+    # fits, and the total number of scheduled questions cannot exceed the batch.
+    batch = pending.shape[0]
+    active = jnp.any(pending, axis=-1).sum()
+    rank = jnp.cumsum(pending, axis=-1)
+    chosen = pending & (rank * active <= batch)
+
+    # Keep the ordinary batch width. Padding reads a valid row and publishes
+    # nothing even when that game has a real question elsewhere in the wave.
+    games, codes = jnp.nonzero(chosen, size=batch, fill_value=0)
+    enabled = jnp.arange(batch) < chosen.sum()
+    return chosen, games, codes, enabled
+
+
+def _gather_actors(actor, games):
+    """Read existing actor contexts in the order of this wave's questions.
+
+    Args:
+        actor: Prepared original actors and their frozen SELF stages.
+        games: Source game for each question, including repeated games.
+
+    Returns:
+        The same prepared facts with one row per scheduled worker.
+    """
+    # The four SELF stages have time before games. Keep that order when
+    # selecting them and gather the other fields by their leading game axis.
+    context = actor.prepared
+    ordinary = context._replace(self_support=None, self_dependencies=None, self_sources=None)
+    queued = _gather_games(actor._replace(prepared=ordinary), games)
+
+    def select_stage(values):
+        """Keep every original deduction stage for each selected game."""
+        # Candidates in the same game borrow exactly the same frozen premises.
+        return values[:, games]
+
+    prepared = queued.prepared._replace(
+        self_support=select_stage(context.self_support),
+        self_dependencies=select_stage(context.self_dependencies),
+        self_sources=jax.tree.map(select_stage, context.self_sources))
+    return queued._replace(prepared=prepared)
+
+
+def _store_alternatives(progress, chosen, games, enabled, verdict, value, players):
+    """Combine the independent answers to each game's availability question.
+
+    Args:
+        progress: Prior clues, answers and optional work counters.
+        chosen: Membership of the questions scheduled in this wave.
+        games: Source game for each candidate.
+        enabled: Real workers in the fixed batch.
+        verdict: Candidate classifications in worker order.
+        value: Whether each candidate meets the minimum clue value.
+        players: Number of players for the shared graph counters.
+
+    Returns:
+        Original game order with all scheduled clues marked as visited.
+    """
+    # A single witness settles availability. If none exists, any failed proof
+    # must still reach the caller. Count both flags for repeated game indices.
+    witness = verdict.follows & value
+    failed = verdict.unresolved | verdict.capacity_overflow
+    flags = jnp.stack((witness, failed), axis=-1) & enabled[:, None]
+    totals = jnp.zeros(flags.shape, jnp.int32).at[games].add(flags.astype(jnp.int32))
+    answers = progress.answers._replace(
+        available=progress.answers.available | (totals[:, 0] != 0),
+        incomplete=progress.answers.incomplete | (totals[:, 1] != 0))
+
+    # The profiler charges every scheduled question to its own game, even
+    # when an earlier question in the same wave also supplied a witness.
+    work = progress.work
+    if work is not None:
+        tile = work_counts.record(work_counts.empty(games.size), enabled, "candidate", players)
+        work = work_counts.scatter(work, games, tile)
+    return QuestionProgress(progress.seen | chosen, answers, work)
+
+
 def _question_wave(actor, authority_state, action_ids, legal, progress, pending, topology, profile):
-    """Evaluate one distinct candidate per game against the shared actor bank.
+    """Evaluate independent candidates against the shared actor bank.
 
     Args:
         actor: One prepared prospective actor context for each tiled game.
@@ -313,12 +404,18 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
         profile: Static flag selecting an inspection-only compact result.
 
     Returns:
-        Progress after at most one homogeneous clue job per tiled game.
+        Progress after one batch of distinct clue questions.
     """
-    # Different games may choose different action IDs in the same parallel
-    # operation. No state or retained bank is gathered again for a candidate.
-    enabled = jnp.any(pending, -1)
-    code = jnp.argmax(pending, axis=-1)
+    # Only selected discards ask for existence alone. Requested verdicts and
+    # diagnostics keep their original one-question-per-game schedule.
+    fill = not profile and action_ids.shape[1] == 0 and _parallel_queue(pending.shape[0])
+    if fill:
+        chosen, games, code, enabled = _pack_alternatives(pending)
+        actor = _gather_actors(actor, games)
+        authority_state = _gather_games(authority_state, games)
+    else:
+        enabled = jnp.any(pending, -1)
+        code = jnp.argmax(pending, axis=-1)
     selected = code + 2 * topology.hand_size
     # A witness can finish one game while other games still need more clues.
     state = _active_history(actor.state, enabled)
@@ -328,6 +425,11 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
         verdict, value, diagnostic = clue_rules.inspect_prepared(*arguments)
     else:
         verdict, value = clue_rules.evaluate_prepared(*arguments)
+    if fill:
+        return _store_alternatives(
+            progress, chosen, games, enabled, verdict, value, topology.num_players)
+
+    # Restore explicit answers to the caller's original columns.
     clues = _store_requested(progress.answers.clues, verdict,
                               action_ids, legal, selected, enabled)
     available = progress.answers.available | (verdict.follows & value)
@@ -376,13 +478,14 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
 
     def pending(carry):
         """Stop after every needed clue or the explicit finite action bound."""
-        # Each active game consumes a distinct unseen clue at every wave.
+        # Each active game consumes at least one unseen clue at every wave.
         number, current = carry
         remaining = _remaining_questions(current, requested, possible, needed)
         return (number < possible.shape[-1]) & jnp.any(remaining)
 
     def evaluate(carry):
         """Run the next parallel clue wave using unchanged original contexts."""
+        # A newly settled game releases its workers for the next wave.
         number, current = carry
         remaining = _remaining_questions(current, requested, possible, needed)
         current = _question_wave(actor, authority_state, action_ids, legal,

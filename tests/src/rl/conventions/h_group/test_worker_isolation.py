@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import jobs, work_counts, workers
+from rl.conventions.h_group import hsm_types, jobs, work_counts, workers
 
 
 def _shift_original(cards, increment, enabled):
@@ -252,3 +252,46 @@ def test_parallel_questions_keep_inactive_answers_and_count_work(monkeypatch, si
         inactive = int((~active).sum()) if active.any() else 0
         np.testing.assert_array_equal(work.inactive, inactive * counts)
         assert not np.asarray(work.worker_padding).any()
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("size", (129, 1024))
+def test_discard_questions_use_idle_rows_without_sharing_witnesses(size):
+    """Keep each discard witness and every extra question in its own game.
+
+    Args:
+        size: Original game count for partial and full training queues.
+    """
+    # The first and last games can use the spare rows for different clues.
+    # Every padded worker points at game zero and would corrupt its answer
+    # if its synthetic witness escaped into the reduction.
+    rows = jnp.arange(size)
+    pending = jnp.zeros((size, 40), bool)
+    pending = pending.at[0, 5:8].set(True).at[-1, 2:4].set(True)
+    chosen, games, codes, enabled = jax.jit(jobs._pack_alternatives)(pending)
+    np.testing.assert_array_equal(chosen, pending)
+    np.testing.assert_array_equal(games[:5], [0, 0, 0, size - 1, size - 1])
+    np.testing.assert_array_equal(codes[:5], [5, 6, 7, 2, 3])
+    np.testing.assert_array_equal(enabled, rows < 5)
+
+    # One real witness belongs to the last game. The first game has a failed
+    # proof and no witness. Every numerical question still counts as work.
+    empty = rows < 0
+    verdict = hsm_types.HSMClassification((rows == 4) | ~enabled, empty, empty, rows == 1)
+    answers = jobs.ActorAnswers(None, empty, empty)
+    progress = jobs.QuestionProgress(jnp.zeros_like(chosen), answers, work_counts.empty(size))
+    result = jobs._store_alternatives(
+        progress, chosen, games, enabled, verdict, ~empty, 5)
+    np.testing.assert_array_equal(result.seen, pending)
+    np.testing.assert_array_equal(result.answers.available, rows == size - 1)
+    np.testing.assert_array_equal(result.answers.incomplete, rows == 0)
+    counts = np.array([1, 1, 0])
+    np.testing.assert_array_equal(result.work.logical, pending.sum(-1)[:, None] * counts)
+    np.testing.assert_array_equal(result.work.inactive, (size - 5) * counts)
+
+    # Under full load each game gets one question, including the final row.
+    dense = jnp.ones_like(pending)
+    chosen, games, codes, enabled = jax.jit(jobs._pack_alternatives)(dense)
+    np.testing.assert_array_equal(games, rows)
+    np.testing.assert_array_equal(codes, jnp.zeros_like(rows))
+    assert enabled.all() and chosen[:, 0].all() and chosen.sum() == size

@@ -111,7 +111,40 @@ def _focus_domain(focus, support, scope, physical_reader):
     return domain, readers
 
 
-def _blocking_duties(support, proof, bank, game, observer, scope):
+def _finesse_orders(bank, game, observer, diagnostics):
+    """Keep groups that can supply a blocker or a visible Finesse.
+
+    Args:
+        bank: Original clue records for the batch.
+        game: Current game index.
+        observer: Current observer seat.
+        diagnostics: Whether to include waiting Finesses for inspection.
+
+    Returns:
+        Chronological orders for blockers and visible observations.
+    """
+    # Only a pending Finesse with evidence permission can supply either fact.
+    # Keep its whole group so sibling readings and Saves retain their vetoes.
+    routes = bank.play_routes
+    index = game, observer
+    pending = (routes.stage_roles[index] == 3) & ~routes.done[index]
+    pending &= ~routes.stage_retired[index]
+    eligible = routes.alive[index] & routes.evidence_allowed[index]
+    accepted = bank.accepted[index]
+    count = bank.count[game]
+    active = accepted & jnp.any(eligible & pending.any(-1), axis=-1)
+    order = scope_records.group_order(count, active)
+    if diagnostics:
+        return None, order
+
+    # An unconditional duty can block deferral, but only a conditional window
+    # can establish the visible supplier reached by that deferral.
+    conditional = (pending & routes.conditional[index]).any(-1)
+    visible = accepted & jnp.any(eligible & conditional, axis=-1)
+    return order, scope_records.group_order(count, visible)
+
+
+def _blocking_duties(support, proof, bank, game, observer, scope, order):
     """Collect established hidden blockers before observing any new source.
 
     Args:
@@ -121,6 +154,7 @@ def _blocking_duties(support, proof, bank, game, observer, scope):
         game: Current game index.
         observer: Current observer seat.
         scope: Original SELF premises.
+        order: Chronological groups containing an eligible Finesse.
 
     Returns:
         Boolean current-card flags accumulated across accepted original groups.
@@ -137,8 +171,8 @@ def _blocking_duties(support, proof, bank, game, observer, scope):
             routes, focus, support, proof, scope)
         return duties | jnp.any(rows & compatible[:, None], axis=0)
 
-    return jax.lax.fori_loop(0, jnp.minimum(bank.count[game], 64), add,
-                             jnp.zeros_like(scope.cards, jnp.bool_))
+    return scope_records.visit_groups(
+        bank.count[game], order, add, jnp.zeros_like(scope.cards, jnp.bool_))
 
 
 def _lane_observation(route, focus, support, proof, duties, scope):
@@ -285,8 +319,11 @@ def collect(support, proof, bank, game, observer, scope, *, diagnostics=False):
     # Freeze blockers first; one newly observed source cannot justify another
     # hidden deferral during this same pass through original clue groups.
     # Inspection needs no deferral proof and skips that existing traversal.
-    duties = (None if diagnostics else
-              _blocking_duties(support, proof, bank, game, observer, scope))
+    blockers, observations = _finesse_orders(bank, game, observer, diagnostics)
+    duties = None
+    if not diagnostics:
+        duties = _blocking_duties(
+            support, proof, bank, game, observer, scope, blockers)
 
     def add(index, previous):
         """Retain the latest original group's visible observation.
@@ -311,5 +348,5 @@ def collect(support, proof, bank, game, observer, scope, *, diagnostics=False):
             jnp.where(take[:, None], candidate.readers, previous.readers),
             jnp.where(take, candidate.established, previous.established))
 
-    return jax.lax.fori_loop(0, jnp.minimum(bank.count[game], 64), add,
-                             clue_sources.empty(scope.cards.shape[0]))
+    return scope_records.visit_groups(
+        bank.count[game], observations, add, clue_sources.empty(scope.cards.shape[0]))
