@@ -35,7 +35,18 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Independent owners](09172b4b.csv) 09172b4b, 9535306 | 0.1114 s | 2.7653 s | 2.6539 s | 45.76 ms | 47.52 ms |
 | [Response windows](b2bff2f1.csv) b2bff2f1, 9535578 | 0.1097 s | 2.6666 s | 2.5569 s | 44.08 ms | 45.84 ms |
 | [Parallel clue laws](e110214e.csv) e110214e, 9535981 | 0.1127 s | 2.3666 s | 2.2539 s | 38.86 ms | 40.40 ms |
+| [Count and geometry reuse](68cc97e2.csv) 68cc97e2, 9536611 | 0.1097 s | 2.2044 s | 2.0947 s | 36.12 ms | 37.57 ms |
+| [Overlapping deductions](91aa8755.csv) 91aa8755, 9536578 | 0.1103 s | 2.1158 s | 2.0055 s | 34.58 ms | 35.91 ms |
+| [Training evidence reuse](724f38fd.csv) 724f38fd, 9536788 | 0.1106 s | 1.9262 s | 1.8156 s | 31.30 ms | 32.79 ms |
 | [Experimental JAX with CUDA copy counting](copycuda.csv) 9536109 | 0.1127 s | 0.6181 s | 0.5054 s | 8.71 ms | 9.01 ms |
+| [Experimental CUDA matching and finalization](bothfinish.csv) 9536911 | 0.1108 s | 0.4737 s | 0.3630 s | 6.26 ms | 6.49 ms |
+
+Revision labels identify the corresponding GPU algorithms. Measurements were
+made from SHA-256 checked overlays on 0a942757 before commits. The later
+cleanup preserves the GPU calculations. For example, the production CPU
+code at 91aa8755 uses a bounded workspace for small owner queues. Repeated
+times vary. Job 9536443 measured 40.12 ms on the same code as job 9536611,
+with a 2.28 ms plain mean compared to 1.89 ms on the repeat.
 
 The CUDA experiment replaces several operations with custom GPU kernels,
 including duplicate evidence shared across all four cards. Its timing covers
@@ -44,6 +55,9 @@ from the training code. Only the JAX path above is in the repository.
 Job 9536109 matched the 58 GPU snapshots. The protected replay suite ran on
 the production JAX implementation. The experimental archive SHA-256 is
 `a4e1c5002d0cc15f0c5f8d652c838d1c37c076d699506cc90f110d6010fca570`.
+Job 9536911 fused the physical match with the final hand calculation. Its
+archive SHA-256 is
+`1181ed3ff29bf099721228f39910d8baa3877d8504c9590fe4c45aed06fde90e`.
 
 The original JAX environment advanced all games together. HSM internally
 scheduled five games at a time, making 205 waves. The full GPU schedule uses
@@ -65,6 +79,30 @@ Independent deals 4096 through 5119 produced 54,304 live decisions in 56
 turns. Jobs 9535931 and 9535954 compared the initial full-width path and
 b2bff2f1. All active outputs and 56 state digests agreed. The second job
 measured 0.1074 s plain and 2.6605 s tracked, adding 45.59 ms per turn.
+The same holdout also matched the [later JAX version](724f38fd-holdout.csv)
+in job 9536907 and the [experimental CUDA version](bothfinish-holdout.csv)
+in job 9537017. These added 31.73 and 6.32 ms per turn respectively.
+
+JAX training may now carry 4.45 MiB of private evidence per 1,024 games.
+The 67 fields compared above cover the public HSM state. The new cache is
+checked through its effects on every subsequent decision and separately in
+the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_history.py).
+
+## Cost of a training rollout
+
+Using the means for turns with **all games active**, 128 batched steps
+would take about 0.246 s plain or 4.44 s with the JAX tracker at 724f38fd.
+The experimental CUDA result implies 1.08 s tracked. The target would allow
+less than 0.128 s of extra work per 128 steps.
+
+The [training setup](../../../../src/rl/training/training_setup.py)
+rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
+batched turns. At these rates, collecting those rollouts on one GH200
+would take about 5.2 h plain, 94.1 h tracked in JAX or 22.8 h with the
+experimental kernels. These are linear extrapolations of synchronized
+steps with one frozen policy. Training uses a compiled scan, resets games,
+changes policy and incurs optimization, evaluation and checkpoint costs.
+Use the [shaping readiness notes](readiness.md) to interpret the signals.
 
 ## GPU event budget
 
@@ -89,7 +127,9 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | 5524cce3 | 11,171 | 14,829 | 195 | 147 |
 | 09172b4b | 10,142 | 13,146 | 221 | 151 |
 | e110214e | 9,470 | 12,568 | 243 | 161 |
+| 68cc97e2 | 9,210 | 12,283 | 254 | 174 |
 | CUDA job 9536109 | 1,209 | 1,311 | 138 | 108 |
+| CUDA job 9536911 | 857 | 935 | 136 | 113 |
 
 ## What the algorithm spends time on
 
