@@ -7,7 +7,7 @@ import jax
 from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
-from . import lane_kernel, lane_stages, prompt_waits, scope_records
+from . import lane_kernel, lane_stages, prompt_waits, record_geometry, scope_records
 from .matching_kernel import union
 
 
@@ -64,6 +64,15 @@ def _read(frame, row, slots, positions, state):
 
 
 def _outside(frame, row, slots, state, group, key, focus):
+    """Consult outside evidence only when a Prompt can consume it."""
+    # Without a pending Prompt the other stages never read a helper.
+    return jax.lax.cond(
+        record_geometry.has_prompt(group, key),
+        lambda: _helpers(frame, row, slots, state, group, key, focus),
+        lambda: record_geometry.stage_schedule(group, key) & jnp.uint32(0))
+
+
+def _helpers(frame, row, slots, state, group, key, focus):
     """Recheck every outside helper against the current owner evidence."""
     # A helper that now depends on the focus cannot supply an earlier rank.
     indices = jnp.arange(32)
@@ -111,30 +120,6 @@ def _operands(frame, row, closure, slots, group, key, sources):
         once=closure.external_once, twice=closure.external_twice, dead=closure.dead)
 
 
-def _stage_count(group, key, lanes, eligible):
-    """Find the last stage that can affect any compatible Play.
-
-    Args:
-        group: Prepared physical stage and response geometry.
-        key: Original observer and chronological clue coordinates.
-        lanes: Original Play lane for each register.
-        eligible: Live Play alternatives consistent with the current focus.
-
-    Returns:
-        Number of ordered stages to retain, including every earlier response.
-    """
-    # A completed stage can still consume a supplier needed by a later rank.
-    # Never skip it in the middle. An unused trailing stage changes no domain,
-    # and a discharged one can affect only the unused consumption history.
-    index = (*key, lanes[:, None], jnp.arange(4)[None, :])
-    code = group.program.stage_words[index].astype(jnp.uint32)
-    role = code & jnp.uint32(255)
-    prompt = (role == 2) & ((code & (512 | 1024)) == 0)
-    open_stage = (group.routes.flags[index] & 64) == 0
-    required = eligible[:, None] & (role != 0) & (open_stage | prompt)
-    return jnp.max(jnp.where(required, jnp.arange(4) + 1, 0))
-
-
 def readings(frame, row, closure, slots, group, key, saves, state, data):
     """Close each alternative and retain the exact evidence it may export.
 
@@ -169,7 +154,8 @@ def readings(frame, row, closure, slots, group, key, saves, state, data):
     valid = (lanes < 10) & alive & (identity < 25) & ((domain & bit) != 0)
     word = tuple(jnp.where(closure.indices[row, i] == position, x & bit, x)
                  for i, x in enumerate(state.words))
-    limit = _stage_count(group, key, lane, valid & play)
+    _, prefix, _ = record_geometry.lane_schedule(group, key, lane)
+    limit = jnp.max(jnp.where(valid & play, prefix, 0))
     changed, possible, _ = lane_kernel._restrict(data, row, lane, word, valid, limit=limit)
     word = tuple(jnp.where(play, after, before) for before, after in zip(word, changed))
     after, possible = lane_kernel._close(data, row, word, jnp.where(play, possible, valid))

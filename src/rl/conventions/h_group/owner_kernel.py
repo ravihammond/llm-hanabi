@@ -506,6 +506,68 @@ def _focus_plays(group, stages, ready, focus, playable):
             union(jnp.where(include & waiting[:, None], unready, 0), 0))
 
 
+def _role_words(group, kind, names, original, focus, only, support):
+    """Read the three possible stage roles without expanding all eight channels.
+
+    Args:
+        group: Current original focus and all sibling readings.
+        kind: Play, Prompt or Finesse per stage and owner slot.
+        names: Identities named by the current stage and slot.
+        original: Direct live focus identities for each reading.
+        focus: Slots holding the original focus.
+        only: Domain contributed by every surviving accepted alternative.
+        support: Current owner support if any accepted reading survives.
+
+    Returns:
+        Eight padded role words for each requested position.
+    """
+    # Direct focus facts include Saves. No supplier stage can name a Save.
+    # A nonfocus identity absent from all readings still passes every veto,
+    # including a channel with no original stage. Preserve that case first.
+    channels = jnp.arange(8)
+    direct = group.kind[:, None, None] == channels[None, None, :]
+    named = union(jnp.where(direct, (only & original)[..., None], 0), 0)
+    absent = support & ~union(only, 0)
+    roles = jnp.where(focus[:, None], named, absent[:, None])
+
+    # A focus combines all positive readings. Elsewhere a single negative
+    # reading is enough to veto a role for that specific supported identity.
+    for channel in range(3):
+        local = union(jnp.where(kind == channel, names, 0), 1)
+        positive = union(only & local, 0)
+        common = support & ~union(only & ~local, 0)
+        accepted = jnp.where(focus, positive, common)
+        roles |= jnp.where(channels[None, :] == channel, accepted[:, None], 0)
+    return roles
+
+
+def _ready_words(kind, replies, immediate, possible, only, support):
+    """Qualify the unique current duty before publishing its response channel.
+
+    Args:
+        kind: Named channel per original stage.
+        replies: Playable identities from first compatible responses.
+        immediate: Focused Play identities with no pending stage.
+        possible: Surviving accepted alternative flags.
+        only: Domains of surviving accepted alternatives.
+        support: Supported owner words if an accepted reading survives.
+
+    Returns:
+        Unanimous responses and the original pre-unanimity Play identities.
+    """
+    # A reply comes from one current stage or an immediate Play after every
+    # stage. These cases are disjoint, so each sibling votes for at most one
+    # channel. A silent or differently named sibling vetoes the entire vote.
+    voted = union(jnp.where(replies != 0, _bit(kind), 0), 1)
+    voted |= (immediate != 0).astype(jnp.uint32)
+    common = ~union(jnp.where(possible[:, None], ~voted, 0), 0)
+    local = immediate | union(replies, 1)
+    allowed = support & ~union(only & ~local, 0)
+    ready = (common[:, None] & _bit(jnp.arange(4))[None, :]) != 0
+    play = jnp.where((voted & 1) != 0, local, 0)
+    return jnp.where(ready, allowed[:, None], 0), play
+
+
 def _roles(frame, row, hand, group, stages, votes, previous):
     """Apply the original per-lane role, response and replacement laws.
 
@@ -529,28 +591,18 @@ def _roles(frame, row, hand, group, stages, votes, previous):
     first = enabled & ((votes.ready[:, :, None] & _bit(hand.positions)) != 0)
     names = jnp.where(member, stages.mask[:, :, None], 0)
     replies = jnp.where(first, stages.mask[:, :, None] & frame.playable[row], 0)
-    roles = union(jnp.where(kind[..., None] == jnp.arange(8), names[..., None], 0), 1)
-    ready = union(jnp.where(kind[..., None] == jnp.arange(4), replies[..., None], 0), 1)
 
     # A current Play names the original focus, and a Save its own class.
     active = group.possible & ~group.retired
     original = jnp.where(active[:, None] & focus, group.identity[:, None], 0)
-    roles |= jnp.where(group.kind[:, None, None] == jnp.arange(8), original[..., None], 0)
     now = group.play & (stages.current == 4)
     immediate = jnp.where(now[:, None], original, 0)
-    ready |= jnp.where(jnp.arange(4) == 0, immediate[..., None], 0)
-    play = immediate | union(jnp.where(kind == 0, replies, 0), 1)
-    plays = _focus_plays(group, stages, play, focus, frame.playable[row])
-
-    # Focus meanings form a union. A supplier or response has to withstand
-    # every alternative, including Saves with no supplier at all.
     possible = group.possible & group.accepted
     only = jnp.where(possible[:, None], group.domains, 0)
-    support = jnp.where(_any(possible, 0), hand.support, 0)[:, None]
-    common = support & ~union(only[..., None] & ~roles, 0)
-    roles = jnp.where(focus[:, None], union(only[..., None] & roles, 0), common)
-    unanimous = ~_any(possible[:, None, None] & (ready == 0), 0)
-    ready = jnp.where(unanimous, support & ~union(only[..., None] & ~ready, 0), 0)
+    support = jnp.where(_any(possible, 0), hand.support, 0)
+    roles = _role_words(group, kind, names, original, focus, only, support)
+    ready, play = _ready_words(kind, replies, immediate, possible, only, support)
+    plays = _focus_plays(group, stages, play, focus, frame.playable[row])
 
     # An accepted focused Play clears only older Prompt and Finesse entries.
     replaced = union(jnp.where(jnp.arange(8) == 0, roles, 0), 1)
@@ -558,7 +610,6 @@ def _roles(frame, row, hand, group, stages, votes, previous):
     roles |= previous.roles & ~jnp.where((jnp.arange(8) == 1) | (jnp.arange(8) == 2), clear, 0)
     ready |= previous.ready & ~jnp.where((jnp.arange(4) == 1) | (jnp.arange(4) == 2), clear, 0)
     return roles, ready, plays
-
 
 def _meaning(frame, row, group, stages):
     """Collect original receiver words, roles and common side reservations.

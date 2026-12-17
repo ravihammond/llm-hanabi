@@ -1338,23 +1338,9 @@ def _source_projections(
         inputs = scope_records.ScopeInputs(*values[:13])
         sources = clue_sources.SourceProofs(*values[13:17])
         return duplicates.project(
-            support,
-            inputs.raw,
-            inputs.ground,
-            inputs.positive,
-            inputs.strong,
-            proof,
-            inputs.bits,
-            inputs.hidden,
-            inputs.owned,
-            inputs.capacity,
-            inputs.dead,
-            sources.masks,
-            sources.dependencies,
-            values[17],
-            values[18],
-            values[19],
-            values[20],
+            support, inputs.raw, inputs.ground, inputs.positive, inputs.strong,
+            proof, inputs.bits, inputs.hidden, inputs.owned, inputs.capacity,
+            inputs.dead, sources.masks, sources.dependencies, *values[17:21],
             target_indices=owner * hand + jnp.arange(hand),
             touch_marked=touch_marked,
             frame=(slots, valid),
@@ -1381,15 +1367,18 @@ def observed_self(context, bank, *, diagnostics=False):
     own = select_inputs(context.inputs, index)
     games, _ = jnp.indices(context.observer_ids.shape)
     observers = context.observer_ids
-    sources = map_scopes(
-        functools.partial(observed_sources.collect, diagnostics=diagnostics),
-        context.support[index],
-        context.dependencies[index],
-        own,
-        bank,
-        games,
-        observers,
-    )
+    if (not diagnostics and storage.packed(bank) and context.geometry is not None
+            and context.geometry.stage_plan is not None
+            and context.support.shape[1:] == (5, 5, 20)):
+        from . import observation_kernel
+
+        sources = observation_kernel.collect(
+            context.support[index], context.dependencies[index], own, bank,
+            observers, context.geometry)
+    else:
+        sources = map_scopes(
+            functools.partial(observed_sources.collect, diagnostics=diagnostics),
+            context.support[index], context.dependencies[index], own, bank, games, observers)
     return scope_recovery.clear_sources(sources, scope_recovery.withheld(context)[index])
 
 

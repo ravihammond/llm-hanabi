@@ -10,6 +10,10 @@ from . import hsm_types, prompt_waits, provenance, record_program, storage, work
 
 FOCUS_FALLBACK_FLAG = 1 << 7
 
+# Five six-bit schedules leave two flags for the original SELF response walk.
+FINESSE_BLOCKER = 1 << 30
+VISIBLE_FINESSE = 1 << 31
+
 
 class RouteGeometry(NamedTuple):
     """Keep compact positions, original membership and stage policy flags.
@@ -136,6 +140,7 @@ class GroupGeometry(NamedTuple):
         waits: Shared original outside suppliers at their current positions.
         readings: Immutable identity tests shared across owners and rounds.
         retained: Optional live supplier relation including every original slot.
+        stage_plan: Play lengths, open Prompts and group Finesse eligibility.
     """
 
     routes: RouteGeometry
@@ -147,6 +152,50 @@ class GroupGeometry(NamedTuple):
     waits: object | None = None
     readings: ReadingMasks | None = None
     retained: jax.Array | None = None
+    stage_plan: jax.Array | None = None
+
+
+def stage_schedule(group, key):
+    """Return the six-bit schedules of five Plays in one shared word.
+
+    Args:
+        group: Original group geometry shared by the numerical owners.
+        key: Game, observer and chronological group coordinates.
+
+    Returns:
+        One word covering both stage limits and the open Prompts.
+    """
+    # A group without a GPU schedule visits all four stages and helpers.
+    if group.stage_plan is None:
+        full = 4 * 5 + 4 + 32
+        return jnp.uint32(sum(full << (lane * 6) for lane in range(5)))
+    return group.stage_plan[key]
+
+
+def lane_schedule(group, key, lane):
+    """Read the two prefix lengths and pending Prompt bit for one Play.
+
+    Args:
+        group: Shared geometry with optional precomputed stage limits.
+        key: Physical coordinates of the original clue.
+        lane: Original Play index or vector of indices within this clue.
+
+    Returns:
+        Historical length, current length and whether a Prompt is pending.
+    """
+    # Each length takes a value between zero and four. The low five bits
+    # hold both lengths in base five, leaving the high bit for Prompts.
+    shift = lane.astype(jnp.uint32) * jnp.uint32(6)
+    word = stage_schedule(group, key) >> shift
+    lengths = (word & jnp.uint32(31)).astype(jnp.int32)
+    return lengths // 5, lengths % 5, (word & jnp.uint32(32)) != 0
+
+
+def has_prompt(group, key):
+    """Check whether any of the five Plays can still consult an outside card."""
+    # One high bit per Play covers the entire chronological question.
+    flags = sum(32 << (lane * 6) for lane in range(5))
+    return (stage_schedule(group, key) & jnp.uint32(flags)) != 0
 
 
 def current_positions(cards):

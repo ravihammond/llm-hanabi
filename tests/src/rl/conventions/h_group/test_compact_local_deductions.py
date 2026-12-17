@@ -78,6 +78,44 @@ def test_compact_alternatives_publish_one_exact_scope_update():
 
 
 @pytest.mark.jax
+def test_play_schedule_retains_holes_and_discharged_prompt_evidence():
+    """Keep historical evidence even when the corresponding duty has ended."""
+    from rl.conventions.h_group import index_kernel
+
+    # The first Play has a hole before a discharged but still open Prompt.
+    # The next two have settled Prompts and no remaining duty. A mask alone
+    # must extend the history, and the fifth lane tests the highest bits.
+    codes = jnp.array([[1, 0, 2, 0], [514, 0, 0, 0], [0, 1026, 0, 0],
+                       [0, 0, 0, 0], [0, 0, 1, 3]], jnp.uint16)
+    codes = jnp.pad(codes.ravel(), (0, 12), constant_values=2)
+    masks = jnp.zeros(32, jnp.uint32).at[15].set(8)
+    flags = jnp.zeros(32, jnp.uint8).at[2:12].set(64)
+    lanes = jnp.full(32, 1280, jnp.uint16)
+    program = record_program.PlayProgram(lanes, masks, codes, None)
+    schedule = index_kernel._stage_plan(program, flags)
+    group = record_geometry.GroupGeometry(None, None, None, None, None,
+                                          stage_plan=schedule[None])
+    history, current, prompts = record_geometry.lane_schedule(group, 0, jnp.arange(5))
+    np.testing.assert_array_equal(history, [3, 1, 2, 4, 4])
+    np.testing.assert_array_equal(current, [3, 0, 0, 0, 4])
+    np.testing.assert_array_equal(prompts, [True, False, False, False, False])
+    assert record_geometry.has_prompt(group, 0)
+
+    # The last Finesse always blocks deferral. Only a conditional window
+    # can supply evidence of a visible card. Neither changes a prefix length.
+    assert int(schedule) & record_geometry.FINESSE_BLOCKER
+    assert not int(schedule) & record_geometry.VISIBLE_FINESSE
+    visible = program._replace(stage_words=codes.at[19].set(259))
+    updated = index_kernel._stage_plan(visible, flags)
+    assert int(updated) == int(schedule) | record_geometry.VISIBLE_FINESSE
+
+    # Resolving that final Prompt must also turn off the shared helper read.
+    closed = program._replace(stage_words=codes.at[2].set(514))
+    updated = index_kernel._stage_plan(closed, flags)
+    assert not record_geometry.has_prompt(group._replace(stage_plan=updated[None]), 0)
+
+
+@pytest.mark.jax
 def test_fused_five_player_closure_matches_original_prompt_and_save(monkeypatch):
     """Compare every surviving lane and its certification on a five-seat hand.
 

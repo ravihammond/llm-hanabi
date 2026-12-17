@@ -124,6 +124,44 @@ def _combine(words, axis):
     return matching_kernel.union(words, axis % words.ndim)
 
 
+def _stage_plan(program, flags):
+    """Share both ordered prefix lengths and the open Prompts across readers.
+
+    Args:
+        program: Physical Plays with one register for each of their stages.
+        flags: Current discharge status from the same physical candidates.
+
+    Returns:
+        Five six-bit schedules and two group-level Finesse eligibility flags.
+    """
+    # Consumed cards still matter before a later rank, but cannot change
+    # a hand when only discharged stages follow. Historical evidence keeps
+    # every occupied stage, even if its most recent duty was discharged.
+    role = program.stage_roles
+    prompt = (role == 2) & ~program.done & ~program.stage_retired
+    open_stage = (flags & 64) == 0
+    required = (role != 0) & (open_stage | prompt)
+    occupied = (role != 0) | (program.stage_identity_masks != 0)
+    numbers = jnp.arange(4)[None, :] + 1
+    historical = jnp.max(jnp.where(occupied.reshape((8, 4)), numbers, 0), 1)
+    current = jnp.max(jnp.where(required.reshape((8, 4)), numbers, 0), 1)
+    outside = _stage_any(prompt.reshape((8, 4)), 1)
+    code = historical * 5 + current + outside.astype(jnp.int32) * 32
+    lanes = jnp.arange(8)
+    shifts = (jnp.minimum(lanes, 4) * 6).astype(jnp.uint32)
+    # The fields share no bits, so their sum cannot carry into another lane.
+    plan = jnp.sum(jnp.where(lanes < 5, code, 0).astype(jnp.uint32) << shifts)
+
+    # Only a pending Finesse with evidence permission can block deferral.
+    # A conditional one can additionally supply the observed visible card.
+    valid = (jnp.arange(32) < 20) & program.alive & program.evidence_allowed
+    eligible = valid & (role == 3) & ~program.done & ~program.stage_retired
+    blocker = _stage_any(eligible, 0)
+    visible = _stage_any(eligible & program.conditional, 0)
+    plan |= jnp.where(blocker, jnp.uint32(record_geometry.FINESSE_BLOCKER), 0)
+    return plan | jnp.where(visible, jnp.uint32(record_geometry.VISIBLE_FINESSE), 0)
+
+
 def _readings(data, row, target, flags, fifth, program, result):
     """Publish shared group permissions from the stages already in registers.
 
@@ -143,6 +181,7 @@ def _readings(data, row, target, flags, fifth, program, result):
     pending &= (flags & jnp.uint8(32)) == 0
     retained = live & pending & program.alive & (program.stage_roles != 0)
     result.retained[target] = _stage_any(retained, 0)
+    result.stage_plan[target] = _stage_plan(program, flags)
 
     # Every stage of a lane has the same original identity and permissions.
     # Keep one copy, then apply the same eligibility rules as ordinary JAX.
@@ -168,6 +207,7 @@ def _unused(result, target):
     """Leave a canonical inert program when no original clue occupies this row."""
     # No lookup is needed for an absent focus, wait, or candidate.
     result.retained[target] = jnp.bool_(False)
+    result.stage_plan[target] = jnp.uint32(0)
     for mask in result.readings:
         mask[target] = jnp.uint32(0)
     result.focus_position[target] = jnp.int8(-1)
@@ -266,7 +306,7 @@ def prepare(state, seats, cards):
     readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
     output = record_geometry.GroupGeometry(
         routes, entry((), jnp.int8), entry((), jnp.uint32), pairs, pairs,
-        program, outside, readings, entry((), jnp.bool_))
+        program, outside, readings, entry((), jnp.bool_), entry((), jnp.uint32))
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
                     bank.focus_card_ids, plays, bank.save_routes, waits, rows)

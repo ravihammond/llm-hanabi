@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import clue_sources, duplicates, prompt_waits, support_lanes
+from . import clue_sources, duplicates, prompt_waits, record_geometry, support_lanes
 from .matching_kernel import union
 
 
@@ -391,6 +391,7 @@ def _lane(frame, row, group, key, focus, duties, lane, number, outside):
     # The stage operands are uniform. Only the destination and accumulated
     # evidence vary across the twenty actual hand positions.
     lane_key = (*key, number)
+    limit, _, prompt = record_geometry.lane_schedule(group, key, number)
     original = _empty((32,))
     prefix = _Prefix(jnp.zeros_like(lane), jnp.full_like(lane, frame.playable[row]),
                      jnp.full_like(lane, focus.low), jnp.full_like(lane, focus.high))
@@ -406,12 +407,16 @@ def _lane(frame, row, group, key, focus, duties, lane, number, outside):
         votes = _votes(frame, group, row, coordinate, mask, focus)
         current = _ordinary(group, coordinate, lane, code, mask, votes, current, duties)
         if not duties:
-            prefix, prompts = _step_prefix(
-                frame, row, group, coordinate, code, mask, focus, outside,
-                votes, (prefix, prompts))
+            # With no remaining Prompt, the historical positions and stacks
+            # stay private. Ordinary suppliers still vote at every stage.
+            prefix, prompts = jax.lax.cond(
+                prompt,
+                lambda: _step_prefix(frame, row, group, coordinate, code, mask,
+                                     focus, outside, votes, (prefix, prompts)),
+                lambda: (prefix, prompts))
         return current, prefix, prompts
 
-    ordinary, _, prompts = jax.lax.fori_loop(0, 4, visit, (original, prefix, original))
+    ordinary, _, prompts = jax.lax.fori_loop(0, limit, visit, (original, prefix, original))
     packets = ordinary if duties else _choose(ordinary, prompts, False)
     return packets._replace(mask=jnp.where((lane & 1024) != 0, packets.mask, 0))
 
@@ -436,7 +441,13 @@ def _group(frame, row, group, key, focus, duties):
     compatible = ((programs & 256) != 0) & (lanes < 5) & (identity < 32)
     compatible &= (focus.possible & bit) != 0
     membership = union(compatible.astype(jnp.uint32) << lanes.astype(jnp.uint32), 0)
-    outside = None if duties else _outside(frame, group, row, key, focus)
+    outside = None
+    if not duties:
+        # No accepted lane can consume outside evidence without a Prompt.
+        outside = jax.lax.cond(
+            record_geometry.has_prompt(group, key),
+            lambda: _outside(frame, group, row, key, focus),
+            lambda: record_geometry.stage_schedule(group, key) & jnp.uint32(0))
 
     def visit(step, current):
         """Read the next set position without enumerating unused lanes."""
