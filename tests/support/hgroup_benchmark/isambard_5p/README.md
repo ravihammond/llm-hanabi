@@ -42,12 +42,19 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Experimental JAX response reuse](wholeturn.csv) 9537184 | 0.1102 s | 1.6735 s | 1.5633 s | 26.95 ms | 27.53 ms |
 | [Response reuse](c4914e4f.csv) c4914e4f, 9537883 | 0.1106 s | 1.6856 s | 1.5750 s | 27.15 ms | 27.74 ms |
 | [Identity words](8012a1cd-events.csv) 8012a1cd, 9538132 | 0.1127 s | 1.6114 s | 1.4987 s | 25.84 ms | 26.35 ms |
+| [Lane membership](ebcce70e.csv) ebcce70e, 9538914 | 0.1100 s | 1.5076 s | 1.3976 s | 24.10 ms | 24.53 ms |
+| [Experimental JAX shared ledger](aliasturn.csv) 9539151 | 0.1118 s | 1.4781 s | 1.3663 s | 23.56 ms | 24.12 ms |
 | [JAX Pallas supplier and touch proofs](fastwaves.csv) 9538447 | 0.1119 s | 1.2383 s | 1.1264 s | 19.42 ms | 20.02 ms |
 | [JAX Pallas ordered clues](chronochoice.csv) 9538467 | 0.1119 s | 1.1852 s | 1.0734 s | 18.51 ms | 18.98 ms |
+| [JAX Pallas supplier votes](foldsupplier.csv) 9539300 | 0.1106 s | 0.7690 s | 0.6584 s | 11.35 ms | 11.62 ms |
+| [JAX Pallas response attribution](foldprofile-events.csv) 9539823 | 0.1094 s | 0.7572 s | 0.6478 s | 11.17 ms | 11.45 ms |
+| [JAX Pallas direct publication](folddirect.csv) 9539819 | 0.1096 s | 0.7527 s | 0.6432 s | 11.09 ms | 11.36 ms |
 | [Experimental JAX with CUDA copy counting](copycuda.csv) 9536109 | 0.1127 s | 0.6181 s | 0.5054 s | 8.71 ms | 9.01 ms |
 | [Experimental CUDA matching and finalization](bothfinish.csv) 9536911 | 0.1108 s | 0.4737 s | 0.3630 s | 6.26 ms | 6.49 ms |
 | [Experimental CUDA connections](routecuda.csv) 9537681 | 0.1100 s | 0.4554 s | 0.3454 s | 5.96 ms | 6.14 ms |
 | [Experimental CUDA shared preparation](publishcuda-events.csv) 9538580 | 0.1104 s | 0.4109 s | 0.3005 s | 5.18 ms | 5.35 ms |
+| [Experimental CUDA supplier votes](votescuda-events.csv) 9543150 | 0.1130 s | 0.3797 s | 0.2667 s | 4.60 ms | 4.73 ms |
+| [Experimental CUDA occupied clues](activecuda-events.csv) 9543306 | 0.1112 s | 0.3250 s | 0.2139 s | 3.69 ms | 3.86 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -82,6 +89,10 @@ The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
 | --- | --- |
 | chronochoice | `0394683450d2079460fe24cc13b5d08b8bf231def250e9a931ee8188aafec59b` |
 | publishcuda | `03d80a90ed6aa20df1737b63f5bfbd0a2c8c16067c531e9be3f8878b9af83a0b` |
+| foldprofile | `bbac0120a0a2a60cdce9c9da7e2a82b3b6f71df9da1c311d45716e145ffdfbf4` |
+| folddirect | `79970918ef7881e7404c3dfadda12c6d715778768b7e458e8388279e35ed6fe2` |
+| votescuda | `225362f774d3f6832b4973fce3d75dafbd7abf226175d5b29c529451c3016e90` |
+| activecuda | `38e63e8b6b02c6826e2c88b8b7633d673395c054e489925cba0bdc214adde12f` |
 
 The [experiment table](trials.csv) includes slower trials. Each row reports
 one job. `mean_ms` covers all paired turns and `full_ms` covers turns with
@@ -126,6 +137,12 @@ Independent deals added [28.29 ms with response reuse](c4914e4f-holdout.csv),
 [5.15 ms with CUDA shared preparation](publishcuda-holdout.csv).
 All three matched every decision and state hash. Jobs 9537679 and 9537895
 tested identity words on the same first deals at 25.34 and 25.57 ms.
+
+The same 56 independent turns matched for [lane membership](ebcce70e-holdout.csv)
+at 24.19 ms and [shared JAX history](aliasturn-holdout.csv) at 23.68 ms.
+The JAX Pallas runs reduced this to [18.54 ms](chronochoice-holdout.csv),
+[11.68 ms](foldsupplier-holdout.csv) and [11.23 ms](folddirect-holdout.csv).
+The [CUDA run](activecuda-holdout.csv) added 3.68 ms.
 
 JAX training at 8012a1cd carries 27.28 MiB of private evidence per 1,024
 games. This includes the original 4.45 MiB plus response information.
@@ -180,15 +197,29 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | [724f38fd](724f38fd-events.csv), job 9537178 | 7,397 | 9,752 | 233 | 154 |
 | [cd925554](cd925554-events.csv), job 9537533 | 7,042 | 8,760 | 249 | 171 |
 | [8012a1cd](8012a1cd-events.csv), job 9538132 | 5,236 | 7,583 | 202 | 153 |
+| [JAX Pallas job 9539823](foldprofile-events.csv) | 996 | 1,543 | 89 | 46 |
 | CUDA job 9536109 | 1,209 | 1,311 | 138 | 108 |
 | CUDA job 9536911 | 857 | 935 | 136 | 113 |
 | CUDA job 9537681 | 418 | 438 | 70 | 57 |
 | [CUDA job 9538580](publishcuda-events.csv) | 212 | 223 | 40 | 26 |
+| [CUDA job 9543306](activecuda-events.csv) | 105 | 110 | 28 | 12 |
 
 Job 9538132 would need about 649 total events at its mean cost, or 600
 at its most expensive per-event rate, including the 447 plain events.
 The fused CUDA example shows why an event budget alone cannot guarantee
 latency. It already averages 212 added events but takes 5.18 ms on average.
+
+At job 9539823's rates, the corresponding total budgets are 536 and 493
+events including the 447 plain events. In its turn 40 trace, 26 HSM
+programs took 5.15 ms of GPU time. Foreign owner deductions consumed
+1.86 ms, role projection 1.07 ms and committing responses 0.66 ms.
+Removing launch overhead alone would leave these costs.
+
+Combining eligible Play votes as each lane is read saved 3.35 ms against
+the preceding JAX Pallas implementation. Other lanes still veto a claim.
+The same change saved 0.52 ms in CUDA. Skipping unused clue records and
+inactive questions saved another 0.91 ms there. Each comparison uses
+one paired run per version, so small differences can reflect run variation.
 
 ## What the algorithm spends time on
 
