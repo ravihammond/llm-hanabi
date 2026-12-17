@@ -111,6 +111,30 @@ def _operands(frame, row, closure, slots, group, key, sources):
         once=closure.external_once, twice=closure.external_twice, dead=closure.dead)
 
 
+def _stage_count(group, key, lanes, eligible):
+    """Find the last stage that can affect any compatible Play.
+
+    Args:
+        group: Prepared physical stage and response geometry.
+        key: Original observer and chronological clue coordinates.
+        lanes: Original Play lane for each register.
+        eligible: Live Play alternatives consistent with the current focus.
+
+    Returns:
+        Number of ordered stages to retain, including every earlier response.
+    """
+    # A completed stage can still consume a supplier needed by a later rank.
+    # Never skip it in the middle. An unused trailing stage changes no domain,
+    # and a discharged one can affect only the unused consumption history.
+    index = (*key, lanes[:, None], jnp.arange(4)[None, :])
+    code = group.program.stage_words[index].astype(jnp.uint32)
+    role = code & jnp.uint32(255)
+    prompt = (role == 2) & ((code & (512 | 1024)) == 0)
+    open_stage = (group.routes.flags[index] & 64) == 0
+    required = eligible[:, None] & (role != 0) & (open_stage | prompt)
+    return jnp.max(jnp.where(required, jnp.arange(4) + 1, 0))
+
+
 def readings(frame, row, closure, slots, group, key, saves, state, data):
     """Close each alternative and retain the exact evidence it may export.
 
@@ -145,7 +169,8 @@ def readings(frame, row, closure, slots, group, key, saves, state, data):
     valid = (lanes < 10) & alive & (identity < 25) & ((domain & bit) != 0)
     word = tuple(jnp.where(closure.indices[row, i] == position, x & bit, x)
                  for i, x in enumerate(state.words))
-    changed, possible, _ = lane_kernel._restrict(data, row, lane, word, valid)
+    limit = _stage_count(group, key, lane, valid & play)
+    changed, possible, _ = lane_kernel._restrict(data, row, lane, word, valid, limit=limit)
     word = tuple(jnp.where(play, after, before) for before, after in zip(word, changed))
     after, possible = lane_kernel._close(data, row, word, jnp.where(play, possible, valid))
     # Unqualified assumptions can confirm their own focus and nothing else.

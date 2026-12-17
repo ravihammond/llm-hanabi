@@ -166,7 +166,7 @@ def _publish(words, window, candidates, mask, active, narrow):
     return words, used
 
 
-def _restrict(data, rows, lane, words, possible):
+def _restrict(data, rows, lane, words, possible, *, limit=4):
     """Visit the four original Play stages in their unchanged order.
 
     Args:
@@ -175,6 +175,7 @@ def _restrict(data, rows, lane, words, possible):
         lane: Original Play alternative.
         words: Focus-conditioned concealed domains.
         possible: Original focus compatibility.
+        limit: End of the ordered prefix that can still restrict any valid lane.
 
     Returns:
         Restricted domains, compatibility and local certification.
@@ -208,7 +209,7 @@ def _restrict(data, rows, lane, words, possible):
                     | ((mask & jnp.uint32(prompt_waits.NOT_FIVES)) << jnp.uint32(1)))
         return domains, valid, certified, consumed | used, playable
 
-    return jax.lax.fori_loop(0, 4, apply, initial)[:3]
+    return jax.lax.fori_loop(0, limit, apply, initial)[:3]
 
 
 def _combine(donors, width, merge):

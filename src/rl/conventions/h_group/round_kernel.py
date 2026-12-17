@@ -32,9 +32,9 @@ class _History(NamedTuple):
 
     words: jax.Array
     proof: jax.Array
-    sources: clue_sources.SourceProofs
-    simplified: jax.Array
-    active: jax.Array
+    sources: clue_sources.SourceProofs | None
+    simplified: jax.Array | None
+    active: jax.Array | None
 
 
 class _Counts(NamedTuple):
@@ -518,7 +518,7 @@ def _donor(inputs, row, number):
                    empty, empty)
         return current, jnp.bool_(False), jnp.bool_(True)
 
-    donor = row // (4 if inputs.original is None else 8)
+    donor = row // _fanout(inputs)
     owned = (inputs.owned[donor, cards] if inputs.owned is not None
              else inputs.permissions.outer[row, cards])
     withdrawn = inputs.stages.simplified[number, donor] != 0
@@ -631,14 +631,62 @@ def _publish(output, number, row, current):
     pl.store(output.words, key, current.words, mask=valid)
     pl.store(output.proof, (*key, 0), current.low, mask=valid)
     pl.store(output.proof, (*key, 1), current.high, mask=valid)
-    pl.store(claims.masks, key, packet.mask, mask=valid)
-    pl.store(claims.dependencies, (*key, 0), packet.low, mask=valid)
-    pl.store(claims.dependencies, (*key, 1), packet.high, mask=valid)
-    pl.store(claims.readers, (*key, 0), packet.visible_low, mask=valid)
-    pl.store(claims.readers, (*key, 1), packet.visible_high, mask=valid)
-    pl.store(claims.established, key, packet.established, mask=valid)
+    if claims is not None:
+        pl.store(claims.masks, key, packet.mask, mask=valid)
+        pl.store(claims.dependencies, (*key, 0), packet.low, mask=valid)
+        pl.store(claims.dependencies, (*key, 1), packet.high, mask=valid)
+        pl.store(claims.readers, (*key, 0), packet.visible_low, mask=valid)
+        pl.store(claims.readers, (*key, 1), packet.visible_high, mask=valid)
+        pl.store(claims.established, key, packet.established, mask=valid)
     output.simplified[number, row] = current.simplified.astype(jnp.uint32)
-    output.active[number, row] = current.active.astype(jnp.uint32)
+    if output.active is not None:
+        output.active[number, row] = current.active.astype(jnp.uint32)
+
+
+def _fanout(imports):
+    """Count the foreign jobs whose result must appear beside one fresh SELF."""
+    # Actor questions read frozen evidence and return just one foreign answer.
+    if imports is None or imports.counts is None:
+        return 0
+    return 4 if imports.original is None else 8
+
+
+def _finish(program, output, row, final):
+    """Write each foreign result directly to its caller's original position.
+
+    Args:
+        program: The foreign jobs and their immutable donor histories.
+        output: Final positions for each complete group of owners.
+        row: Current program's position in the compact foreign queue.
+        final: Last round of that worker's numerical hand.
+    """
+    # Normal boundary jobs run clockwise from the observer. Clue questions
+    # already follow their requested order, with position zero left for SELF.
+    width = _fanout(program.imports)
+    if not width:
+        _publish(output, 0, row, final)
+        return
+    donor = row // width
+    offset = row % width
+    base = donor * (width + 1)
+    own = program.reader.observer[row] if width == 4 else 0
+    destination = base + (own + offset + 1) % (width + 1)
+    _publish(output, 0, destination, final)
+
+    # The first foreign worker also publishes the one complete SELF row.
+    # Every other worker reads the same frozen source without writing it.
+    @pl.when(offset == 0)
+    def copy_self():
+        """Publish all of the original evidence, including unclaimed slots."""
+        # No import exclusion or foreign permission applies to SELF itself.
+        history = program.imports.stages
+        cards, _ = _coordinates()
+        key = 3, donor, cards
+        packet = _packet(history.sources, (3, donor), jnp.bool_(True))
+        value = _Current(history.words[key], history.proof[(*key, 0)],
+                         history.proof[(*key, 1)], packet,
+                         history.simplified[3, donor], history.active[3, donor])
+        _publish(output, 0, base + own, value)
 
 
 def _kernel(program, words, proof, output, counts):
@@ -682,15 +730,15 @@ def _kernel(program, words, proof, output, counts):
 
     final = jax.lax.fori_loop(0, 4, step, initial)
     if program.imports is not None:
-        _publish(output, 0, row, final)
+        _finish(program, output, row, final)
 
 
-def _shape(rows, stages):
+def _shape(rows, imports):
     """Reserve addressable work rows and the exact public stage outputs.
 
     Args:
         rows: Number of owners in this call.
-        stages: Four for SELF, one for a foreign owner's final answer.
+        imports: Donor schedule, or None for fresh SELF.
 
     Returns:
         Scratch and result shape descriptors with native unsigned words.
@@ -702,11 +750,16 @@ def _shape(rows, stages):
         # Native words also carry flags across the two kernel calls.
         return jax.ShapeDtypeStruct(axes, jnp.uint32)
 
-    words = field(stages, rows, 20)
-    pairs = field(stages, rows, 20, 2)
-    flag = field(stages, rows)
-    sources = clue_sources.SourceProofs(words, pairs, pairs, words)
-    history = _History(words, pairs, sources, flag, flag)
+    stages = 4 if imports is None else 1
+    width = _fanout(imports)
+    results = rows + rows // width if width else rows
+    words = field(stages, results, 20)
+    pairs = field(stages, results, 20, 2)
+    flag = field(stages, results)
+    sources = None
+    if imports is None or width:
+        sources = clue_sources.SourceProofs(words, pairs, pairs, words)
+    history = _History(words, pairs, sources, flag, flag if imports is None else None)
     words, pairs = field(rows, 20), field(rows, 20, 2)
     return words, pairs, history, _Counts(words, pairs) if stages == 4 else None
 
@@ -733,7 +786,7 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None, active=N
     program = _Program(reader, None, None, agenda, bank.accepted,
                        bank.save_routes, physical, withdrawn, imports, active)
     count = reader.support.shape[0]
-    output = _shape(count, 4 if imports is None else 1)
+    output = _shape(count, imports)
     name = "hsm_four_self" if imports is None else "hsm_four_foreign"
     call = pl.pallas_call(
         _kernel, out_shape=output, grid=(count,), name=name,
@@ -790,7 +843,9 @@ def _results(history, shape):
         Stage-indexed support, evidence, source certificates and withdrawals.
     """
     # Callers use Boolean qualification and withdrawal, not numeric metadata.
-    sources = history.sources._replace(established=history.sources.established != 0)
+    sources = history.sources
+    if sources is not None:
+        sources = sources._replace(established=sources.established != 0)
     values = history.words, history.proof, sources, history.simplified != 0
     return jax.tree.map(
         lambda field: field.reshape((field.shape[0],) + shape + field.shape[2:]), values)
@@ -823,20 +878,13 @@ def advance(inputs, geometry, support, proof, physical, bank, own, foreign, impo
     other_rows = _readers(inputs, support, proof, foreign, seats[..., None])
     other_history, _ = _execute(other_rows, bank, geometry, physical, sources)
     stages = _results(self_history, seats.shape)
-    others = _results(other_history, seats.shape + (4,))
-
-    def combine(original, other):
-        """Return the final owner table in physical seat order."""
-        # The observer's own seat is first in the clockwise queue.
-        clockwise = jnp.concatenate((original[-1, :, :, None], other[0]), axis=2)
-        offsets = (jnp.arange(5) - seats[..., None]) % 5
-        return clockwise[foreign[0], foreign[1], offsets]
+    complete = _results(other_history, seats.shape + (5,))
 
     masks = counts.masks.reshape(seats.shape + (20,))
     proof = counts.dependencies.reshape(seats.shape + (20, 2))
     ordinary = clue_sources.SourceProofs(
         masks, proof, jnp.zeros_like(proof), jnp.zeros_like(masks, dtype=jnp.bool_))
-    return jax.tree.map(combine, stages, others), stages[:3], ordinary
+    return jax.tree.map(lambda value: value[0], complete), stages[:3], ordinary
 
 
 def _donors(original, fresh, new_counts, imports, jobs):
@@ -917,10 +965,8 @@ def condition(original, queue, bank, imports, active=None):
 
     # The existing matching and final recovery still consume the same nine
     # ordered outputs. The four-round scratch rows end inside these kernels.
-    own_values = _results(updated, first.games.shape)
-    other_values = _results(foreign, rest.games.shape)
-    return jax.tree.map(lambda left, right: jnp.concatenate((left[-1], right[0]), 1),
-                        own_values, other_values)
+    complete = _results(foreign, queue.games.shape)
+    return jax.tree.map(lambda value: value[0], complete)
 
 
 def actor(original, queue, history, imports, active=None):

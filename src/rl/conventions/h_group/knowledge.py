@@ -1214,12 +1214,13 @@ def _cohort_scope(support, proof, indices, valid, scope):
     )
 
 
-def _cohort_jobs(context):
+def _cohort_jobs(context, frame):
     """Run one exact collective calculation per independently prepared scope.
 
     Args:
         context: Prepared original support, sources, and observer-specific
             premises.
+        frame: Positions and occupied slots in the two concealed hands.
 
     Returns:
         Collective certificates restored to the original independent scopes.
@@ -1228,14 +1229,10 @@ def _cohort_jobs(context):
     # cohort.
     shape = context.support.shape
     prefix = shape[:-1]
-    indices, valid = _semantic_geometry(
-        shape, context.inputs.hidden, context.observer_ids
-    )
     arrays = (
         context.support,
         context.dependencies,
-        indices,
-        valid,
+        *frame,
         *context.inputs,
     )
     queued = [
@@ -1282,12 +1279,14 @@ def _cohort_jobs(context):
 
 
 def _source_projections(
-    context, cohorts, sources, reserved_mask, reserved_dependencies
+    context, frame, cohorts, sources, reserved_mask, reserved_dependencies, packed
 ):
     """Reduce shared suppliers only for each modeled owner's requested cards.
 
     Args:
         context: Completed observer/owner support and original reader premises.
+        frame: The same concealed positions and validity used for the cohort.
+        packed: Whether the compact five-player GPU program is available.
         cohorts: Shared mandatory useful-copy certificates for these scopes.
         sources: Independently qualified original and observed suppliers.
         reserved_mask: Combined side/group coverage from the existing law loop.
@@ -1306,6 +1305,7 @@ def _source_projections(
         context.dependencies,
         owners,
         jnp.broadcast_to(context.base.belief[:, :, None] != 0, shape),
+        *frame,
         *context.inputs,
         *sources,
         cohorts.mask,
@@ -1317,7 +1317,7 @@ def _source_projections(
         value.reshape((-1,) + value.shape[len(prefix) :]) for value in args
     ]
 
-    def project(support, proof, owner, touch_marked, *values):
+    def project(support, proof, owner, touch_marked, slots, valid, *values):
         """Read one scope's qualified original sources and collective evidence.
 
         Args:
@@ -1325,6 +1325,8 @@ def _source_projections(
             proof: Original dependencies behind those semantic words.
             owner: Modeled owner whose hand needs duplicate answers.
             touch_marked: Accepted receiver beliefs, used only for visible copies.
+            slots: Concealed positions in the original hand coordinates.
+            valid: Occupied slots with a single copy of the observer's hand.
             *values: Aligned premises, suppliers and already merged
                 reservations.
 
@@ -1355,6 +1357,8 @@ def _source_projections(
             values[20],
             target_indices=owner * hand + jnp.arange(hand),
             touch_marked=touch_marked,
+            frame=(slots, valid),
+            packed=packed,
         )
 
     return workers.map_jobs(project, *queued).reshape(prefix + (hand,))
@@ -1514,16 +1518,19 @@ def project_ready(context, bank, topology):
     Returns:
         KnowledgeResult with compact facts and explicit calculation failure.
     """
-    # Physical, semantic and collective graphs are each shared at this boundary.
-    cohorts = _cohort_jobs(context)
+    # A recovery can replace the evidence without moving a single card. Keep
+    # one concealed frame for both the collective and duplicate-copy counts.
+    frame = _semantic_geometry(
+        context.support.shape, context.inputs.hidden, context.observer_ids)
+    cohorts = _cohort_jobs(context, frame)
     context = scope_recovery.repair(context, ~cohorts.feasible)
     cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
     roles, ready, conditions, reserved_mask, reserved_dependencies, focus_plays, receiver = _role_jobs(
         context, bank, include_guarantees=True, owner_only=True, include_receivers=True,
         visible_sources=_visible_sources(context, sources))
-    duplicate = _source_projections(context, cohorts, sources,
-                                    reserved_mask, reserved_dependencies)
+    duplicate = _source_projections(context, frame, cohorts, sources,
+                                    reserved_mask, reserved_dependencies, storage.packed(bank))
     support = _owner_hands(context.support, topology.hand_size)
     positive = _owner_hands(context.inputs.positive, topology.hand_size)
     # Belief words classify the owner's possibilities without entering any

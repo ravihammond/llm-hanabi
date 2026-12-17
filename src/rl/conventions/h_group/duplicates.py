@@ -125,44 +125,127 @@ def reserved_coverage(bank, game, observer, scope):
     return jax.lax.fori_loop(0, jnp.minimum(bank.count[game], 64), collect, initial)
 
 
-def _additional_physical_copies(words, capacity, eligible, identity_bits):
-    """Count disjoint physical needs without assigning any uncertain card.
+def _slots(eligible, merge=provenance.union):
+    """Encode membership of this numerical hand in one ordinary integer.
 
     Args:
-        words: Current supported identity words for the original cards.
-        capacity: Remaining hidden physical copies for each identity.
-        eligible: Independent nonsupplier flags [target, card, identity].
-        identity_bits: One bit for each of the 25 identities.
+        eligible: Membership flags with current card positions on the last axis.
+        merge: Bitwise union for ordinary JAX or one GPU program.
 
     Returns:
-        A lower bound on additional physical copies [target, identity].
+        A word of positions for each leading target or identity.
     """
-    # Exact occupants consume their copies. Other cards with the same domain
-    # can also require a copy together: two R3/R5 cards cannot both use one R5.
-    exact = singleton(words)
-    contains = (words[:, None] & identity_bits) != 0
-    fixed = jnp.sum(eligible & exact[None, :, None] & contains[None], axis=1)
+    # Stable card ID comparisons have already decided membership. Each
+    # remaining current position needs just one bit, even after a late draw.
+    bits = jnp.uint32(1) << jnp.arange(eligible.shape[-1], dtype=jnp.uint32)
+    return merge(jnp.where(eligible, bits, 0), eligible.ndim - 1)
 
-    # At most 20 current hand positions share a frame. Pack those positions
-    # separately from stable IDs so a late draw still fits in one word.
-    slots = jnp.uint32(1) << jnp.arange(words.size, dtype=jnp.uint32)
-    same = (words[:, None] == words[None]) & ~exact[None]
-    members = provenance.union(jnp.where(same, slots, 0), -1)
-    allowed = provenance.union(jnp.where(eligible, slots[None, :, None], 0), 1)
 
-    # Intersect each domain with the independent positions for this target
-    # and identity. Equal domains repeat the same lower bound, so take a max.
-    count = jax.lax.population_count(allowed[:, None] & members[None, :, None])
+def _coverage(fields, target, frame, positions, lanes, merge):
+    """Apply a target's evidence and copy bounds in the same concealed frame.
+
+    Args:
+        fields: Original hand, independent suppliers and collective claims.
+        target: One target position or an array of requested target positions.
+        frame: Concealed hand slots and their occupancy flags.
+        positions: Full hand positions, possibly padded to the warp width.
+        lanes: Identity indices, possibly padded to the warp width.
+        merge: Bitwise union for the caller's array or kernel context.
+
+    Returns:
+        Independently witnessed duplicate identities for the requested cards.
+    """
+    # The two evidence words stay in stable card order. Current positions
+    # only identify which slots may consume a physical copy.
+    (support, ground, hidden, dead, proof, cards, capacity, sources, evidence,
+     cohort, reserved) = fields
+    slots, valid = frame
+    first, second = cards[target, 0], cards[target, 1]
+
+    def independent(readers, indices):
+        """Keep suppliers or occupants whose evidence excludes the target."""
+        # The target cannot provide a second copy of itself.
+        low = first[..., None] & (cards[indices, 0] | readers[indices, 0])
+        high = second[..., None] & (cards[indices, 1] | readers[indices, 1])
+        return (low | high) == 0
+
+    # Visible witnesses are already absent from the remaining deck capacity.
+    held = jnp.minimum(positions, support.shape[0] - 1)
+    visible = independent(evidence, held) & ~hidden[held] & (positions < support.shape[0])
+    witness = merge(jnp.where(visible, sources[held], 0), visible.ndim - 1)
+    identity = jnp.minimum(lanes, 24)
+    bits = jnp.where(lanes < 25, jnp.uint32(1) << lanes.astype(jnp.uint32), 0)
+    eligible = _slots(independent(evidence, slots) & valid, merge)
+    applicable = eligible[..., None] & _slots((sources[slots] & bits[:, None]) != 0, merge)
+
+    def claim(packet):
+        """Count a guarantee and set aside only its contributing members."""
+        # A rejected guarantee cannot excuse another card's physical need.
+        mask, dependencies = packet
+        low, high = dependencies[identity, 0], dependencies[identity, 1]
+        overlap = (first[..., None] & low) | (second[..., None] & high)
+        admitted = (overlap == 0) & ((mask[()] & bits) != 0)
+        members = (low[:, None] & cards[slots, 0]) | (high[:, None] & cards[slots, 1])
+        return admitted, jnp.where(admitted, _slots(members != 0, merge), 0)
+
+    shared, group = claim(cohort)
+    promised, side = claim(reserved)
+    count = jax.lax.population_count(applicable.astype(jnp.int32))
+    demand = jnp.maximum(count, (shared | promised).astype(jnp.int32))
+
+    # Require room for the target itself only when it is concealed.
+    physical = _slots(independent(proof, slots) & valid, merge)
+    cost = hidden[target].astype(jnp.int32)
+    room = _room(support[slots], capacity[identity], physical[..., None],
+                 applicable | group | side, demand, cost[..., None], bits, merge)
+    available = (((witness[..., None] & bits) != 0) | (demand > 0)) & room
+    coverage = merge(jnp.where(available, bits, 0), available.ndim - 1)
+    return coverage & ground[target] & ~dead[()]
+
+
+def _room(words, capacity, physical, held, demand, target_cost, identities,
+          merge=provenance.union):
+    """Check the same copy limits using independent physical positions.
+
+    Args:
+        words: Supported identity domains in the concealed frame.
+        capacity: Remaining copies per identity after visible cards.
+        physical: Independently occupied positions available to each target.
+        held: Positions already used as a supplier or reservation per identity.
+        demand: Independent source count for each target and identity.
+        target_cost: One physical copy if the target was concealed.
+        identities: Bit corresponding to each possible identity.
+        merge: Bitwise union in the caller's execution context.
+
+    Returns:
+        Which target and identity pairs have room for all required copies.
+    """
+    # Check physical occupancy first. When adding supplier promises, exclude
+    # positions they already claimed so one card never consumes two copies.
+    exact = _slots(words == identities[:, None], merge)
+    occupied = jax.lax.population_count((physical & exact).astype(jnp.int32))
+    room = occupied + target_cost <= capacity
+    allowed = physical & ~held
+    fixed = jax.lax.population_count((allowed & exact).astype(jnp.int32))
+    committed = demand + fixed + target_cost
+    room &= committed <= capacity
+
+    # Equal non-singleton domains can require a further copy together.
+    # For identity i in domain S, the other choices hold total(S) - cap(i).
+    # Cancelling cap(i) on each side leaves the following direct room test.
+    members = _slots(words[:, None] == words[None], merge)
+    contains = ((words[:, None] & identities) != 0) & ~singleton(words)[:, None]
     total = jnp.sum(jnp.where(contains, capacity, 0), axis=-1)
-    other = total[:, None] - capacity
-    needed = jnp.maximum(count.astype(jnp.int32) - other, 0)
-    return fixed + jnp.max(jnp.where(contains, needed, 0), axis=1)
+    shared = allowed[..., None, :] & members[:, None]
+    count = jax.lax.population_count(shared.astype(jnp.int32))
+    conflicts = contains & (count + committed[..., None, :] > total[:, None])
+    return room & (jnp.max(conflicts.astype(jnp.int32), axis=-2) == 0)
 
 
 def project(support, raw, ground, positive, strong, dependencies, card_bits,
             hidden, owned, capacity, dead, source_masks, source_dependencies,
             required_mask, cohort_dependencies, reserved_mask, reserved_dependencies,
-            *, target_indices=None, touch_marked=None):
+            *, target_indices=None, touch_marked=None, frame=None, packed=False):
     """Project requested duplicate identities from shared source evidence.
 
     Args:
@@ -185,6 +268,8 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         reserved_dependencies: Original reservation evidence [25, 2].
         target_indices: Requested card positions, or None for every card.
         touch_marked: Accepted receiver-belief marks, without identity promises.
+        frame: Optional concealed positions and validity from the physical hands.
+        packed: Whether this call has the compact GPU training layout.
 
     Returns:
         Duplicate identity words in the requested target order.
@@ -196,43 +281,23 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
     if touch_marked is not None:
         sources = jnp.where(~hidden & touch_marked, ground, sources)
     evidence = jnp.where(hidden[:, None], dependencies, card_bits)
-    better = jax.lax.population_count(source_dependencies).sum(-1) < jax.lax.population_count(evidence).sum(-1)
+    better = (jax.lax.population_count(source_dependencies).sum(-1)
+              < jax.lax.population_count(evidence).sum(-1))
     replace = singleton(source_masks) & ((sources == 0) | better)
     sources = jnp.where(replace, source_masks, sources)
     evidence = jnp.where(replace[:, None], source_dependencies, evidence)
-    targets = card_bits if target_indices is None else card_bits[target_indices]
-    independent = ~provenance.intersects(targets[:, None], evidence[None, :])
-    independent &= ~provenance.intersects(targets[:, None], card_bits[None, :])
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
-    applicable = independent[:, :, None] & ((sources[None, :, None] & bits) != 0)
-    hidden_count = jnp.sum(applicable & hidden[None, :, None], axis=1)
-    visible = jnp.any(applicable & ~hidden[None, :, None], axis=1)
-    collective = ~provenance.intersects(targets[:, None], cohort_dependencies[None])
-    collective &= (required_mask & bits) != 0
-    reserved = ~provenance.intersects(targets[:, None], reserved_dependencies[None])
-    reserved &= (reserved_mask & bits) != 0
-    hidden_count = jnp.maximum(hidden_count, (collective | reserved).astype(jnp.int32))
 
-    # Physical occupants consume copies even if they have no useful permission.
-    occupants = hidden & singleton(support)
-    independent_physical = ~provenance.intersects(
-        targets[:, None], dependencies[None, :] | card_bits[None, :])
-    demand = independent_physical[:, :, None] & occupants[None, :, None]
-    demand &= (support[None, :, None] & bits) != 0
-    occupied_count = jnp.sum(demand, axis=1)
-    # A supplier and its original certificate members cannot be charged twice.
-    members = provenance.intersects(card_bits[:, None], cohort_dependencies[None])
-    held = applicable | (collective[:, None] & members[None])
-    members = provenance.intersects(card_bits[:, None], reserved_dependencies[None])
-    held |= reserved[:, None] & members[None]
-    eligible = independent_physical[:, :, None] & hidden[None, :, None] & ~held
-    extra = _additional_physical_copies(support, capacity, eligible, bits)
-    needed = jnp.maximum(jnp.maximum(hidden_count, occupied_count), hidden_count + extra)
-    # Visible targets have already been subtracted from hidden capacity. Hidden
-    # targets need one additional physical copy beside every independent need.
-    target_hidden = hidden if target_indices is None else hidden[target_indices]
-    room = needed + target_hidden[:, None].astype(jnp.int32) <= capacity
-    available = (visible | (hidden_count > 0)) & room
-    coverage = provenance.union(jnp.where(available, bits, 0), axis=-1)
-    target_ground = ground if target_indices is None else ground[target_indices]
-    return coverage & target_ground & ~dead
+    # Both paths calculate the same claims. A packed worker reads one target
+    # at a time in parallel with all other cards and all other games.
+    cohort = jnp.asarray(required_mask, jnp.uint32), cohort_dependencies
+    reserved = jnp.asarray(reserved_mask, jnp.uint32), reserved_dependencies
+    fields = (support, ground, hidden, jnp.asarray(dead, jnp.uint32), dependencies,
+              card_bits, capacity, sources, evidence, cohort, reserved)
+    positions = jnp.arange(support.size)
+    targets = positions if target_indices is None else target_indices
+    if frame is None:
+        frame = positions, hidden
+    if packed and support.size == 20 and frame[0].size == 8 and targets.size == 4:
+        from . import copy_kernel
+        return copy_kernel.project(fields, frame, targets)
+    return _coverage(fields, targets, frame, positions, jnp.arange(25), provenance.union)

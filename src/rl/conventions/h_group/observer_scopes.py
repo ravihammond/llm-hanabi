@@ -43,10 +43,14 @@ def live_relations(geometry, clues, observer_ids, held):
     """
     # Bit five denotes an answer by an enabled original, which is stricter
     # than retiring a duty or releasing a corrected premise.
+    index = jnp.arange(observer_ids.shape[0])[:, None], observer_ids
+    if getattr(geometry, "retained", None) is not None:
+        # The index program read every enabled ID, including the fifth slot.
+        live = jnp.arange(geometry.retained.shape[-1]) < jnp.max(clues.count)
+        return jnp.any(clues.accepted[index] & geometry.retained & live, -1)
     flags = geometry.routes.flags
     routes = geometry.program
     present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0
-    index = jnp.arange(observer_ids.shape[0])[:, None], observer_ids
     if geometry.routes.positions.shape[-1] == 4:
         # The compact execution frame uses four attempts. The fifth original
         # still counts towards retention in hand-constructed histories.

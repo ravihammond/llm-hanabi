@@ -329,6 +329,40 @@ def _votes(frame, ledger, row, group, stages, evidence):
                   certain, covered, last, previous)
 
 
+def _pending_votes(frame, ledger, row, group, stages, evidence):
+    """Read all original attempts only when a compatible Play needs a reply.
+
+    Args:
+        frame: Current owner support and visible-copy permissions.
+        ledger: Original stage and candidate geometry.
+        row: Current independent numerical owner.
+        group: Compatible original Play and Save alternatives.
+        stages: Pending response and original roles for this clue.
+        evidence: Dependencies of the proposed copy guarantee.
+
+    Returns:
+        All ordered attempt votes or an empty response for a direct reading.
+    """
+    # A retired focus can still have pending stage duties, so only the
+    # original stage's own lifetime and compatibility can suppress the vote.
+    needs_attempt = (stages.role != 0) | stages.conditional
+    pending = stages.pending & needs_attempt & group.possible[:, None]
+
+    def read():
+        """Keep every candidate when even one interpretation needs them."""
+        # Poll all lanes together to preserve conditional pairs and vetoes.
+        return _votes(frame, ledger, row, group, stages, evidence)
+
+    def empty():
+        """Give direct readings the original empty supplier vote."""
+        # Direct Plays and Saves still pass every focus and side law below.
+        zero = stages.mask & jnp.uint32(0)
+        absent = zero.astype(jnp.int32) - 1
+        return _Votes(zero, zero, zero != 0, zero != 0, absent, absent)
+
+    return jax.lax.cond(jnp.max(pending.astype(jnp.int32)) != 0, read, empty)
+
+
 def _conditions(frame, row, hand, group, stages, votes):
     """Keep conditional pairs unanimous across every compatible original.
 
@@ -790,7 +824,7 @@ def _kernel(frame, ledger, queue, side, *outputs):
         group = _group(frame, ledger, queue, row, hand, slot)
         evidence = _proof(frame, ledger, row, group.index)
         stages = _stages(ledger, group)
-        votes = _votes(frame, ledger, row, group, stages, evidence)
+        votes = _pending_votes(frame, ledger, row, group, stages, evidence)
         conditions = _conditions(frame, row, hand, group, stages, votes)
         claim = _claims(frame, row, group, stages, votes, evidence)
         certificate = _merge_claim(previous.certificate, claim, evidence)

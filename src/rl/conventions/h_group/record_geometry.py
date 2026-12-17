@@ -46,13 +46,14 @@ def responders(groups):
     return ((flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) >> cursor) != 0
 
 
-def writer_lanes(groups, present, discharged):
+def writer_lanes(groups, present, discharged, *, stage_any=jnp.any):
     """Locate lanes that can narrow a supplier before physical closure.
 
     Args:
         groups: Prepared geometry and original stage policy.
         present: Stages with a remaining original before consumption.
         discharged: Stages released by an answer or a proved correction.
+        stage_any: Boolean reduction for the current execution backend.
 
     Returns:
         A flag per original Play lane that can change a supplier domain.
@@ -62,7 +63,7 @@ def writer_lanes(groups, present, discharged):
     routes = groups.program
     force = (routes.stage_roles != 0) & ~routes.conditional & ~discharged
     prompt = (routes.stage_roles == 2) & ~routes.done & ~routes.stage_retired
-    return (present & (force | prompt)).any(-1)
+    return stage_any(present & (force | prompt), -1)
 
 
 class ReadingMasks(NamedTuple):
@@ -76,12 +77,14 @@ class ReadingMasks(NamedTuple):
     simple: jax.Array
 
 
-def reading_masks(groups, saves):
+def reading_masks(groups, saves, *, stage_any=jnp.any, combine=provenance.union):
     """Collapse immutable alternative permissions before any owner reads them.
 
     Args:
         groups: Prepared positions and operands for every observer.
         saves: Alive Save identities in corresponding original group order.
+        stage_any: Boolean reduction for the current execution backend.
+        combine: Identity union for the current execution backend.
 
     Returns:
         Six words per observer and original clue, shared across owner rounds.
@@ -97,27 +100,27 @@ def reading_masks(groups, saves):
     remaining >>= routes.cursor
     unresolved = routes.conditional & routes.stage_retired
     certifies = required & present & ~answered
-    certifies &= ~unresolved | (jax.lax.population_count(remaining) == 1)
+    certifies &= ~unresolved | (jax.lax.population_count(remaining.astype(jnp.int32)) == 1)
 
     # Combine identities only for the eligibility test. Any group that passes
     # still uses each original lane and evidence in their original order.
     current = ~routes.done & ~routes.stage_retired
-    writes = writer_lanes(groups, present, discharged)
+    writes = writer_lanes(groups, present, discharged, stage_any=stage_any)
     alive = jnp.where(routes.alive, routes.identity_masks, 0)
     allowed = jnp.where(routes.evidence_allowed, alive, 0)
-    source = jnp.where(certifies.any(-1), allowed, 0)
-    active = ~routes.retired & (certifies & current).any(-1)
+    source = jnp.where(stage_any(certifies, -1), allowed, 0)
+    active = ~routes.retired & stage_any(certifies & current, -1)
     # Every Save and every Play free of pending constraints can witness
     # its original focus without changing a connector before closure.
-    simple = (~required | discharged).all(-1)
-    simple &= ~((routes.stage_roles == 2) & current).any(-1)
+    simple = ~stage_any(required & ~discharged, -1)
+    simple &= ~stage_any((routes.stage_roles == 2) & current, -1)
     return ReadingMasks(
-        provenance.union(alive, -1) | saves,
-        provenance.union(allowed, -1) | saves,
-        provenance.union(jnp.where(writes, allowed, 0), -1),
-        provenance.union(source, -1) & ~saves,
-        provenance.union(jnp.where(active, allowed, 0), -1) & ~saves,
-        provenance.union(jnp.where(simple, alive, 0), -1) | saves)
+        combine(alive, -1) | saves,
+        combine(allowed, -1) | saves,
+        combine(jnp.where(writes, allowed, 0), -1),
+        combine(source, -1) & ~saves,
+        combine(jnp.where(active, allowed, 0), -1) & ~saves,
+        combine(jnp.where(simple, alive, 0), -1) | saves)
 
 
 class GroupGeometry(NamedTuple):
@@ -132,6 +135,7 @@ class GroupGeometry(NamedTuple):
         program: Optional read-only packed operands from the same original route.
         waits: Shared original outside suppliers at their current positions.
         readings: Immutable identity tests shared across owners and rounds.
+        retained: Optional live supplier relation including every original slot.
     """
 
     routes: RouteGeometry
@@ -142,6 +146,7 @@ class GroupGeometry(NamedTuple):
     program: record_program.PlayProgram | None = None
     waits: object | None = None
     readings: ReadingMasks | None = None
+    retained: jax.Array | None = None
 
 
 def current_positions(cards):

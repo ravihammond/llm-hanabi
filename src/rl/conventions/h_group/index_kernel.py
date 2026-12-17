@@ -19,6 +19,7 @@ class Ledger(NamedTuple):
     public: jax.Array
     focus: jax.Array
     plays: object
+    saves: object
     waits: object
     wait_rows: jax.Array | None
 
@@ -45,9 +46,9 @@ def _candidates(data, row, stage, focus, program, positions, destination):
         card = routes.candidate_ids[(*index, slot)].astype(jnp.int32)
         member = ((enabled & (1 << slot)) != 0) & (card >= 0)
         safe = jnp.maximum(card, 0)
+        place = data.lookup[game, safe].astype(jnp.int32)
+        held = member & (place > 0)
         if slot < 4:
-            place = data.lookup[game, safe].astype(jnp.int32)
-            held = member & (place > 0)
             flags |= held.astype(jnp.uint32) << jnp.uint32(slot)
             target = (*destination, jnp.arange(32) // 4, stage % 4, slot)
             pl.store(positions, target, jnp.maximum(place - 1, 0).astype(jnp.int8),
@@ -66,7 +67,8 @@ def _candidates(data, row, stage, focus, program, positions, destination):
         flags |= fallback.astype(jnp.uint32) << jnp.uint32(7)
     withdrawn = program.supplier_withdrawn & program.done & (answer >= 0)
     flags |= withdrawn.astype(jnp.uint32) << jnp.uint32(6)
-    return flags.astype(jnp.uint8), (low, high)
+    # Membership of the fifth slot contributes only to retention.
+    return flags.astype(jnp.uint8), (low, high), held
 
 
 def _witnesses(data, row, target, focus, readers, required, result):
@@ -110,9 +112,64 @@ def _program(routes, row, stage):
         stage_identity_masks=routes.stage_identity_masks[index]))
 
 
+def _stage_any(flags, axis):
+    """Reduce an ordered stage dimension using the GPU integer vote."""
+    # The pinned Pallas backend supplies min and max on register arrays.
+    return jnp.max(flags.astype(jnp.int32), axis=axis) != 0
+
+
+def _combine(words, axis):
+    """Union the possible original identities across the final dimension."""
+    # The Pallas primitive takes a nonnegative axis.
+    return matching_kernel.union(words, axis % words.ndim)
+
+
+def _readings(data, row, target, flags, fifth, program, result):
+    """Publish shared group permissions from the stages already in registers.
+
+    Args:
+        data: Physical Play and Save records.
+        row: Actual game, observer and clue index.
+        target: Destination observer column and original group.
+        flags: Current membership and original answer flags.
+        fifth: Current membership of the fifth original, if present.
+        program: Original Play operands for each stage.
+        result: Prepared group geometry shared by the subsequent owners.
+    """
+    # One register represents one stage. The first twenty are real, and
+    # the remaining twelve may never name a source or surviving alternative.
+    live = jnp.arange(32) < 20
+    pending = ((flags & jnp.uint8(15)) != 0) | fifth
+    pending &= (flags & jnp.uint8(32)) == 0
+    retained = live & pending & program.alive & (program.stage_roles != 0)
+    result.retained[target] = _stage_any(retained, 0)
+
+    # Every stage of a lane has the same original identity and permissions.
+    # Keep one copy, then apply the same eligibility rules as ordinary JAX.
+    lanes = jnp.where(live, program.lane_words, 0).astype(jnp.int32).reshape((8, 4))
+    routes = record_program.PlayProgram(
+        jnp.max(lanes, axis=1).astype(jnp.uint16), None,
+        program.stage_words.reshape((8, 4)), program.window_words.reshape((8, 4)))
+    geometry = record_geometry.RouteGeometry(None, flags.reshape((8, 4)))
+    groups = record_geometry.GroupGeometry(geometry, None, None, None, None, routes)
+    slot = jnp.arange(8)
+    index = (*row, jnp.minimum(slot, 4))
+    saved = data.saves.identities[index].astype(jnp.int32)
+    active = (slot < 5) & (saved >= 0) & data.saves.alive[index]
+    bit = jnp.uint32(1) << jnp.maximum(saved, 0).astype(jnp.uint32)
+    mask = _combine(jnp.where(active, bit, 0), 0)
+    readings = record_geometry.reading_masks(
+        groups, mask, stage_any=_stage_any, combine=_combine)
+    for output, value in zip(result.readings, readings, strict=True):
+        output[target] = value
+
+
 def _unused(result, target):
     """Leave a canonical inert program when no original clue occupies this row."""
     # No lookup is needed for an absent focus, wait, or candidate.
+    result.retained[target] = jnp.bool_(False)
+    for mask in result.readings:
+        mask[target] = jnp.uint32(0)
     result.focus_position[target] = jnp.int8(-1)
     result.focus_public[target] = jnp.uint32(1 << 25)
     halves = (*target, jnp.arange(2))
@@ -163,8 +220,9 @@ def _live(data, result):
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
     program = _program(data.plays, row, stage)
-    flags, readers = _candidates(data, row, stage, focus, program,
-                                 result.routes.positions, target)
+    flags, readers, fifth = _candidates(
+        data, row, stage, focus, program, result.routes.positions, target)
+    _readings(data, row, target, flags, fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
     pl.store(result.routes.flags, index, flags, mask=offsets < 20)
     pl.store(result.program.stage_words, index, program.stage_words, mask=offsets < 20)
@@ -205,11 +263,13 @@ def prepare(state, seats, cards):
     outside = prompt_waits.WaitGeometry(entry((20,), jnp.int32), entry((20,), jnp.bool_),
                                         None, entry((20, 2), jnp.uint32))
     routes = record_geometry.RouteGeometry(entry((5, 4, 4), jnp.int8), entry((5, 4), jnp.uint8))
+    readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
     output = record_geometry.GroupGeometry(
-        routes, entry((), jnp.int8), entry((), jnp.uint32), pairs, pairs, program, outside)
+        routes, entry((), jnp.int8), entry((), jnp.uint32), pairs, pairs,
+        program, outside, readings, entry((), jnp.bool_))
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
-                    bank.focus_card_ids, plays, waits, rows)
+                    bank.focus_card_ids, plays, bank.save_routes, waits, rows)
     call = pl.pallas_call(_kernel, out_shape=(output,), grid=shape[::-1],
                           compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
                           name="hsm_index_originals")
@@ -224,4 +284,4 @@ def prepare(state, seats, cards):
         program=groups.program._replace(stage_identity_masks=stages),
         waits=groups.waits._replace(source_masks=waits.source_masks[original]),
         routes=groups.routes._replace(wait_masks=requirements, wait_sources=slots))
-    return groups._replace(readings=record_geometry.reading_masks(groups, bank.save_routes.masks[index]))
+    return groups
