@@ -3,6 +3,7 @@
 
 """Advance original response windows without discarding their identity evidence."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -260,7 +261,7 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
         lookup: Original stable-card and permission facts.
         event: Public response, with no identity for a prospective clue pass.
         allow_nonresponse: Trusted actual action or assumed prospective clue.
-        allow_refusal: Resolved actual-event permission per accepted group.
+        allow_refusal: Actual refusal flags per group, or None for a clue preview.
 
     Returns:
         Changed compatibility and stage progress, retaining original geometry.
@@ -279,25 +280,31 @@ def _advance_routes(routes, focus, lookup, event, allow_nonresponse, allow_refus
     missed = active & response_allowed & _missed_finesse(
         routes, first, current, lookup, event)
     active &= ~missed
-    identity = jnp.left_shift(jnp.uint32(1), jnp.maximum(event.identity, 0).astype(jnp.uint32))
-    # A later matching original still completes its public prerequisite, even
-    # when literal clues have excluded every candidate beyond the cursor.
-    completion = pending & routes.alive[..., None] & event.active
-    completion &= _passed_finesse(routes, originals, remaining, event, focus)
-    matches = (active | completion) & event.successful
-    matches &= (routes.stage_identity_masks & identity) != 0
 
-    # A skipped reply can withdraw another observer's delayed interpretation.
-    # Successful public completion wins, and the original verdict stays frozen.
-    refused = _missed_delayed_finesse(routes, focus, first, current, lookup, event)
-    refused &= allow_refusal[:, None, None] & routes.evidence_allowed[..., None]
-    refused &= active & ~matches
-    missed |= refused
-    active &= ~refused
+    # A prospective clue reveals no card and supplies no real refusal. It can
+    # still miss a tentative Finesse or pass a conditional reply below.
+    if allow_refusal is None:
+        matches = selected = jnp.zeros_like(active)
+    else:
+        # A later matching original still completes its public prerequisite,
+        # even when literal clues have excluded every card beyond the cursor.
+        identity = jnp.uint32(1) << jnp.maximum(event.identity, 0).astype(jnp.uint32)
+        completion = pending & routes.alive[..., None] & event.active
+        completion &= _passed_finesse(routes, originals, remaining, event, focus)
+        matches = (active | completion) & event.successful
+        matches &= (routes.stage_identity_masks & identity) != 0
+
+        # A skipped reply can withdraw a delayed interpretation. Successful
+        # public completion wins, and the original verdict stays frozen.
+        refused = _missed_delayed_finesse(routes, focus, first, current, lookup, event)
+        refused &= allow_refusal[:, None, None] & routes.evidence_allowed[..., None]
+        refused &= active & ~matches
+        missed |= refused
+        active &= ~refused
+        selected = active & ~matches & event.is_play & (first.card == event.card_id)
 
     # A matching public copy fulfills a stage even outside its original window.
     # The answering ID later distinguishes discharge from identity-only evidence.
-    selected = active & ~matches & event.is_play & (first.card == event.card_id)
     prompt = selected & (routes.stage_roles == 2)
     finesse = selected & (routes.stage_roles == 3)
     prefix = prompt & event.successful & (first.count > 1)
@@ -829,9 +836,9 @@ def _establish_deferred(state, before, game, observer, routes, lookup,
         change, membership[..., None], routes.candidate_enabled))
 
 
-# Actual responses and prospective clue passes use the same original bank.
-# A shared trace keeps those callers from rebuilding identical observer loops.
-@jax.jit
+# A clue preview has no successful play to explain. Keep that fact static so
+# its observer jobs can skip all play-specific fields in the original bank.
+@partial(jax.jit, static_argnames=("hypothetical",))
 def _advance_responses(state, before, event, trusted_follow, *, hypothetical=False,
                        actual_complete=False):
     """Run independent observer response jobs in bounded worker tiles.
@@ -850,8 +857,9 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     # Each job owns one observer's small local bank. The lookup avoids a dense
     # comparison between every candidate and every card in the game.
     lookup = _response_lookup(state, before, event.actor)
-    dead = card_rules.dead_mask(before)
-    sources = _response_sources(state, before, lookup, event, dead)
+    if not hypothetical:
+        dead = card_rules.dead_mask(before)
+        sources = _response_sources(state, before, lookup, event, dead)
     batch, players = state.hand_card_ids.shape[:2]
     games, observers = jnp.indices((batch, players))
     actual_complete = jnp.broadcast_to(actual_complete, (batch,))
@@ -864,21 +872,29 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
             observer: Actual observer seat whose original records are being read.
 
         Returns:
-            Original response progress and compatible Save flags for this observer.
+            Changed Play fields, plus compatible Save flags for actual events.
         """
         # Only readiness has an observer axis; membership and literals are public.
         routes = jax.tree.map(lambda value: value[game, observer], state.clues.play_routes)
-        saves = jax.tree.map(lambda value: value[game, observer], state.clues.save_routes)
+        focus = state.clues.focus_card_ids[game, observer]
         facts = ResponseLookup(lookup.owners[game], lookup.slots[game],
             lookup.literal[game], lookup.ready[game, observer],
             lookup.priority[game, observer], lookup.playable[game])
         selected = jax.tree.map(lambda value: value[game], event)
-        source = jax.tree.map(lambda value: value[game], sources)
 
         # A Grounded-safe action can Follow without confirming withdrawn
         # conventions in either the actor's SELF view or this observer's model.
         usable = ~state.ready.simplified[game, observer, selected.actor]
         usable &= ~state.ready.simplified[game, selected.actor, selected.actor]
+        if hypothetical:
+            # A pass can close a route or move its cursor. Every other field
+            # stays in the original bank, including completions and Save claims.
+            progress = _advance_routes(routes, focus, facts, selected, usable, None)
+            return {"alive": progress.alive, "cursor": progress.cursor}, None
+
+        # Only a trusted play can distinguish explanations or defer a supplier.
+        saves = jax.tree.map(lambda value: value[game, observer], state.clues.save_routes)
+        source = jax.tree.map(lambda value: value[game], sources)
         trusted = trusted_follow[game] & usable
         routes, saves, withdrawn = _retain_explanations(
             state, before, game, observer, routes, saves, facts, selected,
@@ -890,8 +906,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         # The owner keeps their supported response until new evidence changes it.
         refusal = actual_complete[game] & usable & state.clues.accepted[game, observer]
         refusal &= observer != selected.actor
-        progress = _advance_routes(routes, state.clues.focus_card_ids[game, observer],
-            facts, selected, (trusted_follow[game] | hypothetical) & usable, refusal)
+        progress = _advance_routes(routes, focus, facts, selected, trusted, refusal)
         # Complete the public rank against the original window first. Only then
         # release its disproved supplier requirement, retaining the real answer.
         withdrawn &= progress.done & progress.alive[..., None]
@@ -899,13 +914,15 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         progress = progress._replace(candidate_enabled=jnp.where(
             withdrawn, jnp.uint8(hsm_types.SUPPLIER_WITHDRAWN),
             progress.candidate_enabled))
-        return progress, saves.alive
+        return progress._asdict(), saves.alive
 
-    result, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
+    updates, save_alive = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
     fields = {name: value.reshape((batch, players) + value.shape[1:])
-               for name, value in zip(ResponseProgress._fields, result)}
+              for name, value in updates.items()}
     routes = state.clues.play_routes.replace(**fields)
-    saves = state.clues.save_routes.replace(alive=save_alive.reshape(state.clues.save_routes.alive.shape))
+    saves = state.clues.save_routes
+    if save_alive is not None:
+        saves = saves.replace(alive=save_alive.reshape(saves.alive.shape))
 
     return state.replace(clues=state.clues.replace(play_routes=routes, save_routes=saves))
 

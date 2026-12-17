@@ -58,25 +58,7 @@ def _close(words, possible, certified, cards, geometry):
 
     # Stage restriction has already checked omitted visible focus/prefix words.
     # Remaining external useful-copy conflicts are checked in every strong pass.
-    def propagate(_, current):
-        """Apply one fixed count and useful-copy pass.
-
-        Args:
-            _: Unused fixed-pass index; all four passes still execute.
-            current: The prior pass's compact words and compatibility flag.
-
-        Returns:
-            The next compact words and compatibility flag.
-        """
-
-        # Every fixed pass first counts physical copies and then checks useful
-        # promises.
-        current_words, valid = current
-        return lane_closure._strong(
-            lane_closure._count(current_words, geometry), valid, geometry
-        )
-
-    words, possible = jax.lax.fori_loop(0, 4, propagate, (words, possible))
+    words, possible = lane_closure.close_words(words, possible, geometry)
     safe = jnp.minimum(geometry.indices, cards.shape[0] - 1)
     occupied = geometry.valid & (cards[safe] >= 0)
     possible &= jnp.all(~occupied | (words != 0))

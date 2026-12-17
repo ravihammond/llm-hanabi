@@ -29,6 +29,22 @@ def _gather_games(tree, indices):
     return jax.tree.map(gather, tree)
 
 
+def _active_history(state, enabled):
+    """Limit chronological clue walks to games still asking a question.
+
+    Args:
+        state: Original immutable tracker rows for this question.
+        enabled: Games whose answers will be used in this wave.
+
+    Returns:
+        A temporary view with empty clue histories for inactive games.
+    """
+    # A vectorized loop waits for its longest history. An idle game can have
+    # many more records than any of the games still asking about a clue.
+    counts = jnp.where(enabled, state.clues.count, 0)
+    return state.replace(clues=state.clues.replace(count=counts))
+
+
 def _store_answers(answers, indices, tile_answers):
     """Restore compact worker answers to their original game positions.
 
@@ -115,8 +131,9 @@ def selected_clues(state, authority_state, action_ids, legal, topology, *, recor
     def analyze(indices, enabled):
         """Read each selected clue from its own original game."""
         # Inactive lanes are excluded before the shared clue rule runs.
+        selected = _active_history(_gather_games(state, indices), enabled)
         result = clue_rules.analyze(
-            _gather_games(state, indices), _gather_games(authority_state, indices),
+            selected, _gather_games(authority_state, indices),
             action_ids[indices], legal[indices] & enabled, topology)
         work = work_counts.empty(enabled.size) if record_work else None
         return result, work_counts.record(work, enabled, "selected", topology.num_players)
@@ -303,7 +320,9 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
     enabled = jnp.any(pending, -1)
     code = jnp.argmax(pending, axis=-1)
     selected = code + 2 * topology.hand_size
-    arguments = (actor.state, authority_state, selected, enabled, topology,
+    # A witness can finish one game while other games still need more clues.
+    state = _active_history(actor.state, enabled)
+    arguments = (state, authority_state, selected, enabled, topology,
                  actor.prepared, actor.original_ready)
     if profile:
         verdict, value, diagnostic = clue_rules.inspect_prepared(*arguments)
@@ -346,6 +365,7 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         Compact requested answers and shared availability flags for this tile.
     """
     # Support, original permissions and four SELF stages are prepared once.
+    state = _active_history(state, active)
     actor = prospective.prepare_actor(state, authority_state, active, topology)
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active

@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance, support_rules
+from . import duplicates, provenance, support_rules, workers
 
 
 class Geometry(NamedTuple):
@@ -136,6 +136,39 @@ def _strong(words, possible, geometry):
     return words, possible
 
 
+def close_words(words, possible, geometry):
+    """Run four physical and useful-copy passes on the adjustable cards.
+
+    Args:
+        words: Compact identity words after the original stage restrictions.
+        possible: Whether the alternative remains compatible with its readers.
+        geometry: Shared adjustable positions, capacities and visible donors.
+
+    Returns:
+        Updated adjustable words and the remaining compatibility flag.
+    """
+    def propagate(_, current):
+        """Preserve the original physical-then-useful pass order.
+
+        Args:
+            _: Unused fixed-pass index; all four passes still execute.
+            current: The prior pass's compact words and compatibility flag.
+
+        Returns:
+            The next concealed words and compatibility flag.
+        """
+
+        # Apply physical exhaustion before useful-copy exclusion in this fixed
+        # pass.
+        words, valid = current
+        return _strong(_count(words, geometry), valid, geometry)
+
+    # Both lane layouts use this exact sequence. On GPU expose all four passes
+    # to the compiler so it can fuse adjacent work inside each clue group.
+    return jax.lax.fori_loop(
+        0, 4, propagate, (words, possible), unroll=workers.parallel_tiles())
+
+
 def close(domains, possible, certified, cards, geometry):
     """Run all four original deductions with only adjustable domains carried.
 
@@ -153,30 +186,12 @@ def close(domains, possible, certified, cards, geometry):
         Full-card domains, compatibility and certificate flags after all four
         local passes.
     """
-
     # Carry adjustable words through every pass and publish them back into their
     # original positions.
     safe = jnp.minimum(geometry.indices, cards.shape[0] - 1)
     words = jnp.where(geometry.valid, domains[safe], 0)
     possible &= jnp.all(~geometry.external | (domains != 0))
-
-    def propagate(_, current):
-        """Preserve the original physical-then-useful pass order.
-
-        Args:
-            _: Unused fixed-pass index; all four passes still execute.
-            current: The prior pass's compact words and compatibility flag.
-
-        Returns:
-            The next concealed words and compatibility flag.
-        """
-
-        # Apply physical exhaustion before useful-copy exclusion in this fixed
-        # pass.
-        words, valid = current
-        return _strong(_count(words, geometry), valid, geometry)
-
-    words, possible = jax.lax.fori_loop(0, 4, propagate, (words, possible))
+    words, possible = close_words(words, possible, geometry)
     domains = domains.at[geometry.indices].set(words, mode="drop")
     possible &= jnp.all((cards < 0) | (domains != 0))
     return domains, possible, certified & possible

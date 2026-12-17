@@ -6,6 +6,26 @@ import jax.numpy as jnp
 from . import duplicates, provenance
 
 
+def _add_counts(left, right):
+    """Add physical copy counts for all identities in three packed words.
+
+    Args:
+        left: Low bit, pair bit and four-or-more flag for one set of cards.
+        right: Matching packed counts for another disjoint set of cards.
+
+    Returns:
+        Counts modulo four and a flag for every count that reached four.
+    """
+    # Each identity has its own binary counter. A pair of ones carries into
+    # twos, and a second carry permanently records that four was reached.
+    low, pairs, full = left
+    other_low, other_pairs, other_full = right
+    carry = low & other_low
+    different = pairs ^ other_pairs
+    overflow = (pairs & other_pairs) | (different & carry)
+    return low ^ other_low, different ^ carry, full | other_full | overflow
+
+
 def _donor_thresholds(donors):
     """Return packed identity words with at least one to four singleton donors.
 
@@ -18,29 +38,30 @@ def _donor_thresholds(donors):
         four times.
     """
 
-    # Count each identity in parallel, carrying pairs of unit bits into the next
-    # weight.
-    if donors.shape[0] == 0:
-        return (jnp.uint32(0),) * 4
-    # A full adder preserves each identity count as low + 2 * carry. Compress
-    # only the unit plane: the remaining problem needs one/two carry thresholds,
-    # not a complete binary population count or four saturated words per node.
-    low, carries = donors, []
-    while low.shape[0] > 2:
-        triples = low.shape[0] // 3
-        a, b, c = low[: 3 * triples].reshape((triples, 3)).T
-        different = a ^ b
-        carries.append((a & b) | (different & c))
-        low = jnp.concatenate((different ^ c, low[3 * triples :]))
-    if low.shape[0] == 2:
-        parity = low[0] ^ low[1]
-        carries.append((low[0] & low[1])[None])
-    else:
-        parity = low[0]
-    if not carries:
-        return parity, jnp.uint32(0), jnp.uint32(0), jnp.uint32(0)
-    two, four = _repeated_donors(jnp.concatenate(carries))
-    return parity | two, two, four | (parity & two), four
+    # A card contributes either zero or one. One associative reduction keeps
+    # the original card axis intact, even when a hand has empty slots.
+    blank = jnp.zeros_like(donors)
+    zero = jnp.asarray(0, donors.dtype)
+    low, pairs, four = jax.lax.reduce(
+        (donors, blank, blank), (zero,) * 3, _add_counts, (0,))
+    two = pairs | four
+    return low | two, two, four | (low & pairs), four
+
+
+def _merge_donors(left, right):
+    """Combine two groups of promises and remember repeated identities.
+
+    Args:
+        left: Identities supplied once or more and twice or more on one side.
+        right: The corresponding words on the other side.
+
+    Returns:
+        Identity words for at least one and at least two promises overall.
+    """
+    # A repeat already occurred on one side or appears once on each side.
+    first, repeated = left
+    other, other_repeated = right
+    return first | other, repeated | other_repeated | (first & other)
 
 
 def _repeated_donors(donors):
@@ -54,16 +75,11 @@ def _repeated_donors(donors):
         Packed words for identities supplied at least once and at least twice.
     """
 
-    # Join adjacent donor sets while remembering identities that occur on both
-    # sides.
-    size = 1 << (donors.shape[0] - 1).bit_length()
-    one = jnp.pad(donors, (0, size - donors.shape[0]))
-    two = jnp.zeros_like(one)
-    while one.shape[0] > 1:
-        a, b = one[::2], one[1::2]
-        two = two[::2] | two[1::2] | (a & b)
-        one = a | b
-    return one[0], two[0]
+    # Each card starts with no repeats. Let XLA join whole sets directly
+    # without padding or slicing the card axis at each level.
+    zero = jnp.asarray(0, donors.dtype)
+    return jax.lax.reduce(
+        (donors, jnp.zeros_like(donors)), (zero,) * 2, _merge_donors, (0,))
 
 
 def proof_for_changes(changed, donor_masks, dependencies):

@@ -91,14 +91,21 @@ def _prompt(
         wait_sources: Current independently established outside identities.
 
     Returns:
-        Restricted hidden words, advanced playable identities and prefix
-        compatibility.
+        Restricted hidden words, advanced playable identities, prefix
+        compatibility and one bit per original supplier position.
     """
 
-    # Carry only attempted words while keeping the original Prompt order and
-    # aliases intact.
+    # A safe attempt always preserves the required bits, even for aliases.
+    # Mark suppliers once in response order before narrowing incidental ranks.
     initial = _read(words, positions, support, geometry)
-    supplier = valid & ((initial & mask) != 0)
+    bits = jnp.uint32(1) << jnp.arange(positions.shape[0], dtype=jnp.uint32)
+    suppliers = jnp.sum(
+        jnp.where(valid & ((initial & mask) != 0), bits, 0), dtype=jnp.uint32)
+
+    # Visit through the first supplier. An attempted reply advances the stack
+    # unless it is the sole supplier and no later original can need its rank.
+    attempted = enabled & valid & ((suppliers & (bits - jnp.uint32(1))) == 0)
+    advances = attempted & (suppliers != bits)
 
     def visit(index, current):
         """Respect original attempts, aliases and incidental rank advances.
@@ -106,39 +113,35 @@ def _prompt(
         Args:
             index: Original candidate-attempt index in the retained response
                 window.
-            current: Attempt words, pending flag, available identities and
-                compatibility.
+            current: Attempt words, available identities and compatibility.
 
         Returns:
-            Candidate words, pending flag, available identities and prefix
-            compatibility.
+            Candidate words, available identities and prefix compatibility.
         """
 
         # A safe incidental response can change the identities available to the
         # next attempt.
-        candidates, pending, available, possible = current
-        attempt = enabled & pending & valid[index]
+        candidates, available, possible = current
+        attempt = attempted[index]
         wait = jnp.uint32(0) if wait_masks is None else wait_masks[index]
         safe, future, wait_valid = prompt_waits.attempt(
             candidates[index], mask, available, wait, wait_sources)
         candidates = jnp.where(
             attempt & (positions == positions[index]), safe, candidates
         )
-        possible &= ~attempt | ((safe != 0) & wait_valid)
-        found = (safe & mask) != 0
+        possible &= ~attempt | wait_valid
         remaining = jnp.where(
             duplicates.singleton(safe), future & ~safe, future
         )
         advanced = remaining | ((safe & ~jnp.uint32(FIVES)) << jnp.uint32(1))
-        later = jnp.any(supplier & (jnp.arange(positions.shape[0]) > index))
-        available = jnp.where(attempt & (~found | later), advanced, available)
-        return candidates, pending & ~(attempt & found), available, possible
+        available = jnp.where(advances[index], advanced, available)
+        return candidates, available, possible
 
     result = jax.lax.fori_loop(
         0,
         positions.shape[0],
         visit,
-        (initial, jnp.bool_(True), playable, jnp.bool_(True)),
+        (initial, playable, jnp.bool_(True)),
         # Keep the short, ordered window inside the enclosing GPU stage.
         unroll=workers.parallel_tiles(),
     )
@@ -153,7 +156,7 @@ def _prompt(
     words &= jax.lax.reduce(
         restrictions, jnp.uint32(0xFFFFFFFF), jax.lax.bitwise_and, (0,)
     )
-    return words, result[2], result[3]
+    return words, result[1], result[2], suppliers
 
 
 def _discharged(route, stage, revealed, mask):
@@ -225,28 +228,29 @@ def _stage(
     )
     prompt = active & (route.stage_roles[stage] == 2)
     prompt &= ~route.done[stage] & ~route.stage_retired[stage]
-    words, playable, prefix_possible = _prompt(
+    words, playable, prefix_possible, suppliers = _prompt(
         words, positions, valid, mask, playable, prompt, support, geometry,
         *prompt_waits.stage(candidate_geometry, stage),
     )
-    valid &= (_read(words, positions, support, geometry) & mask) != 0
     discharged = (
         _discharged(route, stage, revealed, mask)
         if candidate_geometry is None
         else ((candidate_geometry.flags[stage] >> jnp.uint8(6)) & 1) != 0
     )
-    count = valid.sum()
-    first = positions[jnp.argmax(valid)]
-    certain = (count == 1) & ~route.conditional[stage]
+    # The lowest supplier bit names the earliest original. With no suppliers
+    # choose index zero as a safe placeholder and leave consumption disabled.
+    lowest = suppliers & -suppliers
+    first = positions[jnp.uint32(31) - jax.lax.clz(lowest | jnp.uint32(1))]
+    certain = duplicates.singleton(suppliers) & ~route.conditional[stage]
     narrow = active & ~discharged & certain
     words &= jnp.where(
         narrow & (geometry.indices == first), mask, jnp.uint32(0xFFFFFFFF)
     )
-    possible &= ~active | (prefix_possible & (discharged | (count > 0)))
+    possible &= ~active | (prefix_possible & (discharged | (suppliers != 0)))
     certified &= ~active | discharged | certain
     consuming = (
         active
-        & (count > 0)
+        & (suppliers != 0)
         & ((_read(words, first, support, geometry) & ~mask) == 0)
     )
     consumed |= (jnp.arange(cards.shape[0]) == first) & consuming
@@ -397,7 +401,8 @@ def restrict_words(
             focus_id=focus_id,
         )
 
-    words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)
+    words, possible, certified, _, _ = jax.lax.fori_loop(
+        0, 4, stage, initial, unroll=workers.parallel_tiles())
     return support_lanes.LaneView(words, possible, certified)
 
 
@@ -488,6 +493,7 @@ def restrict(
             focus_id=focus_id,
         )
 
-    words, possible, certified, _, _ = jax.lax.fori_loop(0, 4, stage, initial)
+    words, possible, certified, _, _ = jax.lax.fori_loop(
+        0, 4, stage, initial, unroll=workers.parallel_tiles())
     domains = support.at[geometry.indices].set(words, mode="drop")
     return support_lanes.LaneView(domains, possible, certified)
