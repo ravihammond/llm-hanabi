@@ -300,12 +300,14 @@ def _context(state, authority, clue, topology, prepared, original_ready):
     decisions = receiver_decisions.current(state.ready, dead, card_rules.playable_mask(authority),
                                             card_rules.remaining_copies(authority),
                                             clued=positive[:, None])
-    gotten = positive[:, None, :, :] | jnp.any(decisions.role_masks != 0, axis=-1)
-    gotten &= (ids >= 0)[:, None, :, :]
-    trash = decisions.known_trash & ~decisions.incomplete
     sources, witnesses = _sources(state, authority, clue, dead,
                                   conditioned.original_supplier_readers,
                                   state.ready.support_masks, prepared.observer_ids)
+    # A waiting role protects its original only where the observer can still
+    # support that identity. A literal touch always protects the whole card.
+    protected = (provenance.union(decisions.role_masks, -1) & sources) != 0
+    gotten = (positive[:, None] | protected) & (ids >= 0)[:, None]
+    trash = decisions.known_trash & ~decisions.incomplete
     guarantees = _outside_guarantees(clue, gotten, witnesses, conditioned.original_required_masks)
 
     return ClueContext(clue, conditioned, gotten, trash, sources, witnesses,
@@ -891,11 +893,12 @@ def empty_plan(batch_size, topology):
         prompt_waits=prompt_waits.empty(observed, topology.num_players * topology.hand_size))
 
 
-def _retained_meanings(state, result):
+def _retained_meanings(state, authority, result):
     """Admit receiver readings without changing the giver's factual verdict.
 
     Args:
         state: Original state carrying physical failure and retained records.
+        authority: Physical hands for checking each observer's visible focus.
         result: The existing single clue interpretation and its prepared scopes.
 
     Returns:
@@ -915,8 +918,19 @@ def _retained_meanings(state, result):
 
     # Existing duplicate exclusions still apply to the original receiver frame.
     duplicates = _target(context.original_ready.duplicated_masks, clue)
+    focus = jnp.maximum(context.focus_slots, 0)
     duplicates = jnp.take_along_axis(
-        duplicates, jnp.maximum(context.focus_slots, 0)[..., None], -1)[..., 0]
+        duplicates, focus[..., None], -1)[..., 0]
+
+    # A lower reading can explain the receiver's decision even when it misses
+    # the visible focus. Keep that reading without making it a physical fact.
+    games = jnp.arange(focus.shape[0])[:, None]
+    physical = public_authority.pack_identities(authority.player_hands)
+    visible = jnp.where(context.observer_ids != clue.target[:, None],
+                        physical[games, clue.target[:, None], focus], 0)
+    surviving = (connected.play_masks | saved.routes.masks) & ~duplicates
+    incompatible = (surviving != 0) & (visible != 0) & ((surviving & visible) == 0)
+    accepted &= ~incompatible
     routes = connected.routes.replace(
         alive=connected.routes.alive & interpreted[..., None]
         & ((connected.routes.identity_masks & duplicates[..., None]) == 0),
@@ -954,7 +968,8 @@ def analyze(state, authority, action_ids, legal, topology):
                          shared.prepared, shared.original_ready)
     context, touch, connected, saved = result[:4]
     classification, trusted = result.classification, result.trusted
-    accepted, interpreted, routes, save_routes, unresolved = _retained_meanings(shared.state, result)
+    accepted, interpreted, routes, save_routes, unresolved = _retained_meanings(
+        shared.state, authority, result)
     # Unknown connections retain their independent side history without gaining
     # a named role or a factual restriction on the focus.
     focus_masks = routes.masks | save_routes.masks | unresolved

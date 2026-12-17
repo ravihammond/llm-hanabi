@@ -294,8 +294,9 @@ def _condition_actor(state, authority, clue, original):
         state, authority, clue, original
     )
     queue = _compact_actor_queue(state, clue, original, pair, ledger)
-    words, proof, _, simplified = _replay_actor(original, queue, state.clues)
-    words, _, feasible = _match_actor(original, queue, words, proof)
+    imports = _foreign_imports(queue, original.inputs)
+    words, proof, _, simplified = _replay_actor(original, queue, state.clues, imports)
+    words, _, feasible = _match_actor(original, queue, words, proof, imports)
     support, feasible, simplified = _actor_owner_output(
         state, original, queue, words, feasible & ~simplified, literal_feasible
     )
@@ -410,25 +411,19 @@ def _slice_queue(queue, selection):
     return jax.tree.map(lambda value: value[:, selection], queue)
 
 
-def _import_self(words, evidence, queue, own, own_evidence):
-    """Meet the exact SELF stage into only the outer hidden hand.
+def _foreign_imports(queue, inputs):
+    """Align immutable SELF evidence with the changed foreign jobs.
 
     Args:
-        words: Current foreign support [B, jobs, cards].
-        evidence: Its original dependency words.
-        queue: Foreign scope geometry.
-        own: This stage's corresponding SELF support per foreign job.
-        own_evidence: Dependencies from that same SELF stage.
+        queue: Conditioned recipient or affected foreign scopes.
+        inputs: Current premises containing the observers' SELF frames.
 
     Returns:
-        Narrowed support and the precisely imported evidence dependencies.
+        Donor exclusions for both staged deduction and final matching.
     """
-    # The modeled owner's hand remains governed by its own numerical frame.
-    outer = queue.inputs.hidden & ~queue.inputs.owned
-    allowed = jnp.where(outer, own, jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
-    narrowed = words & allowed
-    imported = jnp.where((narrowed != words)[..., None], own_evidence, 0)
-    return narrowed, evidence | imported
+    # Each job reads the observer's own view before hiding the recipient.
+    ground = inputs.ground[queue.games, queue.columns, queue.observers]
+    return knowledge.prepare_self_import(queue.inputs, ground)
 
 
 def _advance(words, evidence, queue, bank, geometry=None):
@@ -489,13 +484,14 @@ def _choose_self(changed, own, frozen):
     return jax.tree.map(select, own, frozen)
 
 
-def _replay_stages(original, queue, bank):
+def _replay_stages(original, queue, bank, imports):
     """Replay four stages using changed SELF or its frozen original counterpart.
 
     Args:
         original: Shared original scope bank and immutable SELF stage history.
         queue: Candidate's affected scopes, changed SELF first.
         bank: Unchanged original convention records.
+        imports: SELF import permissions for the foreign jobs.
 
     Returns:
         Support, proof, certificates and simplifications after four stages.
@@ -507,8 +503,6 @@ def _replay_stages(original, queue, bank):
     self_queue, foreign = (_slice_queue(queue, slice(0, 1)),
                            _slice_queue(queue, slice(1, None)))
     changed = foreign.observers == self_queue.observers
-    owned = original.inputs.owned[
-        foreign.games, foreign.columns, foreign.observers]
     frozen_counts = knowledge.select_inputs(original.self_count_sources,
         (foreign.games, foreign.columns))
     changed_counts = knowledge.self_count_sources(self_queue.inputs)
@@ -553,7 +547,7 @@ def _replay_stages(original, queue, bank):
             ordinary_sources, changed & own_simplified)
         words, evidence, foreign_sources, foreign_simplified = _advance_foreign(
             (previous[:, 1:], proof[:, 1:], previous_sources, foreign_simplified),
-            foreign, bank, inputs, input_proof, inputs_sources, owned, counts, physical,
+            foreign, bank, inputs, input_proof, inputs_sources, imports, counts, physical,
             original.geometry)
         sources = jax.tree.map(
             lambda left, right: jnp.concatenate((left, right), 1),
@@ -575,7 +569,7 @@ def _advance_foreign(
     own,
     own_proof,
     own_sources,
-    owned,
+    imports,
     ordinary_sources,
     physical,
     geometry=None,
@@ -591,7 +585,7 @@ def _advance_foreign(
         own: SELF support produced for the corresponding observer and stage.
         own_proof: Dependencies from the same SELF stage as its support.
         own_sources: Supplier certificates from the corresponding SELF stage.
-        owned: Positions belonging to the SELF hand being imported.
+        imports: SELF import permissions for this queue.
         ordinary_sources: Count-source certificates from immutable SELF
             premises.
         physical: Whether each game's original physical frames are possible.
@@ -603,9 +597,9 @@ def _advance_foreign(
     # Both actor-only and full-observer overlays call this same rule producer.
     words, evidence, sources, simplified = current
     sources = knowledge.import_self_sources(
-        sources, own_sources, owned, ordinary_sources
+        sources, own_sources, imports.outer, ordinary_sources
     )
-    words, evidence = _import_self(words, evidence, queue, own, own_proof)
+    words, evidence = knowledge.import_self(words, evidence, own, own_proof, imports)
     words, evidence, candidate = _advance(
         words, evidence, queue, bank, geometry
     )
@@ -614,7 +608,7 @@ def _advance_foreign(
         words, evidence, sources, queue.inputs, simplified, physical)
 
 
-def _replay_actor(original, queue, bank):
+def _replay_actor(original, queue, bank, imports):
     """Replay a candidate recipient using four immutable actor SELF stages.
 
     Args:
@@ -622,6 +616,7 @@ def _replay_actor(original, queue, bank):
         queue: Affected scopes with their original indices and matching
             premises.
         bank: Immutable original clue records for the current games.
+        imports: SELF import permissions for the recipient.
 
     Returns:
         Recipient support, dependencies, sources and simplifications after four stages.
@@ -629,7 +624,6 @@ def _replay_actor(original, queue, bank):
     # No new SELF inference is introduced by a clue to another player's hand.
     words = queue.inputs.raw & queue.inputs.ground
     proof = queue.inputs.original_dependencies
-    owned = original.inputs.owned[queue.games, queue.columns, queue.observers]
     # The actor's SELF frame is unchanged by a clue to someone else's hand.
     # Every candidate reuses its original count evidence alongside stage facts.
     ordinary_sources = knowledge.select_inputs(
@@ -664,7 +658,7 @@ def _replay_actor(original, queue, bank):
             own,
             evidence,
             sources,
-            owned,
+            imports,
             ordinary_sources,
             physical,
             original.geometry,
@@ -676,7 +670,7 @@ def _replay_actor(original, queue, bank):
     return jax.lax.scan(stage, initial, jnp.arange(4))[0]
 
 
-def _match_final(original, queue, words, evidence, simplified):
+def _match_final(original, queue, words, evidence, simplified, imports):
     """Match changed SELF before affected foreign frames read final SELF masks.
 
     Args:
@@ -685,6 +679,7 @@ def _match_final(original, queue, words, evidence, simplified):
         words: Candidate support after the fourth local stage.
         evidence: Candidate dependencies after that same stage.
         simplified: Scope decisions already made during candidate deduction.
+        imports: Same SELF permissions used in the four deduction stages.
 
     Returns:
         Final queued support, evidence, feasibility and simplification decisions.
@@ -715,7 +710,7 @@ def _match_final(original, queue, words, evidence, simplified):
     words, evidence, _, foreign_simplified = scope_recovery.stage(
         words[:, 1:], evidence[:, 1:], None, foreign.inputs,
         foreign_simplified, physical)
-    words, evidence = _import_self(words, evidence, foreign, inputs, input_proof)
+    words, evidence = knowledge.import_self(words, evidence, inputs, input_proof, imports)
     words, evidence, feasible = knowledge._match_jobs(
         words, evidence, foreign.indices, foreign.valid, foreign.inputs.capacity
     )
@@ -729,7 +724,7 @@ def _match_final(original, queue, words, evidence, simplified):
     )
 
 
-def _match_actor(original, queue, words, proof):
+def _match_actor(original, queue, words, proof, imports):
     """Match the changed recipient after reading the original final SELF.
 
     Args:
@@ -738,19 +733,15 @@ def _match_actor(original, queue, words, proof):
             premises.
         words: Current identity words in the declared scope or queue layout.
         proof: Original-card dependencies behind the current support words.
+        imports: Same SELF permissions used in the four deduction stages.
 
     Returns:
         Matched recipient support, dependencies, and feasibility.
     """
     # This is one graph: the actor SELF graph was already solved in preparation.
     index = (queue.games, queue.columns, queue.observers)
-    words, proof = _import_self(
-        words,
-        proof,
-        queue,
-        original.support[index],
-        original.dependencies[index],
-    )
+    words, proof = knowledge.import_self(
+        words, proof, original.support[index], original.dependencies[index], imports)
     return knowledge._match_jobs(
         words, proof, queue.indices, queue.valid, queue.inputs.capacity
     )
@@ -780,14 +771,16 @@ def _condition_context(state, authority, clue, original, physical, ledger):
         raw=jnp.broadcast_to(base.raw[:, :, None], ground.shape), ground=ground)
     if original.observer_ids.shape[1] == 1:
         queue = _actor_queue(state, original, inputs, clue)
-        words, evidence, sources, simplified = _replay_actor(original, queue, state.clues)
+        imports = _foreign_imports(queue, inputs)
+        words, evidence, sources, simplified = _replay_actor(original, queue, state.clues, imports)
         words, evidence, feasible = _match_actor(
-            original, queue, words, evidence)
+            original, queue, words, evidence, imports)
     else:
         queue = _queue(state, original, inputs, clue)
-        words, evidence, sources, simplified = _replay_stages(original, queue, state.clues)
+        imports = _foreign_imports(_slice_queue(queue, slice(1, None)), inputs)
+        words, evidence, sources, simplified = _replay_stages(original, queue, state.clues, imports)
         words, evidence, feasible, simplified = _match_final(
-            original, queue, words, evidence, simplified)
+            original, queue, words, evidence, simplified, imports)
     retained = base.retained[queue.games, queue.columns]
     words = jnp.where(
         retained[..., None], words, queue.inputs.raw & queue.inputs.ground)

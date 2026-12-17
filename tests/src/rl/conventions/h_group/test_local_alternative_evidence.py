@@ -36,7 +36,8 @@ def _rank_two_context(game):
     touch = clue_rules._touch_values(state, context)
     immediate, future = clue_rules._direct_masks(state, game.authority, context)
     inputs = clue_rules._connection_inputs(
-        state, game.authority, context, immediate | future, touch.known_side)
+        state, game.authority, context, immediate | future, touch.known_side,
+        shared.prepared)
     return shared.prepared, clue, inputs
 
 
@@ -127,12 +128,14 @@ def _candidate_reader_views(game, context, clue, proposals, safe):
     ledger = authority.condition_literals(game.state, clue)
     support = ledger[0, scope.cards] & scope.ground
     routes = records.empty_play_routes(())
+    # Use the same compact original IDs as the retained route bank.
+    candidates = jnp.stack([lane.candidates for lane in proposals])
     routes = records.make_play_routes(
         routes.identities.at[:2].set(jnp.stack([lane.identity for lane in proposals])),
         routes.alive.at[:2].set(safe),
         routes.stage_identity_masks.at[:2].set(jnp.stack([lane.masks for lane in proposals])),
         routes.stage_roles.at[:2].set(jnp.stack([lane.roles for lane in proposals])),
-        routes.candidate_ids.at[:2].set(jnp.stack([lane.candidates for lane in proposals])),
+        routes.candidate_ids.at[:2].set(candidates.astype(routes.candidate_ids.dtype)),
         routes.conditional.at[:2].set(jnp.stack([lane.conditional for lane in proposals])))
     local = support_lanes.group_views(
         routes, records.empty_save_routes(()), jnp.int32(10), scope.cards,
@@ -161,8 +164,9 @@ def _assert_old_supplier_reuse(game, context, clue, facts, identity, word):
     assert natural.roles.tolist() == [1, 0, 0, 0]
     assert natural.masks.tolist() == [word, 0, 0, 0]
     assert natural.candidates[0].tolist() == [1, -1, -1, -1, -1]
+    outside = provenance.union(facts.wait_sources, 0)
     safe = jnp.asarray([lane.valid & connection_rules._stage_safe(
-        facts, lane, jnp.bool_(False)) & connection_rules._prefix_safe(facts, lane)[0]
+        facts, lane, jnp.bool_(False)) & connection_rules._prefix_safe(facts, lane, outside)[0]
         for lane in proposals])
     assert safe.tolist() == [True, True]
 

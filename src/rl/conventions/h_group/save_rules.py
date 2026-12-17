@@ -69,14 +69,23 @@ def _blockers_from_sources(facts, original_ready, chop_slots, source):
     copies = provenance.union(jnp.where(other & singleton & off_chop, source, 0), -1)
 
     # A hypothetical pass cannot manufacture the predecessor's old readiness.
-    # Only the original support or Good Touch establishes that it was playable.
     support = original_ready.support_masks.reshape(facts.cards.shape)
     good = original_ready.good_touch_masks.reshape(facts.cards.shape)
     playable = facts.playable[..., None]
     ready = (support != 0) & ((support & ~playable) == 0)
     ready |= (good != 0) & ((good & ~playable) == 0)
     ones = jnp.uint32(sum(1 << (5 * color) for color in range(5)))
-    before = other & singleton & facts.gotten & ready
+    # An ordinary Play chain can leave the receiver unsure of the rank while
+    # both readers see the ready One. An optional Prompt or Finesse still
+    # needs a response, so its lower fallback cannot certify a predecessor.
+    focus = original_ready.focus_plays
+    ordinary = (original_ready.support_masks & ~original_ready.role_masks[..., 0]) == 0
+    ordinary &= focus.waiting_masks == 0
+    original_play = jnp.where(ordinary, focus.ready_masks & ~focus.blocked_masks, 0)
+    outside = (facts.owners != facts.giver[..., None]) & (facts.owners != facts.target[..., None])
+    visible = source & facts.visible & facts.sources
+    witnessed = outside & ((visible & original_play.reshape(source.shape)) != 0)
+    before = other & singleton & facts.gotten & (ready | witnessed)
     predecessors = provenance.union(jnp.where(before, source & ones, 0), -1)
     predecessors |= _collective_predecessors(
         facts, original_ready, source, ready, other, ones)

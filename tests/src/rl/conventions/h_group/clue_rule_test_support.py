@@ -132,7 +132,8 @@ def _two_save_blocker_operation(players):
         touch = clue_rules._touch_values(candidate, context)
         immediate, future = clue_rules._direct_masks(candidate, boundary, context)
         inputs = clue_rules._connection_inputs(
-            candidate, boundary, context, immediate | future, touch.known_side)
+            candidate, boundary, context, immediate | future, touch.known_side,
+            shared.prepared)
         masks = save_rules._two_blockers(
             inputs, context.original_ready, clue_rules._all_chop_slots(candidate))
         return (masks & (jnp.uint32(1) << identity)) != 0

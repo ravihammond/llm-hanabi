@@ -49,7 +49,9 @@ def blind_window(facts, supplier, cutoff):
     positions = seats * hand + jnp.maximum(slot, 0)
     available = (slot >= 0) & ~supplier.possible_owners
     available &= (seats != facts.giver) & (seats != facts.target)
-    available &= ~jnp.any(facts.roles[:, 2].reshape((players, hand)) != 0, axis=-1)
+    # Only a protected original can tie up its owner's next blind response.
+    waiting = facts.gotten & (facts.roles[:, 2] != 0)
+    available &= ~jnp.any(waiting.reshape((players, hand)), axis=-1)
     # The closest recorded anchor leaves the shortest response opportunity.
     # Equality excludes an anchor owner's next turn, after the receiver acts.
     eligible = available & (turns_to_receiver(seats, facts.target, players) < cutoff)

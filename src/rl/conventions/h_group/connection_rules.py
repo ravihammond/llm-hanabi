@@ -389,13 +389,14 @@ def _shared_play_supplier(facts, guaranteed, preferred, count, possible):
     return shared, supplier
 
 
-def _clued_supplier(facts, identity, established):
+def _clued_supplier(facts, identity, established, committed=False):
     """Retain established copies, a unique new duty or a compatible reading.
 
     Args:
         facts: One original observer and candidate clue context.
         identity: Prerequisite identity index.
         established: Independently available supplier permission words.
+        committed: Originals necessarily used by earlier prerequisites.
 
     Returns:
         Protected original candidates, with permission and proof kept separate.
@@ -404,6 +405,11 @@ def _clued_supplier(facts, identity, established):
     required = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
     eligible = facts.gotten & (jnp.arange(facts.cards.size) != facts.focus)
     eligible &= (facts.support & facts.restriction & required) != 0
+    # Prefer remaining originals before comparing Plays with Prompts. When
+    # none remain, the original conflict must still reach the safety check.
+    available = eligible & jnp.logical_not(committed)
+    replacement = available & ((facts.sources & required) != 0)
+    eligible = jnp.where(jnp.any(replacement), available, eligible)
     players = facts.required.size
     attempts = eligible.reshape((players, -1))
     possible = jnp.any(attempts, axis=-1)
@@ -512,12 +518,15 @@ def _clued_stages(facts, identities, active, saved):
     recipient = facts.owners == facts.target
     players = facts.required.size
     distances = connection_timing.turns_to_receiver(facts.owners, facts.target, players)
+    # A visible blind response can still displace an inferred Play. Include
+    # the receiver's fallback, but the giver can never answer their own clue.
+    visible = provenance.union(jnp.where(facts.owners != facts.giver, facts.visible, 0), -1)
 
     def stage(carry, values):
         """Extend an ordinary prefix without borrowing a new response duty.
 
         Args:
-            carry: Save-prefix validity, recipient refinement and established prefix.
+            carry: Prefix validity, refinement, certificates and committed cards.
             values: Current prerequisite identity and whether it is needed.
 
         Returns:
@@ -525,14 +534,14 @@ def _clued_stages(facts, identities, active, saved):
         """
         # A missing or prompted predecessor cannot justify a later ordinary
         # extension. Previously established permissions still remain available.
-        ordinary_prefix, refined, established_prefix = carry
+        ordinary_prefix, refined, established_prefix, committed = carry
         identity, needed = values
         required = jnp.uint32(1) << identity.astype(jnp.uint32)
         playable = _stage_frontier(facts, identity)
         permission = _post_clue_permission(facts, playable)
         use = saved & ordinary_prefix & (recipient | refined)
         established = original | jnp.where(use, permission, jnp.uint32(0))
-        supplier = _clued_supplier(facts, identity, established)
+        supplier = _clued_supplier(facts, identity, established, committed)
 
         # Only a chosen recipient supplier can establish the extension. An
         # unrelated possible card cannot lend permission to another window.
@@ -545,16 +554,22 @@ def _clued_stages(facts, identities, active, saved):
         # prefix breaks, only actual stacks and earlier named duties can help.
         certified = _finesse_prerequisite(facts, identity, supplier, member,
             jnp.where(established_prefix, playable, facts.playable), retained)
+        # A one-card window commits that original unless the later blind
+        # decision can still replace it. Keep every ambiguous window intact.
+        replaceable = supplier.inferred & (supplier.role == 1) & ~certified & ((visible & required) != 0)
+        unique = (supplier.candidates[1] < 0) & ~supplier.conditional
+        committed |= member[0] & needed & (supplier.role != 0) & unique & ~replaceable
         established_prefix &= ~needed | supplier.independent | certified
         newly_ordinary = use & recipient & ((permission & ~original & required) != 0)
         already_ordinary = jnp.any(member & ((original & required) != 0))
         refinement = jnp.any(member & newly_ordinary) & ~already_ordinary
         refined |= needed & (supplier.role == 1) & refinement
         ordinary_prefix &= ~needed | (supplier.role == 1)
-        return (ordinary_prefix, refined, established_prefix), (supplier, cutoff, certified)
+        return (ordinary_prefix, refined, established_prefix, committed), (supplier, cutoff, certified)
 
-    (_, refined, _), (suppliers, cutoffs, certified) = jax.lax.scan(
-        stage, (jnp.bool_(True), jnp.bool_(False), jnp.bool_(True)), (identities, active))
+    initial = (jnp.bool_(True), jnp.bool_(False), jnp.bool_(True), jnp.zeros_like(facts.gotten))
+    (_, refined, _, _), (suppliers, cutoffs, certified) = jax.lax.scan(
+        stage, initial, (identities, active))
     return suppliers, refined, cutoffs, certified
 
 

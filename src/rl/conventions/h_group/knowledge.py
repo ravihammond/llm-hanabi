@@ -399,7 +399,45 @@ def select_inputs(inputs, index):
     return jax.tree.map(select, inputs)
 
 
-def _import_self(support, proof, own, own_proof, outer):
+class SelfImport(NamedTuple):
+    """Keep the hidden hand and its possible circular exclusions for one scope."""
+
+    outer: jax.Array
+    donors: jax.Array
+    identities: jax.Array
+
+
+def prepare_self_import(scope, own_ground):
+    """Identify visible useful copies concealed by the modeled owner.
+
+    Args:
+        scope: Immutable premises for the foreign calculation.
+        own_ground: Physical domains from the observer's own view.
+
+    Returns:
+        Original donor cards and eligible exclusions shared by all four rounds
+        and the final physical match.
+    """
+    # A visible useful copy can rule out another strong card in SELF. Hiding
+    # its owner removes that premise only if the owner can see an alternative.
+    original = own_ground & scope.raw
+    concealed = scope.ground & scope.raw
+    donor = scope.owned & scope.strong & duplicates.singleton(original)
+    donor &= (original & concealed & ~scope.dead[..., None]) != 0
+    donor &= (concealed & ~original) != 0
+    copies = provenance.union(jnp.where(donor, original, 0), -1)
+    donors = provenance.union(jnp.where(donor[..., None], scope.bits, 0), -2)
+
+    # Only an independently playable card can supply an alternative without
+    # borrowing a Prompt or using the very exclusion we are testing.
+    outer = scope.hidden & ~scope.owned
+    ordinary = (scope.ground & ~scope.playable[..., None]) == 0
+    eligible = outer & scope.strong & ordinary
+    identities = jnp.where(eligible, original & copies[..., None], 0)
+    return SelfImport(outer, donors, identities)
+
+
+def import_self(support, proof, own, own_proof, imports):
     """Carry this stage's SELF knowledge into each foreign hidden outer hand.
 
     Args:
@@ -408,20 +446,18 @@ def _import_self(support, proof, own, own_proof, outer):
         proof: Original-card dependencies behind the current support words.
         own: SELF support produced for the corresponding observer and stage.
         own_proof: Dependencies from the same SELF stage as its support.
-        outer: Positions belonging to the original observer's SELF hand.
+        imports: Eligible donor exclusions from the same immutable premises.
 
     Returns:
         Narrowed foreign support and its accumulated SELF dependencies.
     """
-    # Import only the outer observer's cards, preserving the modeled hand's
-    # view.
-    allowed = jnp.where(
-        outer[:, :, None], own[:, :, None], hsm_types.FULL_IDENTITY_MASK
-    )
+    # Withhold just the exclusion that used the concealed original. Meeting
+    # this with the foreign word preserves its own independent deductions.
+    dependent = provenance.intersects(own_proof, imports.donors[..., None, :])
+    allowed = own | jnp.where(dependent, imports.identities, 0)
+    allowed = jnp.where(imports.outer, allowed, hsm_types.FULL_IDENTITY_MASK)
     narrowed = support & allowed
-    imported = jnp.where(
-        (narrowed != support)[..., None], own_proof[:, :, None], 0
-    )
+    imported = jnp.where((narrowed != support)[..., None], own_proof, 0)
     return narrowed, proof | imported
 
 
@@ -595,7 +631,7 @@ def scope_indices(observer_ids, players):
 
 
 def _round(support, proof, sources, simplified, inputs, bank, games, observers,
-           observer_ids, ordinary_sources, physical, geometry=None):
+           observer_ids, ordinary_sources, imports, physical, geometry=None):
     """Advance SELF first, retaining the least-dependent source certificates.
 
     Args:
@@ -611,6 +647,7 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
         observer_ids: Actual observer seats for the local observer columns.
         ordinary_sources: Count-source certificates from immutable SELF
             premises.
+        imports: Per-owner donor exclusions for this observer's hidden hand.
         physical: Whether each game's ordinary physical frames are possible.
         geometry: Optional prepared original-card positions and route metadata.
 
@@ -632,8 +669,8 @@ def _round(support, proof, sources, simplified, inputs, bank, games, observers,
     support, proof = (support.at[own_index].set(own),
                       proof.at[own_index].set(own_proof))
     sources = put_sources(sources, own_index, own_sources)
-    words, evidence = _import_self(
-        support[index], proof[index], own, own_proof, own_inputs.owned)
+    words, evidence = import_self(
+        support[index], proof[index], own[:, :, None], own_proof[:, :, None], imports)
     previous = import_self_sources(select_inputs(sources, index),
         select_inputs(own_sources, (slice(None), slice(None), None)),
         own_inputs.owned[:, :, None], scope_recovery.clear_sources(
@@ -737,7 +774,7 @@ def _match_jobs(support, proof, indices, valid, capacity):
     )
 
 
-def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical):
+def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical, imports):
     """Match SELF before matching foreign scopes with its resulting knowledge.
 
     Args:
@@ -748,6 +785,7 @@ def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical):
         observer_ids: Actual observer seats for the local observer columns.
         simplified: Scope decisions retained through the four deduction passes.
         physical: Whether each game's physical frames are possible.
+        imports: Same foreign donor exclusions used during deduction.
 
     Returns:
         Support, dependencies, feasibility and simplifications after matching.
@@ -773,9 +811,8 @@ def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical):
     words, evidence, _, _ = scope_recovery.stage(
         support[foreign], proof[foreign], None, select_inputs(inputs, foreign),
         simplified[foreign], physical)
-    words, evidence = _import_self(
-        words, evidence, own, own_proof, inputs.hidden[own_index]
-    )
+    words, evidence = import_self(
+        words, evidence, own[:, :, None], own_proof[:, :, None], imports)
     words, evidence, foreign_feasible = _match_jobs(
         words, evidence, indices[foreign], valid[foreign], inputs.capacity[foreign]
     )
@@ -922,8 +959,9 @@ def prepare_context(state, authority, topology, observer_ids=None):
     proof = inputs.original_dependencies
     games, _, _ = jnp.indices(support.shape[:-1])
     observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
-    own_index, _ = scope_indices(observer_ids, topology.num_players)
+    own_index, foreign = scope_indices(observer_ids, topology.num_players)
     own_inputs = select_inputs(inputs, own_index)
+    imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
     foreign_sources = select_inputs(
         ordinary_sources, (slice(None), slice(None), None))
@@ -944,7 +982,7 @@ def prepare_context(state, authority, topology, observer_ids=None):
         del unused
         words, evidence, sources, simplified = _round(
             *current, inputs, state.clues, games, observers, observer_ids,
-            foreign_sources, physical_valid, geometry)
+            foreign_sources, imports, physical_valid, geometry)
         own_sources = select_inputs(sources, own_index)
         return ((words, evidence, sources, simplified),
                 (words[own_index], evidence[own_index], own_sources))
@@ -954,7 +992,7 @@ def prepare_context(state, authority, topology, observer_ids=None):
                      jnp.zeros(support.shape[:-1], jnp.bool_)),
         None, length=4)
     words, evidence, feasible, simplified = _semantic_jobs(
-        words, evidence, inputs, observer_ids, simplified, physical_valid)
+        words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
     retained = base.retained[:, :, None, None]
     words = jnp.where(retained, words, support)
     evidence = jnp.where(retained[..., None], evidence, proof)
