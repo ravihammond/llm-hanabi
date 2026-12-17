@@ -984,10 +984,33 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof, phy
     return final, stages, ordinary_sources, imports
 
 
+def _actor_pairs(physical, authority, topology, actor_mask):
+    """Apply the actor-only physical failure gate to shared discard rows.
+
+    Args:
+        physical: Original literal support for all unordered hand pairs.
+        authority: Public board identifying each acting player.
+        topology: Standard game geometry.
+        actor_mask: Discard jobs, or None when every observer is needed.
+
+    Returns:
+        The same identity words with feasibility restricted to consumed pairs.
+    """
+    # A discard question would only have solved the acting player's pairs.
+    # A failure in an unrelated padded pair cannot invalidate that game.
+    if actor_mask is None:
+        return physical
+    actors = jnp.argmax(authority.cur_player_idx, axis=-1)
+    pairs, _ = literal._pair_geometry(topology.num_players)
+    related = jnp.any(pairs[None] == actors[:, None, None], axis=-1)
+    padding = actor_mask[:, None] & ~related
+    return physical._replace(feasible=physical.feasible | padding)
+
+
 # Selected clues and the next boundary reuse this compiled preparation body.
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
-def prepare_context(state, authority, topology, observer_ids=None):
+def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -996,6 +1019,7 @@ def prepare_context(state, authority, topology, observer_ids=None):
         topology: Fixed standard player and hand geometry.
         observer_ids: None for all seats in canonical order, or actual actor
             seats shaped [B, 1]. Other observer profiles are unsupported.
+        actor_mask: Games using only the actor row in a shared full batch.
 
     Returns:
         Shared temporary scopes with the exact four original SELF stages.
@@ -1006,10 +1030,10 @@ def prepare_context(state, authority, topology, observer_ids=None):
             jnp.arange(topology.num_players), state.hand_card_ids.shape[:2])
         physical = literal.prepare(
             authority, state.hand_card_ids, state.literal_masks)
+        physical = _actor_pairs(physical, authority, topology, actor_mask)
     else:
         if observer_ids.shape[1] != 1:
-            raise ValueError(
-                "an explicit observer profile must contain one actor")
+            raise ValueError("an explicit observer profile must contain one actor")
         physical = literal.prepare_observers(
             authority, state.hand_card_ids, state.literal_masks, observer_ids)
     base = _base_facts(state, observer_ids)

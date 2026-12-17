@@ -986,7 +986,7 @@ def _retained_meanings(state, authority, result):
     return accepted, interpreted, routes, saves, unresolved
 
 
-def analyze(state, authority, action_ids, legal, topology):
+def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None):
     """Classify compact selected-clue jobs and plan their observer-local records.
 
     Args:
@@ -995,15 +995,17 @@ def analyze(state, authority, action_ids, legal, topology):
         action_ids: One selected clue action per worker [B].
         legal: Authority legality [B], false for padded jobs.
         topology: Static standard game dimensions.
+        actor_mask: Optional games asking about discard alternatives.
 
     Returns:
         Frozen actual-giver classification and each observer's retained meanings.
         Unrecognized meanings retain literal knowledge; physical input failure
-        remains unresolved and cannot create trust.
+        remains unresolved and cannot create trust. A shared batch also
+        returns the acting observer's original context for discard questions.
     """
     # Decode public geometry once, then share one candidate support preparation.
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
-    shared = prospective.prepare(state, authority, clue.active, topology)
+    shared = prospective.prepare(state, authority, clue.active, topology, actor_mask=actor_mask)
     result = _interpret(shared.state, authority, clue, topology,
                          shared.prepared, shared.original_ready)
     context, touch, connected, saved = result[:4]
@@ -1024,7 +1026,7 @@ def analyze(state, authority, action_ids, legal, topology):
                                 jnp.maximum(context.focus_slots, 0)[..., None], axis=-1)[..., 0]
     focus = jnp.where(clue.active[:, None], focus, -1)
 
-    return hsm_types.CluePlan(
+    plan = hsm_types.CluePlan(
         giver=clue.giver, target=clue.target, kind=clue.kind, value=clue.value,
         touched_card_ids=clue.touched_card_ids, focus_card_ids=focus,
         accepted=accepted, play_routes=routes, save_routes=save_routes,
@@ -1034,3 +1036,8 @@ def analyze(state, authority, action_ids, legal, topology):
         classification=classification, trusted_touch=trusted,
         interpreted=interpreted, unresolved_focus_masks=unresolved,
         prompt_waits=connected.prompt_waits)
+    # Discard questions start from the same original pass, before any of the
+    # selected clue's identity restrictions or retained meanings take effect.
+    if actor_mask is not None:
+        return prospective.select_actor(shared, authority), plan
+    return plan

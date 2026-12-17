@@ -109,21 +109,17 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
     # The original verdict is frozen before any revealed identity is learned.
     needed = jnp.any(discard_rules.needs_alternatives(
         state, before, action_ids[:, None], legal[:, None], topology), -1)
-    alternatives = jobs.early_alternatives(
-        state, before, needed, topology, record_work=record_work)
-    available, incomplete = alternatives[:2]
+    plan, available, incomplete, work = jobs.selected_questions(
+        state, before, action_ids, legal, needed, topology, record_work=record_work)
     cards = _card_judgements(state, before, action_ids[:, None], legal[:, None],
                               available, incomplete, topology)
-    selected = jobs.selected_clues(
-        state, before, action_ids, legal, topology, record_work=record_work)
-    plan = selected[0] if record_work else selected
     verdict = jax.tree.map(lambda card, clue: card[:, 0] | clue,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
                                  reset_mask, plan, verdict, topology)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
-        work = work_counts.combine(alternatives[2], selected[1], boundary)
+        work = work_counts.combine(work, boundary)
         return work_counts.ProfiledUpdate(updated, work)
     return updated
 

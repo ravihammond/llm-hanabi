@@ -79,6 +79,32 @@ def record(work, enabled, stage, players):
         inactive=work.inactive + jnp.sum(~enabled, dtype=jnp.uint32) * counts)
 
 
+def preparation(actors, clues, players):
+    """Count one prospective batch with separate clue and discard consumers.
+
+    Args:
+        actors: Games asking for alternative clues after a discard.
+        clues: Selected clue games sharing this batch, or None for actors alone.
+        players: Standard number of players.
+
+    Returns:
+        Logical jobs by game and the unconsumed jobs in the executed batch.
+    """
+    # With no selected clues the actor-only producer still runs at its original
+    # width. Otherwise the full producer also prepares the acting observer.
+    work = record(empty(actors.size), actors, "actor", players)
+    if clues is None:
+        return work
+
+    # The two action kinds are disjoint. Charge each its own consumed jobs
+    # and count all remaining observers and candidate overlays as padding.
+    counts = stage_counts("selected", players)
+    logical = work.logical + clues[:, None] * counts
+    unused = counts * actors.size - logical.sum(axis=0, dtype=jnp.uint32)
+    inactive = jnp.where(jnp.any(clues), unused, work.inactive)
+    return work._replace(logical=logical, inactive=inactive)
+
+
 def scatter(work, indices, tile):
     """Accumulate a completed tile while dropping its padded destinations."""
     # Scalar totals retain padded work even though those rows have no game ID.

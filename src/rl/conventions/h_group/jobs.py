@@ -113,39 +113,52 @@ def _run_queue(active, width, initial, evaluate, record_work):
     return jax.lax.fori_loop(0, waves, run_tile, (initial, work))
 
 
-def selected_clues(state, authority_state, action_ids, legal, topology, *, record_work=False):
+class SelectedClues(NamedTuple):
+    """Keep selected action inputs together with the games that gave clues."""
+
+    actions: jax.Array
+    legal: jax.Array
+    active: jax.Array
+    empty: hsm_types.CluePlan
+
+
+def selected_clues(state, authority_state, selected, topology, *, actors=None,
+                   record_work=False):
     """Prepare original clue plans only for games whose selected move is a clue.
 
     Args:
         state: Ready immutable state for every game in the batch.
         authority_state: Original public authority boundary.
-        action_ids: Canonical selected action IDs [B].
-        legal: Original authority legality [B].
+        selected: Actual canonical actions, legality and clue membership.
         topology: Fixed player and action dimensions.
+        actors: Optional discard questions sharing the same GPU batch.
         record_work: Static profiler switch; normal training allocates no counters.
 
     Returns:
-        One compact clue plan per game; other games have empty plans.
+        A compact clue plan and work, or the shared actor context and plan.
     """
     # A clue needs the complete set of observer-owner pairs for its game.
-    batch = action_ids.shape[0]
+    action_ids, legal, active, empty = selected
+    batch = active.size
     width = min(128 // (topology.num_players ** 2), batch)
-    active = authority.decode_clue(
-        state, authority_state, action_ids, legal, topology).active
-    empty = clue_rules.empty_plan(batch, topology)
 
     def analyze(indices, enabled):
         """Read each selected clue from its own original game."""
         # Inactive lanes are excluded before the shared clue rule runs.
-        selected = _active_history(_gather_games(state, indices), enabled)
+        current = _active_history(_gather_games(state, indices), enabled)
         result = clue_rules.analyze(
-            selected, _gather_games(authority_state, indices),
-            action_ids[indices], legal[indices] & enabled, topology)
+            current, _gather_games(authority_state, indices),
+            action_ids[indices], legal[indices] & enabled, topology, actor_mask=actors)
+        if actors is not None:
+            actor, plan = result
+            return actor, workers.select_lanes(active, plan, empty)
         work = work_counts.empty(enabled.size) if record_work else None
         return result, work_counts.record(work, enabled, "selected", topology.num_players)
 
-    result, work = _run_queue(active, width, empty, analyze, record_work)
-    return (result, work) if record_work else result
+    # The shared queue already owns the batch gate and the work counters.
+    if actors is not None:
+        return analyze(slice(None), active | actors)
+    return _run_queue(active, width, empty, analyze, record_work)
 
 
 class ActorAnswers(NamedTuple):
@@ -446,7 +459,8 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
 
 
 def _actor_questions(state, authority_state, action_ids, legal, needed,
-                     possible, requested, active, initial, topology, profile, record_work):
+                     possible, requested, active, initial, topology, profile,
+                     record_work, selected=None):
     """Prepare one actor context and answer all its bounded distinct questions.
 
     Args:
@@ -462,18 +476,33 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         topology: Static standard game geometry.
         profile: Static flag preserving training's narrow result arrays.
         record_work: Static switch retaining actual worker queue counts.
+        selected: Selected clues sharing this full-width GPU batch, if any.
 
     Returns:
-        Compact requested answers and shared availability flags for this tile.
+        Compact answers, any selected clue plan and optional work counts.
     """
-    # Support, original permissions and four SELF stages are prepared once.
-    state = _active_history(state, active)
-    actor = prospective.prepare_actor(state, authority_state, active, topology)
+    def prepare_actor():
+        """Prepare only the giver when no selected clue needs other seats."""
+        # Short histories suffice when the queue contains only discards.
+        current = _active_history(state, active)
+        return prospective.prepare_actor(current, authority_state, active, topology)
+
+    # A selected clue already pays for every observer. Keep its actor row for
+    # discard questions elsewhere in the same batch, before conditioning.
+    if selected is None:
+        actor = prepare_actor()
+        clues = None
+    else:
+        clues = selected.active
+        actor, plan = jax.lax.cond(
+            jnp.any(clues),
+            lambda: selected_clues(state, authority_state, selected, topology, actors=active),
+            lambda: (prepare_actor(), selected.empty))
+
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
     initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
-    work = work_counts.empty(active.shape[0]) if record_work else None
-    work = work_counts.record(work, active, "actor", topology.num_players)
+    work = work_counts.preparation(active, clues, topology.num_players) if record_work else None
     progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
 
     def pending(carry):
@@ -493,11 +522,13 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         return number + 1, current
 
     _, progress = jax.lax.while_loop(pending, evaluate, (jnp.int32(0), progress))
+    if selected is not None:
+        return (progress.answers, plan), progress.work
     return progress.answers, progress.work
 
 
 def _dispatch_questions(state, authority_state, action_ids, legal, needed, topology,
-                        profile, record_work=False):
+                        profile, record_work=False, selected=None):
     """Share actor clue work between requested verdicts and Early Game discards.
 
     Args:
@@ -509,10 +540,11 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
         topology: Fixed standard game geometry.
         profile: Static inspection switch with no rich training output arrays.
         record_work: Static switch retaining actual worker queue counts.
+        selected: Selected clue jobs on the same original GPU batch, if any.
 
     Returns:
         ActorAnswers with clue classifications [B, A], availability [B], and
-        incomplete availability [B]. Other requested action kinds stay neutral.
+        incomplete availability [B]. A shared batch also returns its plan and work.
     """
     # Queue each active game once. Its bounded context is reused for every
     # distinct candidate, rather than replicated across requested action slots.
@@ -528,15 +560,25 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     def answer(indices, enabled):
         """Share the actor context across this game's distinct questions."""
         # Keep the same requested and legal masks in both device schedules.
+        if selected is not None:
+            enabled = active
         return _actor_questions(
             _gather_games(state, indices), _gather_games(authority_state, indices),
             action_ids[indices], legal[indices], needed[indices], possible[indices],
             requested[indices], enabled, _gather_games(initial, indices),
-            topology, profile, record_work)
+            topology, profile, record_work, selected)
 
-    result, work = _run_queue(active, width, initial, answer, record_work)
+    # The union has a single game axis. Only the original discard subset asks
+    # alternative questions after the shared preparation has finished.
+    if selected is None:
+        result, work = _run_queue(active, width, initial, answer, record_work)
+    else:
+        (result, plan), work = _run_queue(
+            active | selected.active, width, (initial, selected.empty), answer, record_work)
     result = result._replace(available=result.available & needed,
         incomplete=result.incomplete & needed & ~result.available)
+    if selected is not None:
+        return result, plan, work
     return (result, work) if record_work else result
 
 
@@ -595,24 +637,37 @@ def evaluate_catalogue(state, authority_state, legal_mask, topology):
     return CatalogueAnswers(classification, diagnostics, available, incomplete)
 
 
-def early_alternatives(state, authority_state, needed, topology, *, record_work=False):
-    """Ask only availability through the same shared actor-question scheduler.
+def selected_questions(state, authority_state, action_ids, legal, needed, topology,
+                       *, record_work=False):
+    """Prepare actual clues and the discard questions for the current batch.
 
     Args:
         state: Original ready state for the full batch.
         authority_state: Original public authorities.
+        action_ids: Canonical selected actions for the current turn.
+        legal: Original authority legality for the selected actions.
         needed: Games requiring an alternative-action existence answer [B].
         topology: Static standard game geometry.
         record_work: Static profiler switch retaining actual queue counts.
 
     Returns:
-        Available and unresolved flags [B], with a witness resolving its query.
+        The selected clue plan, alternative availability, failures and work.
     """
-    # Selected discards request no reports, so their output column axis is empty.
+    # The two questions are disjoint. A full GPU batch can place discard
+    # actors in rows that would otherwise pad the selected clue calculation.
+    active = authority.decode_clue(state, authority_state, action_ids, legal, topology).active
+    selected = SelectedClues(action_ids, legal, active, clue_rules.empty_plan(active.size, topology))
+    shared = selected if _parallel_queue(active.size) else None
     actions = jnp.zeros((needed.shape[0], 0), jnp.int32)
     result = _dispatch_questions(state, authority_state, actions,
-        jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work)
-    if record_work:
-        answers, work = result
-        return answers.available, answers.incomplete, work
-    return result.available, result.incomplete
+        jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work, shared)
+    if shared is not None:
+        answers, plan, work = result
+    else:
+        # Smaller queues retain their separate bounded actor and clue tiles.
+        answers = result[0] if record_work else result
+        plan, work = selected_clues(state, authority_state, selected, topology,
+                                    record_work=record_work)
+        if record_work:
+            work = work_counts.combine(result[1], work)
+    return plan, answers.available, answers.incomplete, work

@@ -295,3 +295,20 @@ def test_discard_questions_use_idle_rows_without_sharing_witnesses(size):
     np.testing.assert_array_equal(games, rows)
     np.testing.assert_array_equal(codes, jnp.zeros_like(rows))
     assert enabled.all() and chosen[:, 0].all() and chosen.sum() == size
+
+
+@pytest.mark.jax
+def test_shared_clue_and_discard_work_is_charged_once_per_game():
+    """Charge each observer to the original clue, discard or unused row."""
+    # A clue needs all five observers. A discard can reuse just the acting
+    # observer, leaving the rest of its computed facts unused.
+    clues = jnp.array([True, False, False])
+    actors = jnp.array([False, True, False])
+    shared = work_counts.preparation(actors, clues, 5)
+    np.testing.assert_array_equal(shared.logical, [[20, 34, 25], [5, 5, 5], [0, 0, 0]])
+    np.testing.assert_array_equal(shared.inactive, [35, 63, 45])
+
+    # Without selected clues the same queue uses only the acting observer.
+    alone = work_counts.preparation(actors, jnp.zeros_like(clues), 5)
+    np.testing.assert_array_equal(alone.logical, [[0, 0, 0], [5, 5, 5], [0, 0, 0]])
+    np.testing.assert_array_equal(alone.inactive, [10, 10, 10])
