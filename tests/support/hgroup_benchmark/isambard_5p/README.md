@@ -78,6 +78,21 @@ first trained turn.
 | [CUDA shared actor facts](steadyactorready.csv), 9546663 | 0.1102 s | 0.2028 s | 0.0926 s | 1.60 ms | 1.66 ms |
 | [CUDA present roles](steadypresentroles.csv), 9546846 | 0.1061 s | 0.1956 s | 0.0895 s | 1.54 ms | 1.60 ms |
 | [CUDA occupancy adjustment](steadywarpbudget.csv), 9547170 | 0.1086 s | 0.1912 s | 0.0826 s | 1.42 ms | 1.47 ms |
+| [2a2f4bdc](2a2f4bdc.csv), 9547267 | 0.1078 s | 0.3439 s | 0.2361 s | 4.07 ms | 4.19 ms |
+| [eb21a232](eb21a232.csv), 9547449 | 0.1081 s | 0.3342 s | 0.2261 s | 3.90 ms | 4.01 ms |
+| [2c4c97b6](2c4c97b6.csv), 9547552 | 0.1064 s | 0.3179 s | 0.2115 s | 3.65 ms | 3.75 ms |
+| [Independent 2c4c97b6 deals](2c4c97b6-holdout.csv), 9547551 | 0.1023 s | 0.3087 s | 0.2065 s | 3.69 ms | 3.77 ms |
+| [f2dcda5b](f2dcda5b.csv), 9547710 | 0.1084 s | 0.3128 s | 0.2044 s | 3.52 ms | 3.62 ms |
+| [Independent f2dcda5b deals](f2dcda5b-holdout.csv), 9547775 | 0.1020 s | 0.3007 s | 0.1987 s | 3.55 ms | 3.63 ms |
+| [JAX Pallas grouped stages](groundslim.csv), 9547186 | 0.1097 s | 0.3327 s | 0.2230 s | 3.85 ms | 3.95 ms |
+| [JAX Pallas grouped repairs](carryrows.csv), 9547387 | 0.1055 s | 0.3161 s | 0.2106 s | 3.63 ms | 3.73 ms |
+| [JAX Pallas stage words](twoplan.csv), 9547413 | 0.1104 s | 0.3169 s | 0.2065 s | 3.56 ms | 3.66 ms |
+| [JAX Pallas shorter rank walk](simplesaves.csv), 9547538 | 0.1071 s | 0.3100 s | 0.2029 s | 3.50 ms | 3.59 ms |
+| [JAX Pallas touch and Save](alltouch.csv), 9547659 | 0.1086 s | 0.3091 s | 0.2005 s | 3.46 ms | 3.55 ms |
+| [JAX Pallas changed clues](sparselabel.csv), 9547674 | 0.1055 s | 0.3038 s | 0.1983 s | 3.42 ms | 3.52 ms |
+| [Ordinary JAX hand reuse](purehands.csv), 9547416 | 0.1069 s | 1.3607 s | 1.2538 s | 21.62 ms | 22.07 ms |
+| [CUDA split records](steadysplitbank.csv), 9547423 | 0.1077 s | 0.1871 s | 0.0794 s | 1.37 ms | 1.41 ms |
+| [CUDA prefix counts](steadyrankprefix.csv), 9547661 | 0.1076 s | 0.1843 s | 0.0767 s | 1.32 ms | 1.36 ms |
 
 The JAX trials labelled by method are experimental combinations. The
 shared proof trial included the acting-hand reuse and fused matching in
@@ -86,6 +101,19 @@ one shared matching per required hand and kept only the four donor cards
 needed by subsequent observers. Job 9547003 reused spare bits in each
 ledger word to distinguish pending Play stages from historical roles.
 The average plain and tracked times were 1.867 and 5.815 ms.
+
+At f2dcda5b a turn averaged 1.868 ms plain and 5.392 ms tracked.
+The approved replays passed for that revision. Both trained deal sets
+also matched every public state digest at every turn. The shorter rank
+walk stops at the actual prerequisite count. A blind proposal requires
+exactly one remaining unsupported stage. Four positions and the response
+flags share a word, so each reader can fetch just its original attempt.
+
+The changed-clue experiment (9547674) reused indexed evidence and
+recomputed groups with changed records. It averaged 1.818 ms plain and
+5.238 ms tracked. This was a separate experiment from the fused touch
+and Save jobs. A fresh replay of the CUDA prefix experiment (9547733)
+added 1.322 ms. Both experiments still exceed the target.
 
 A [separate trial](tworeaders.csv) had an isolated 596 ms tracked
 call on turn 15 of its third replay. The first replay alone added
@@ -365,6 +393,16 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+Matching the [stage word replay](twoplan.csv) to its
+[separate event counts](twoplan-events.csv) gives 589 added events on
+average and a peak of 629. At those average and slowest costs, a 1 ms
+budget allows 165 or 125 added events respectively. On turn 40 the 45
+Pallas programs alone used 1.65 ms. Indexing twice used 0.32 ms,
+projecting roles used 0.20 ms and the foreign passes used 0.26 ms.
+The corresponding [grouped stages](groundslim-events.csv) and
+[grouped repairs](carryrows-events.csv) traces averaged 672 and 592
+added events. The plain call issued 447 events throughout.
 
 Using all three warmed timings from [d2104f52](d2104f52.csv) and counts
 from the [separate profile](d2104f52-events.csv) of the same code gives
