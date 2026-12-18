@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, preview_history, workers
+from . import hsm_types, preview_history, record_geometry, workers
 
 
 class Boundary(NamedTuple):
@@ -33,7 +33,8 @@ def empty(state):
     donors = preview_history.empty(*state.hand_card_ids.shape)
     routes = state.clues.play_routes
     uncovered = jnp.zeros(state.hand_card_ids.shape[:2], bool)
-    return Boundary(donors.valid, donors, donors, state.ready, uncovered,
+    committed = donors._replace(shared=record_geometry.empty_windows(state))
+    return Boundary(donors.valid, committed, donors, state.ready, uncovered,
                     routes.alive, routes.cursor)
 
 
@@ -57,7 +58,11 @@ def split(combined, extra, *, active_size):
     addresses = batch + jnp.arange(indices.size)
     source = jnp.arange(batch).at[indices].set(addresses, mode="drop")
     actual, original = jax.tree.map(lambda field: field[:batch], combined)
-    alternative, preview = jax.tree.map(lambda field: field[source], combined)
+    # Silence cannot alter the original positions or frozen certificates.
+    # Store them only once, alongside the committed donor of each game.
+    result, donors = combined
+    alternative, preview = jax.tree.map(
+        lambda field: field[source], (result, donors._replace(shared=None)))
     # Cohorts are independent by owner. A pass that already withdrew every
     # original simplification meets the same assumptions before publishing
     # observed sources and roles. A sibling observer cannot change this proof.
@@ -95,7 +100,7 @@ def resolve(previous, passed, changed, authority, original):
     # has the same observer axis, including all four frozen SELF rounds.
     saved = previous.committed
     passed_rows = previous.passed._replace(valid=None, giver=None)
-    original_rows = saved._replace(valid=None, giver=None)
+    original_rows = saved._replace(valid=None, giver=None, shared=None)
     selected = workers.select_lanes(take, passed_rows, original_rows)
-    donors = selected._replace(valid=previous.valid, giver=saved.giver)
+    donors = selected._replace(valid=previous.valid, giver=saved.giver, shared=saved.shared)
     return donors, changed & ~take, ready

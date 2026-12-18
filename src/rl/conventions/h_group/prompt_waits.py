@@ -305,4 +305,10 @@ def stage(geometry, index):
     # Original components with no outside wait keep their existing empty input.
     if geometry is None or geometry.wait_masks is None:
         return None, jnp.uint32(0)
-    return geometry.wait_masks[index], geometry.wait_sources
+    attempts = geometry.wait_masks[index]
+    if attempts.dtype == jnp.uint16:
+        # A prepared five-player window holds four compact colour nibbles.
+        # Keep the dropped suit out of both future ranks and retained waits.
+        suit = geometry.words[index] >> 28
+        attempts = storage.expand(suit, attempts)
+    return attempts, geometry.wait_sources

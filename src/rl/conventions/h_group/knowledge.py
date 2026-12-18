@@ -1089,7 +1089,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
             raise ValueError("an explicit observer profile must contain one actor")
         physical = literal.prepare_observers(
             authority, state.hand_card_ids, state.literal_masks, observer_ids)
-    geometry = record_geometry.prepare(state, observer_ids)
+    geometry = record_geometry.reuse(state, observer_ids, history, authority.cur_player_idx)
     base = _original_facts(state, observer_ids, geometry, history, changes, authority.cur_player_idx)
     ground = _scoped_ground(state, authority, physical, observer_ids)
     inputs = working_inputs(

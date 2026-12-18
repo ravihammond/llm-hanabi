@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources
+from . import clue_sources, record_geometry
 
 
 class _Hand(NamedTuple):
@@ -33,6 +33,7 @@ class PreviewHistory(NamedTuple):
         simplified: Original withdrawals before final cohort simplification.
         base: Original chronological facts after the exact response.
         counts: Ordinary SELF certificates before the first deduction round.
+        shared: Original window facts for the next complete training preview.
     """
 
     giver: jax.Array
@@ -45,6 +46,7 @@ class PreviewHistory(NamedTuple):
     simplified: jax.Array
     base: object
     counts: clue_sources.SourceProofs
+    shared: object | None = None
 
 
 def _empty_hand(shape):
@@ -125,7 +127,7 @@ def capture(context, giver):
         giver: Physical seats acting on the prepared boundary, one per game.
 
     Returns:
-        Game-first donor slices with no geometry or ordinary count packets.
+        Game-first donor slices and immutable original window facts.
     """
     # The final owner support includes the last match. Its proof can differ
     # from every intermediate stage even when the displayed words coincide.
@@ -150,7 +152,8 @@ def capture(context, giver):
         giver, jnp.all(context.physical.feasible, -1),
         context.support[owned], context.dependencies[owned],
         jax.tree.map(read_giver, final), jax.tree.map(read_stage, history),
-        context.feasible, context.simplified, context.base, context.self_count_sources)
+        context.feasible, context.simplified, context.base, context.self_count_sources,
+        record_geometry.share_windows(context.geometry))
 
 
 def _restore(snapshot, data, giver):

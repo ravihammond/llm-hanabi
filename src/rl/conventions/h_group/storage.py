@@ -58,13 +58,29 @@ def decode(masks, words):
         All retained predecessor words in the canonical identity numbering.
     """
     # Reinsert the omitted colour before restoring the fifth-rank gaps.
+    identity = 31 - jax.lax.clz(jnp.maximum(masks, jnp.uint32(1)))
+    return expand(identity // 5, words)
+
+
+def expand(suit, words):
+    """Restore the omitted suit for precisely the requested attempts.
+
+    Args:
+        suit: Colour excluded from the original prerequisites.
+        words: Four stored colour nibbles for each original position.
+
+    Returns:
+        Words with the omitted colour and fifth-rank gaps restored.
+    """
+    # Every lower colour stays in place and higher colours move up one.
     words = words.astype(jnp.uint32)
-    below = below_suit(masks)
+    below = ((jnp.uint32(1) << (4 * suit)) - 1)[..., None]
     packed = (words & below) | ((words & ~below) << 4)
-    result = jnp.zeros_like(words)
-    for suit in range(5):
-        result |= ((packed >> (4 * suit)) & 15) << (5 * suit)
-    return result
+    # Move each pair of four-bit colours to the start of a ten-bit pair.
+    # Moving just the second colour of each pair then restores both gaps.
+    pairs = (packed & 255) | ((packed & 0xff00) << 2) | ((packed & 0xf0000) << 4)
+    second = jnp.uint32((15 << 4) | (15 << 14))
+    return (pairs & ~second) | ((pairs & second) << 1)
 
 
 @struct.dataclass

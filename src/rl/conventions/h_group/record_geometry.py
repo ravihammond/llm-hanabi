@@ -412,7 +412,14 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
         # Only live source identities enter later support checks. All original
         # dependencies remain available to chronology and reservation readers.
         prepared_waits, proof = prompt_waits.align_sources(waits, lookup, focus)
-        wait_masks = storage.decode(routes.stage_identity_masks, waits.required_masks)
+        if board is None:
+            wait_masks = storage.decode(routes.stage_identity_masks, waits.required_masks)
+        else:
+            # Only selected readers need an expanded outside-rank word. Carry
+            # the omitted suit beside its stage until an attempt asks for it.
+            identity = jnp.maximum(routes.stages & 31, 1) - 1
+            windows |= (identity // 5) << 28
+            wait_masks = waits.required_masks
         readers |= proof
     elif waits is not None:
         prepared_waits = prompt_waits.prepare(waits, cards, lookup)
@@ -636,3 +643,80 @@ def prepare(state, observer_ids):
         masks = state.clues.save_routes.masks[jnp.arange(batch)[:, None], observer_ids]
         result = result._replace(readings=reading_masks(result, masks))
     return result
+
+class SharedWindows(NamedTuple):
+    """Keep positions and original evidence unchanged by a prospective pass."""
+
+    words: jax.Array
+    reader_bits: jax.Array
+    supplier_bits: jax.Array
+    focus_position: jax.Array
+    focus_public: jax.Array
+    sources: jax.Array
+
+
+def empty_windows(state):
+    """Allocate cold geometry only for packed five-player histories."""
+    # The caller keeps one immutable row per original observer and group.
+    bank = state.clues
+    routes = bank.play_routes
+    if not hasattr(routes, "frame") or not isinstance(bank.prompt_waits, storage.WaitLedger):
+        return None
+    shape = bank.accepted.shape
+    bits = jnp.zeros(shape + (2,), jnp.uint32)
+    cards = bank.prompt_waits.source_proof.shape[:-1]
+    masks = jnp.zeros(cards, jnp.uint8)
+    return SharedWindows(jnp.zeros_like(routes.stages), bits, bits,
+                         jnp.zeros(shape, jnp.int8), jnp.zeros(shape, jnp.uint32), masks)
+
+
+def share_windows(geometry):
+    """Retain each immutable fact once for the next prospective pass."""
+    # A prospective clue may change alive flags and cursors. Neither one
+    # enters the original supplier words or the frozen physical positions.
+    if (geometry is None or geometry.waits is None
+            or not isinstance(geometry.routes, window_words.Windows)):
+        return None
+    # Each aligned original is empty or a singleton source. One plus its
+    # identity preserves the empty word without carrying 25 bits of zeros.
+    labels = (32 - jax.lax.clz(geometry.waits.masks)).astype(jnp.uint8)
+    return SharedWindows(geometry.routes.words, geometry.reader_bits, geometry.supplier_bits,
+                         geometry.focus_position, geometry.focus_public, labels)
+
+
+def reuse(state, observer_ids, history, acting):
+    """Rebuild only the permission masks that can change in a clue pass.
+
+    Args:
+        state: Tracker after possible silence, before any selected clue.
+        observer_ids: The ordinary complete observer set or one chosen seat.
+        history: Private preview paired to this original physical boundary.
+        acting: One-hot physical actors before the real action.
+
+    Returns:
+        Prepared positions, permissions and original program for these seats.
+    """
+    # Standalone questions, cold games and stale actors use the normal reader.
+    shared = getattr(history, "shared", None)
+    if shared is None or observer_ids.shape[1] != state.hand_card_ids.shape[1]:
+        return prepare(state, observer_ids)
+
+    def refresh():
+        """Restore physical facts while rechecking current permissions."""
+        # Never borrow ordered progress from predicted or committed alternatives.
+        # Actual alive and cursor values can differ independently by observer.
+        bank = state.clues
+        routes = bank.play_routes
+        masks = bank.prompt_waits.required_masks
+        windows = window_words.Windows(shared.words, masks, jnp.zeros(routes.alive.shape, jnp.uint32))
+        labels = shared.sources.astype(jnp.uint32)
+        waits = prompt_waits.CurrentSources((jnp.uint32(1) << labels) >> 1)
+        result = GroupGeometry(
+            windows, shared.focus_position, shared.focus_public, shared.reader_bits,
+            shared.supplier_bits, record_program.prepare(routes), waits)
+        if not workers.parallel_tiles():
+            return result
+        return result._replace(readings=reading_masks(result, bank.save_routes.masks))
+
+    paired = history.valid & (history.giver == jnp.argmax(acting, -1))
+    return jax.lax.cond(paired.all(), refresh, lambda: prepare(state, observer_ids))

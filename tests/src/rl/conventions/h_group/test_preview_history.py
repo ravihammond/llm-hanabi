@@ -232,6 +232,31 @@ def test_last_five_player_clue_survives_publication_and_partial_reset():
 
 
 @pytest.mark.jax
+def test_packed_history_can_refresh_under_the_serial_schedule(monkeypatch):
+    """Keep fresh and reused windows interchangeable on CPU."""
+    # A private training layout can be inspected on the small-tile reader.
+    # This traces both sides of the validity gate, including a stale actor.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: False)
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(5))
+    physical = scenario_support.arranged_authority(5, {})
+    batched = jax.tree.map(
+        lambda value: jax.ShapeDtypeStruct((2,) + value.shape, value.dtype), physical)
+    tracker = jax.eval_shape(lambda game: storage.trim(runtime.initialize(game)), batched)
+    seats = jnp.broadcast_to(jnp.arange(5), (2, 5))
+
+    def refresh(state):
+        """Trace one complete five-player forecast after a cold start."""
+        # The committed record has the original labels for every observer.
+        snapshot = response_preview.empty(state).committed
+        return record_geometry.reuse(state, seats, snapshot, jax.nn.one_hot(jnp.arange(2), 5))
+
+    result = jax.eval_shape(refresh, tracker)
+    assert result.readings is None
+    assert result.routes.wait_masks.dtype == jnp.uint16
+    assert result.focus_position.shape == (2, 5, 40)
+
+
+@pytest.mark.jax
 def test_all_outside_predecessors_round_trip_for_each_required_identity():
     """Keep ranks one through four in every other colour without sign loss."""
     # A Prompt can wait on any earlier rank of a different colour. Test the
