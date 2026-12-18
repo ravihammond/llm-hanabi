@@ -22,6 +22,39 @@ EVALUATE_GRID = jax.jit(jax.vmap(jax.vmap(matching.support)))
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("width", [4, 8])
+def test_transfer_loop_preserves_exact_card_choices(monkeypatch, width):
+    """Compare each chosen card, remaining copy and failure across both schedules."""
+    # Insert a card that forces the longest possible chain of transfers.
+    # The other hands contain ties, missing endpoints, repeats and empty slots.
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    links = bits[:width - 1] | bits[1:width]
+    chain = jnp.concatenate((links, bits[:1]))
+    rng = random.Random(41)
+    hands = [[rng.randrange(1 << width) for _ in range(width)] for _ in range(256)]
+    words = jnp.concatenate((chain[None], jnp.asarray(hands, jnp.uint32)))
+    counts = jnp.ones((words.shape[0], 25), jnp.int32)
+    counts = counts.at[1::3, 0].set(2)
+    counts = counts.at[2::3, width - 1].set(0)
+    words = words & jnp.where(counts[:, width - 1:width] == 0, ~bits[width - 1], ~jnp.uint32(0))
+    valid = words != 0
+
+    # Trace fresh functions so changing the device schedule cannot reuse the
+    # other calculation's compiled result. Both paths receive identical hands.
+    def assign(parallel):
+        """Trace the transfer schedule used by the requested device."""
+        # The 25 identity bits keep this numerical check independent of Triton.
+        monkeypatch.setattr(matching.workers, "parallel_tiles", lambda: parallel)
+        run = jax.jit(jax.vmap(matching._assignment, in_axes=(0, 0, 0, None)))
+        return run(words, valid, counts, bits)
+
+    reference, packed = assign(False), assign(True)
+    assert reference[0][0].tolist() == (bits[1:width].tolist() + [1])
+    for original, accelerated in zip(reference, packed, strict=True):
+        assert jnp.array_equal(original, accelerated)
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize("copies, expected", [(0, False), (7, False), (8, False), (9, True)])
 def test_spare_copy_prefix_keeps_all_eight_slots(copies, expected):
     """Check the strict spare-copy test on either side of a full eight-card pair."""

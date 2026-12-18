@@ -59,8 +59,8 @@ def _card_steps(start, stop, step, initial):
     Returns:
         State after the same ordered steps on either device.
     """
-    # Tracing each root as an integer also fixes its two inner loop lengths.
-    # Five-player hands need just 28 expansions and 36 replacements in total.
+    # Residual closure has one fixed step per original card. Only a new
+    # assignment can stop earlier when its transfer has already settled.
     if workers.parallel_tiles():
         current = initial
         for index in range(start, stop):
@@ -103,7 +103,24 @@ def _reachable_identities(domains, assignment, root, combine):
         reached |= combine(jnp.where(discovered, domains, 0), 0)
         return reached, jnp.where(discovered, distance, first)
 
-    return _card_steps(1, root + 1, expand, (_card(domains, root), distances))
+    if not workers.parallel_tiles():
+        return _card_steps(1, root + 1, expand, (_card(domains, root), distances))
+
+    def pending(state):
+        """Finish when the remaining transfers would discover no new card."""
+        # Each new layer requires another previously assigned card.
+        step, growing = state[:2]
+        return (step <= root) & growing
+
+    def advance(state):
+        """Preserve the original distance and stop on the first fixed point."""
+        # An unchanged reachable word has revealed every possible transfer.
+        step, _, reached, first = state
+        following, marked = expand(step, (reached, first))
+        return step + 1, following != reached, following, marked
+
+    start = (jnp.int32(1), root > 0, _card(domains, root), distances)
+    return jax.lax.while_loop(pending, advance, start)[2:]
 
 
 def _replace_path(assignment, domains, distances, endpoint, root):
@@ -122,6 +139,13 @@ def _replace_path(assignment, domains, distances, endpoint, root):
     # A transfer always brings us closer to the new card. Its previous bit is
     # zero, so once we reach it the remaining iterations leave the cards alone.
     slots = jnp.arange(domains.size)
+    packed = workers.parallel_tiles() and domains.size <= 8
+    if packed:
+        # Each transfer goes to a strictly closer card, so a selected card
+        # still holds its original bit. Count the bits below it to encode its
+        # index, using 32 for a card without a previous assignment.
+        before = jax.lax.population_count((assignment - jnp.uint32(1)).astype(jnp.int32))
+        priority = (distances << 9) | (slots << 6) | before
 
     def replace(_, current):
         """Move the first predecessor into the available identity.
@@ -137,13 +161,34 @@ def _replace_path(assignment, domains, distances, endpoint, root):
         # wins. This preserves the original tie break and supplier evidence.
         chosen, identity = current
         eligible = (domains & identity) != 0
-        card = jnp.argmin(jnp.where(eligible, distances, domains.size))
-        previous = jnp.where(identity != 0, _card(chosen, card), 0)
+        if packed:
+            # Distance and then slot settle the original tie. The same
+            # minimum also carries the previous card without a second vote.
+            winner = jnp.min(jnp.where(eligible, priority, 0xFFFF))
+            card = (winner >> 6) & 7
+            bit = jnp.uint32(1) << (winner & 31).astype(jnp.uint32)
+            previous = jnp.where((winner & 32) == 0, bit, 0)
+        else:
+            card = jnp.argmin(jnp.where(eligible, distances, domains.size))
+            previous = jnp.where(identity != 0, _card(chosen, card), 0)
         changed = (identity != 0) & (slots == card)
         return jnp.where(changed, identity, chosen), previous
 
-    chosen, _ = _card_steps(0, root + 1, replace, (assignment, endpoint))
-    return chosen
+    if not workers.parallel_tiles():
+        return _card_steps(0, root + 1, replace, (assignment, endpoint))[0]
+
+    def pending(state):
+        """Keep transferring while a predecessor still has an old identity."""
+        # The inserted card held no identity, so reaching it ends this walk.
+        return (state[0] <= root) & (state[2] != 0)
+
+    def advance(state):
+        """Perform one original replacement and keep the bounded step count."""
+        # The new free identity belongs to the predecessor we just selected.
+        return state[0] + 1, *replace(state[0], state[1:])
+
+    start = jnp.int32(0), assignment, endpoint
+    return jax.lax.while_loop(pending, advance, start)[1]
 
 
 def _available_bits(capacity, bits):
@@ -199,7 +244,7 @@ def _assignment(domains, valid, capacity, bits, cards=None):
         empty = _card(valid.astype(jnp.int32), root) == 0
         return chosen, remaining, feasible & (empty | (endpoint != 0))
 
-    return _card_steps(0, cards, insert, initial)
+    return jax.lax.fori_loop(0, cards, insert, initial)
 
 
 def _residual_reach(domains, assignment, bits, cards):
