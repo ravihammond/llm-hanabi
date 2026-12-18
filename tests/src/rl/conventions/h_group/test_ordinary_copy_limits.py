@@ -5,12 +5,41 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import literal, matching
+from rl.conventions.h_group import literal, matching, matching_kernel, provenance
 from tests.src.rl.conventions.h_group import matching_oracle, scenario_support
 
 
 _support = jax.jit(matching.support)
 _literal = jax.jit(literal.prepare)
+
+
+@pytest.mark.jax
+def test_padded_spare_copy_check_matches_ordinary_support(monkeypatch):
+    """Exercise the same spare-copy decision on forced, tight and open hands.
+
+    Args:
+        monkeypatch: Supply the ordinary bitwise union outside a GPU warp.
+    """
+    # The first card consumes the only red copy. The first row still has a
+    # spare for each flexible slot. The next rows contain a tight pair,
+    # conflicting singletons, an empty occupied card and two independent pairs.
+    monkeypatch.setattr(matching_kernel, "union", provenance.union)
+    words = jnp.array([[1, 15, 14, 0], [1, 7, 6, 0], [1, 1, 6, 0],
+                       [1, 0, 31, 0], [3, 3, 12, 12]], jnp.uint32)
+    occupied = jnp.arange(4) < jnp.array([3, 3, 3, 3, 4])[:, None]
+    copies = jnp.ones(25, jnp.int32)
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    free, _, _ = jax.vmap(matching._spare_copies, (0, 0, None, None))(
+        words, occupied, copies, bits)
+    np.testing.assert_array_equal(free, [True, False, False, False, False])
+
+    # A second physical copy can open a hand that was tight with only one.
+    # Compare support and feasibility with the unchanged 25-identity path.
+    evaluate = jax.jit(jax.vmap(matching.support, (0, 0, None)))
+    for supply in (copies, copies.at[1].set(2), copies.at[0].set(0)):
+        expected = evaluate(words, occupied, supply)
+        padded = evaluate(words, occupied, jnp.pad(supply, (0, 7)))
+        jax.tree.map(np.testing.assert_array_equal, padded, expected)
 
 
 @pytest.mark.jax

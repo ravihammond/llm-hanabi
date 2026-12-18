@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import provenance, workers
+from . import duplicates, provenance, workers
 
 
 IDENTITIES = 25
@@ -328,6 +328,37 @@ def _word_assignment(allowed, valid, capacity, bits):
     return jnp.stack(assigned), supply[0], feasible
 
 
+def _spare_copies(allowed, valid, capacity, bits):
+    """Check whether every unfixed card still has a spare copy.
+
+    Args:
+        allowed: Physical domains after removing unavailable identities.
+        valid: Occupied cards in the concealed hands.
+        capacity: Copies available to these hands.
+        bits: One membership bit per identity.
+
+    Returns:
+        A sufficient certificate, the forced assignments and residual copies.
+    """
+    # A forced slot consumes its copy before any other slot has a choice.
+    fixed = duplicates.singleton(allowed)
+    chosen = jnp.where(fixed, allowed, 0)
+    consumed = jnp.sum(chosen[:, None] == bits[None, :], axis=0)
+    left = capacity - consumed
+    flexible = valid & ~fixed
+    possible = (allowed[:, None] & bits[None, :]) != 0
+    supply = jnp.sum(jnp.where(possible, left, 0), axis=1)
+
+    # In any subset take a card with the greatest supply. Its demand below
+    # counts at least all cards in that subset. Strictly more supply leaves
+    # every subset feasible after losing any one copy. This lets us force
+    # each flexible edge independently without enumerating subsets.
+    demand = jnp.sum(flexible[None, :] & (supply[None, :] <= supply[:, None]), axis=1)
+    tight = flexible & (supply <= demand)
+    free = (jnp.min(left) >= 0) & (jnp.max(tight.astype(jnp.int32)) == 0)
+    return free, chosen, _available_bits(left, bits)
+
+
 def _graph(domains, valid, capacity, cards):
     """Prepare one matching and residual graph for either shared projection.
 
@@ -338,20 +369,34 @@ def _graph(domains, valid, capacity, cards):
         cards: Number of original card slots before any register padding.
 
     Returns:
-        Identity bits, permitted domains, assignment, spare bits, reachability
-        and feasibility for the original frame.
+        Identity bits, permitted domains, assigned identities, spare copies,
+        reachability and feasibility. With certified spare copies only the
+        forced assignments are needed and every other copy is independently
+        avoidable.
     """
     # Both physical support and collective useful evidence use the same graph.
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(capacity.size, dtype=jnp.uint32))
     allowed = jnp.where(valid, domains & _available_bits(capacity, bits), 0)
-    if workers.parallel_tiles() and bits.size == IDENTITIES and 0 < cards <= 10:
-        # Standard unpadded JAX still uses the register-word assignment.
-        assignment, spare, feasible = _word_assignment(allowed, valid, capacity, bits)
+
+    def resolve(_):
+        """Use the full bounded graph when a tight hand needs it."""
+        # Unpadded GPU callers work with the original register words.
+        if workers.parallel_tiles() and bits.size == IDENTITIES and 0 < cards <= 10:
+            assigned, spare, feasible = _word_assignment(allowed, valid, capacity, bits)
+        else:
+            assigned, left, feasible = _assignment(allowed, valid, capacity, bits, cards)
+            spare = _available_bits(left, bits)
+        reach = _residual_reach(allowed, assigned, bits, cards)
+        return assigned, spare, reach, feasible
+
+    if bits.size == 32:
+        # On the padded GPU path only forced cards can own a mandatory
+        # identity when every other slot has an independent spare.
+        free, fixed, unused = _spare_copies(allowed, valid, capacity, bits)
+        answer = jax.lax.cond(free, lambda _: (fixed, unused, bits, free), resolve, None)
     else:
-        assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits, cards)
-        spare = _available_bits(remaining, bits)
-    reach = _residual_reach(allowed, assignment, bits, cards)
-    return bits, allowed, assignment, spare, reach, feasible
+        answer = resolve(None)
+    return bits, allowed, *answer
 
 
 def support(domains, valid, capacity):
