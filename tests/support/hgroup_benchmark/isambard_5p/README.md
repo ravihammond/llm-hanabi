@@ -65,6 +65,32 @@ first trained turn.
 | [JAX Pallas grouped fields](blockcarry.csv), 9546127 | 0.1100 s | 0.3678 s | 0.2578 s | 4.44 ms | 4.55 ms |
 | [CUDA grouped fields after rehearsal](steadypackcarry.csv), 9546329 | 0.1092 s | 0.2057 s | 0.0965 s | 1.66 ms | 1.71 ms |
 | [CUDA vector transfers after rehearsal](steadyvectorcarry.csv), 9546328 | 0.1101 s | 0.2044 s | 0.0943 s | 1.63 ms | 1.68 ms |
+| [b5a75a1c](b5a75a1c.csv), 9546382 | 0.1072 s | 0.3924 s | 0.2852 s | 4.92 ms | 5.05 ms |
+| [Independent b5a75a1c deals](b5a75a1c-holdout.csv), 9546380 | 0.1038 s | 0.3858 s | 0.2819 s | 5.03 ms | 5.16 ms |
+| [60df1031](60df1031.csv), 9546391 | 0.1086 s | 0.3692 s | 0.2607 s | 4.49 ms | 4.62 ms |
+| [Independent 60df1031 deals](60df1031-holdout.csv), 9546765 | 0.1047 s | 0.3565 s | 0.2519 s | 4.50 ms | 4.60 ms |
+| [JAX Pallas direct field transfers](realwide.csv), 9546297 | 0.1088 s | 0.3590 s | 0.2503 s | 4.31 ms | 4.44 ms |
+| [Independent direct transfers](realwide-holdout.csv), 9546592 | 0.1072 s | 0.3521 s | 0.2449 s | 4.37 ms | 4.48 ms |
+| [Ordinary JAX grouped fields](plainblocks.csv), 9546316 | 0.1095 s | 1.3487 s | 1.2392 s | 21.36 ms | 21.79 ms |
+| [JAX Pallas shared proofs and short donor hands](compactproof.csv), 9546922 | 0.1070 s | 0.3407 s | 0.2337 s | 4.03 ms | 4.15 ms |
+| [Independent shared proofs](compactproof-holdout.csv), 9547134 | 0.1060 s | 0.3356 s | 0.2296 s | 4.10 ms | 4.20 ms |
+| [JAX Pallas compact Play votes](slimvotes.csv), 9547003 | 0.1083 s | 0.3373 s | 0.2290 s | 3.95 ms | 4.06 ms |
+| [CUDA shared actor facts](steadyactorready.csv), 9546663 | 0.1102 s | 0.2028 s | 0.0926 s | 1.60 ms | 1.66 ms |
+| [CUDA present roles](steadypresentroles.csv), 9546846 | 0.1061 s | 0.1956 s | 0.0895 s | 1.54 ms | 1.60 ms |
+| [CUDA occupancy adjustment](steadywarpbudget.csv), 9547170 | 0.1086 s | 0.1912 s | 0.0826 s | 1.42 ms | 1.47 ms |
+
+The JAX trials labelled by method are experimental combinations. The
+shared proof trial included the acting-hand reuse and fused matching in
+2a2f4bdc plus changes to how Play and Save stages are scheduled. It ran
+one shared matching per required hand and kept only the four donor cards
+needed by subsequent observers. Job 9547003 reused spare bits in each
+ledger word to distinguish pending Play stages from historical roles.
+The average plain and tracked times were 1.867 and 5.815 ms.
+
+A [separate trial](tworeaders.csv) had an isolated 596 ms tracked
+call on turn 15 of its third replay. The first replay alone added
+4.34 ms per turn. The mean including that spike was 7.78 ms. All three
+samples are included so scheduling outliers remain visible.
 
 The compact ledger at 428a776d uses a single word for each original
 prerequisite and its response flags. A second word holds all five stable
@@ -195,6 +221,8 @@ CUDA source. The JAX group includes Pallas experiments. `exact` means all
 public state hashes matched the reference for the corresponding deals.
 `no digest` marks early timing trials without that check. Rows starting with
 `hold` use the independent deals. The table excludes compilation failures.
+The `actorstripe` row is a forced-path correctness check and is excluded
+from speed comparisons.
 
 The original JAX environment advanced all games together. HSM internally
 scheduled five games at a time, making 205 waves. The full GPU schedule uses
@@ -319,6 +347,15 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | [CUDA job 9545910](fixedhands-events.csv) | 48 | 48 | 25 | 14 |
 | [CUDA job 9546032](packcarry-events.csv) | 50 | 50 | 29 | 14 |
 | [JAX Pallas job 9545945](readgate-events.csv) | 808 | 1,300 | 151 | 120 |
+| [60df1031](60df1031-events.csv), job 9546783 | 829 | 886 | 184 | 144 |
+
+The last row pairs the event trace with [three warmed runs](60df1031.csv).
+On turn 40, 41 fused tracker operations took 1.75 ms on the device.
+The two original clue indexes took 0.31 ms and owner decisions took
+0.35 ms. Another 0.33 ms went to selecting updated rows across 27
+operations. Holding that mix fixed, meeting the target would require
+removing about 78% of the added events. Reducing only the launch count
+cannot save the full cost of the large operations.
 
 For job 9545945 the event estimates use [repeated timing](readgate.csv)
 of the same JAX calculation. On turn 40, 33 fused tracker operations used
