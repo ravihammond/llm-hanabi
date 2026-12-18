@@ -561,9 +561,11 @@ def _read_donor(source, counts, number, donor, owned, withdrawn):
     key = number, donor, cards % source.words.shape[-1]
     established = (source.sources.established[key] != 0) & owned
     packet = _packet(source.sources, (number, donor), established)
+    local = cards % counts.masks.shape[-1]
+    excluded = withdrawn | ~owned if counts.masks.shape[-1] == 4 else withdrawn
     ordinary = suppliers._empty((32,))._replace(
-        mask=jnp.where(withdrawn, 0, counts.masks[donor, cards]),
-        low=counts.dependencies[donor, cards, 0], high=counts.dependencies[donor, cards, 1])
+        mask=jnp.where(excluded, 0, counts.masks[donor, local]),
+        low=counts.dependencies[donor, local, 0], high=counts.dependencies[donor, local, 1])
     return source.words[key], source.proof[(*key, 0)], source.proof[(*key, 1)], packet, ordinary
 
 

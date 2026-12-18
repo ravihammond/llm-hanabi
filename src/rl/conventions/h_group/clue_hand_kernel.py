@@ -1,0 +1,190 @@
+# Copyright (c) 2026 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Read all clue sources together and settle copy pressure only on the recipient."""
+
+import jax
+from jax.experimental import pallas as pl
+from jax.experimental.pallas import gpu as plgpu
+import jax.numpy as jnp
+
+from . import authority as public_authority
+from . import duplicates, identity_witness, receiver_decisions
+from .matching_kernel import union
+
+
+def hand_reading(facts, remaining, dead, index, clued):
+    """Read the one receiver hand needed by the current decision.
+
+    Args:
+        facts: Original permission fields with any failed scopes withdrawn.
+        remaining: Physical copy counts by game and identity.
+        dead: Retired identities in this game.
+        index: Game, observer column, recipient and four hand slots.
+        clued: Earlier positive clues on these same cards.
+
+    Returns:
+        Trash flags and the same readings needed for an acting hand.
+    """
+    # Each exclusion or reservation is local to the hand containing it.
+    game, _, _, slots = index
+    identities = jnp.arange(32)
+    capacity = jnp.where(identities < 25, remaining[game, jnp.minimum(identities, 24)], 8)
+    good = facts.good_touch_masks[index]
+    accounted = union(jnp.where(duplicates.singleton(good), good, 0), 0) & ~good
+    roles = (*index[:3], slots[:, None], slots[None, :])
+    overlay = jax.tree.map(
+        lambda value: value[index if len(value.shape) == 4 else roles], facts.receiver)
+    named = union(overlay.focus_roles, 1)
+    domain, support, extra = receiver_decisions._resolve(
+        facts.support_masks[index], overlay, named, dead, capacity, accounted, union)
+    duplicated = facts.duplicated_masks[index] | extra
+    trash = receiver_decisions._known_trash(support, dead, duplicated, accounted, clued)
+    return trash, support, domain, overlay, accounted, duplicated
+
+
+def _focus(clued, touched, gotten, slots):
+    """Choose the original focus from already aligned recipient positions.
+
+    Args:
+        clued: Previously touched or empty recipient positions.
+        touched: Recipient cards tagged by this clue.
+        gotten: Prior literal or convention protection.
+        slots: Original recipient slot numbers.
+
+    Returns:
+        The newest new touch, with the original multiple-touch Chop priority.
+    """
+    # If every touched card was protected, the original newest touch wins.
+    chop = jnp.min(jnp.where(clued, 4, slots))
+    fresh = touched & ~gotten
+    selected = jnp.max(jnp.where(fresh, slots, -1))
+    fallback = jnp.max(jnp.where(touched, slots, -1))
+    multiple = jnp.sum(fresh.astype(jnp.int32)) >= 2
+    chop_new = jnp.max((fresh & (chop == slots)).astype(jnp.int32)) != 0
+    return jnp.where(multiple & chop_new, chop, jnp.where(selected >= 0, selected, fallback))
+
+
+def _source(words, readers, key, giver, observer, visible, physical):
+    """Read original or conditioned suppliers at identical hidden positions.
+
+    Args:
+        words: Current support by observer and physical owner.
+        readers: Optional cross-observer source words by hidden reader.
+        key: Game, observer column, owners and slots.
+        giver: Physical giver of the candidate clue.
+        observer: Current physical observer.
+        visible: Cards visible to both reader and giver.
+        physical: Visible actual identity words at these slots.
+
+    Returns:
+        Observer-safe candidate suppliers for each card.
+    """
+    # The giver always keeps its own support. Another concealed observer
+    # may use only that giver's independent supplier certificates.
+    support = words[key]
+    if readers is not None:
+        own = (key[2] == observer) & (observer != giver)
+        if len(readers.shape) == 3:
+            reading = readers[key[0], key[1], key[3]]
+        else:
+            reading = readers[key if len(readers.shape) == 4 else (*key, giver)]
+        support = jnp.where(own, reading, support)
+    return jnp.where(visible, support & physical, support)
+
+
+def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
+            required, observers, giver, target, touched, *outputs):
+    """Project one observer's complete clue context in one warp.
+
+    Args:
+        facts: Original observer decisions before considering this clue.
+        physical: Actual card identities limited to visible suppliers.
+        cards: Current physical card IDs.
+        positives: Historical positive clues by stable card ID.
+        dead: Unusable public identities.
+        remaining: Remaining physical copies by game and identity.
+        readers: Optional original supplier permissions.
+        after: Conditioned support and optional supplier permissions.
+        required: Guaranteed hidden cohorts by owner.
+        observers: Physical observer seats for these columns.
+        giver: Acting seats.
+        target: Clue recipients.
+        touched: Positive tags in this candidate.
+        *outputs: Source words, permissions, recipient focus and outside witnesses.
+    """
+    # One observer reads the same physical coordinates for both source views.
+    column, game = pl.program_id(0), pl.program_id(1)
+    observer, actor, recipient = observers[game, column], giver[game], target[game]
+    lanes = jnp.arange(32)
+    owner, slot = jnp.minimum(lanes // 4, 4), lanes % 4
+    key = game, column, owner, slot
+    visible = (owner != observer) & (owner != actor)
+    actual = physical[game, owner, slot]
+    prior = _source(facts.support_masks, readers, key, actor, observer, visible, actual)
+    changed = _source(*after, key, actor, observer, visible, actual)
+    witness = identity_witness.witnessed(
+        prior, visible, dead[game], facts.useful_copy_guaranteed[key])
+
+    # Every receiver focus was touched by its original clue. Its card is
+    # already positive, so its overlay cannot change whether it was gotten.
+    roles = jnp.minimum(jnp.arange(8), 5)
+    named = facts.role_masks[game, column, owner[:, None], slot[:, None], roles[None, :]]
+    ids = cards[game, owner, slot]
+    positive = positives[game, jnp.maximum(ids, 0)]
+    protected = (union(named, 1) & prior) != 0
+    gotten = (lanes < 20) & (ids >= 0) & (positive | protected)
+    independent = gotten & (owner != recipient)
+    outside = union(jnp.where(independent, witness, 0), 0) | required[game, column, actor]
+
+    # Only the recipient can lose Trash or become the focus of this clue.
+    slots = jnp.arange(4)
+    hand = game, column, recipient, slots
+    recipient_ids = cards[game, recipient, slots]
+    clued = positives[game, jnp.maximum(recipient_ids, 0)]
+    trash = hand_reading(facts, remaining, dead[game], hand, clued)[0]
+    same = (lanes[:, None] == (recipient * 4 + slots[None, :]))
+    taken = jnp.max((same & gotten[:, None]).astype(jnp.int32), axis=0) != 0
+    focus = _focus(clued | (recipient_ids < 0), touched[game, slots], taken, slots)
+    words, fresh, evidence, known, expendable, positions, guaranteed = outputs
+    for output, result in zip((words, fresh, evidence, known),
+                              (prior, changed, witness, gotten.astype(jnp.uint32))):
+        pl.store(output, key, result, mask=lanes < 20)
+    expendable[game, column, slots] = trash.astype(jnp.uint32)
+    positions[game, column] = focus
+    guaranteed[game, column] = outside
+
+
+def prepare(state, authority, clue, conditioned, observers, dead, remaining):
+    """Read the selected and original evidence together without full decisions.
+
+    Args:
+        state: Original tracker after any simplified scopes are removed.
+        authority: Current physical board.
+        clue: Decoded public clue.
+        conditioned: Current clue candidate support.
+        observers: Physical observer seats aligned with candidate columns.
+        dead: Permanently retired identities.
+        remaining: Physical stock by identity.
+
+    Returns:
+        Sources before and after the clue, witnesses, protection flags,
+        recipient Trash, focus positions and guaranteed outside identities.
+    """
+    # Four-card hands use one shared set of physical, prior and candidate rows.
+    batch, columns = observers.shape
+    physical = public_authority.pack_identities(authority.player_hands)
+    physical = public_authority.legacy_visible_source_masks(state.hand_card_ids, physical)
+    full = jax.ShapeDtypeStruct((batch, columns, 5, 4), jnp.uint32)
+    hand = jax.ShapeDtypeStruct((batch, columns, 4), jnp.uint32)
+    focus = jax.ShapeDtypeStruct((batch, columns), jnp.int32)
+    outside = jax.ShapeDtypeStruct((batch, columns), jnp.uint32)
+    compute = pl.pallas_call(
+        _kernel, out_shape=(full, full, full, full, hand, focus, outside),
+        grid=(columns, batch), name="hsm_clue_hands",
+        compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
+    return compute(
+        state.ready, physical, state.hand_card_ids, state.literal_positive,
+        dead, remaining, conditioned.original_supplier_readers,
+        (conditioned.support_masks, conditioned.supplier_readers),
+        conditioned.original_required_masks, observers, clue.giver, clue.target, clue.touched)

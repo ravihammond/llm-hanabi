@@ -81,7 +81,7 @@ def _card_judgements(state, plays, discards, action_ids, legal, available, incom
 
 
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
-                      plan, verdict, topology, *, original, history=None):
+                      plan, verdict, topology, *, early_game, history=None):
     """Apply the frozen verdict before preparing the next boundary once.
 
     Args:
@@ -94,7 +94,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         plan: Incoming clue records prepared before public learning.
         verdict: Frozen original action classification.
         topology: Fixed standard game dimensions.
-        original: Original hand discard facts for every observer.
+        early_game: Phase flags after accounting for the selected discard.
         history: Optional training evidence to replace at this boundary.
 
     Returns:
@@ -102,8 +102,6 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
-    early_game = discard_rules.end_early_game(
-        state, before, action_ids, legal, topology, facts=original)
     retired = lifecycle.advance_public_duties(
         state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
         response_complete=~(verdict.capacity_overflow | verdict.unresolved))
@@ -162,7 +160,13 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
     """
     # The original verdict is frozen before any revealed identity is learned.
     actions, legality = action_ids[:, None], legal[:, None]
-    plays, original, discards = _card_inputs(state, before, actions, legality, topology)
+    if storage.packed(state.clues) and state.ready.receiver is not None:
+        from . import actor_kernel
+        plays, early_game, discards = actor_kernel.selected(state, before, action_ids, legal)
+    else:
+        plays, original, discards = _card_inputs(state, before, actions, legality, topology)
+        early_game = discard_rules.end_early_game(
+            state, before, action_ids, legal, topology, facts=original)
     needed = jnp.any(discards.active & discards.early, -1)
     plan, available, incomplete, work = jobs.selected_questions(
         state, before, action_ids, legal, needed, topology,
@@ -172,7 +176,7 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
                                  reset_mask, plan, verdict, topology,
-                                 original=original, history=history)
+                                 early_game=early_game, history=history)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
         work = work_counts.combine(work, boundary)

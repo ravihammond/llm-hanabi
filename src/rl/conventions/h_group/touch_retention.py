@@ -169,7 +169,7 @@ def _expendable_sides(context, routes, saves, completed, duplicates, reserved):
     # cannot reconstruct the recipient's reason for accepting that side.
     known = duplicate_rules.singleton(source)[..., None, :]
     expendable = known & ((source[..., None, :] & redundant) != 0)
-    expendable |= _target(context.known_trash, clue)[..., None, :]
+    expendable |= context.recipient_trash[..., None, :]
     completion = (routes.identity_masks & completed[..., None]) != 0
     exception = jnp.concatenate((completion, saves.alive), -1)
     # A second off-Chop copy would invalidate its own Two Save alternative;

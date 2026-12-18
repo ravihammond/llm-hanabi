@@ -63,7 +63,7 @@ class PreparedContext(NamedTuple):
     inputs: scope_records.ScopeInputs
     support: jax.Array
     dependencies: jax.Array
-    sources: clue_sources.SourceProofs
+    sources: clue_sources.SourceProofs | None
     self_support: jax.Array
     self_dependencies: jax.Array
     self_sources: clue_sources.SourceProofs
@@ -72,6 +72,7 @@ class PreparedContext(NamedTuple):
     observer_ids: jax.Array
     simplified: jax.Array
     geometry: record_geometry.GroupGeometry | None = None
+    concealed: preview_history._Hand | None = None
 
 
 def _add_group(base, group, cards, bits):
@@ -867,6 +868,8 @@ def _owner_hands(words, hand):
         Identity words restricted to each modeled owner's own slots.
     """
     # Full working scopes are discarded after this compact projection.
+    if words.shape[-1] == hand:
+        return words
     players = words.shape[2]
     indices = jnp.arange(players)[:, None] * hand + jnp.arange(hand)
     return jnp.take_along_axis(words, indices[None, None], axis=-1)
@@ -1160,6 +1163,31 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
                                    project_pass)
 
 
+def supplier_words(inputs, sources, words):
+    """Restrict only outer cards with an independent source certificate.
+
+    Args:
+        inputs: Concealed and owned slots with original card bits.
+        sources: Established suppliers and their reader dependencies.
+        words: Candidate identity domains at these same slots.
+
+    Returns:
+        Admissible supplier domains for every requested reader.
+    """
+    # No source may prove itself using the very hand it would constrain.
+    concealed = provenance.union(
+        jnp.where(inputs.owned[..., None], inputs.bits, 0), -2
+    )
+    safe = sources.established & ~provenance.intersects(
+        sources.readers, concealed[..., None, :]
+    )
+    outer = inputs.hidden & ~inputs.owned
+    words &= jnp.where(
+        outer & safe, sources.masks, jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+    )
+    return words
+
+
 def supplier_readers(context):
     """Expose giver-scoped card readers while keeping current windows separate.
 
@@ -1177,16 +1205,7 @@ def supplier_readers(context):
         context.support,
         inputs.raw & inputs.ground,
     )
-    concealed = provenance.union(
-        jnp.where(inputs.owned[..., None], inputs.bits, 0), -2
-    )
-    safe = sources.established & ~provenance.intersects(
-        sources.readers, concealed[..., None, :]
-    )
-    outer = inputs.hidden & ~inputs.owned
-    words &= jnp.where(
-        outer & safe, sources.masks, jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
-    )
+    words = supplier_words(inputs, sources, words)
     batch, observers, players, cards = words.shape
     return words.reshape(
         (batch, observers, players, players, cards // players)

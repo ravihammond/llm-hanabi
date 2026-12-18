@@ -63,20 +63,39 @@ def actor_facts(state, authority, *, hand=None):
     cards, positive, decisions = hand
     occupied = cards >= 0
     support = decisions.support_masks
-    slots = jnp.arange(cards.shape[-1])
-    first = jnp.min(jnp.where(occupied & ~positive, slots, cards.shape[-1]), axis=-1)
-    chop = (slots == first[:, None]) & occupied
-    dead = card_rules.dead_mask(authority)[:, None, None]
-    trash = _contained(support, dead) & occupied[:, None]
     known = decisions.known_trash & occupied[:, None]
+    dead = card_rules.dead_mask(authority)[:, None, None]
+    chop, priority = priorities(support, occupied[:, None], positive[:, None], known, dead)
+    chop = chop[:, 0]
+    uncertain = jnp.any(decisions.incomplete, -1)
+    return DiscardFacts(support, known, chop, priority, occupied, uncertain)
+
+
+def priorities(support, occupied, positive, known, dead):
+    """Read the literal Chop and independent observer priorities.
+
+    Args:
+        support: Receiver support for the acting hand.
+        occupied: Occupied original positions.
+        positive: Cards previously touched by a clue.
+        known: Recognized expendable cards.
+        dead: Publicly unusable identities.
+
+    Returns:
+        Physical Chop flags and all priority discards.
+    """
+    # The first untouched slot is shared across all observer perspectives.
+    slots = jnp.arange(occupied.shape[-1])
+    first = jnp.min(jnp.where(occupied & ~positive, slots, occupied.shape[-1]), axis=-1)
+    chop = (slots == first[..., None]) & occupied
+    trash = _contained(support, dead) & occupied
 
     # Duplicates have independent permission. Ordinary public Trash keeps its
     # original order, and Chop is available only when no public Trash remains.
-    first_trash = jnp.min(jnp.where(trash, slots, cards.shape[-1]), axis=-1)
+    first_trash = jnp.min(jnp.where(trash, slots, occupied.shape[-1]), axis=-1)
     priority = (known & ~trash) | (trash & (slots == first_trash[..., None]))
-    priority |= chop[:, None] & ~jnp.any(trash, axis=-1)[..., None]
-    uncertain = jnp.any(decisions.incomplete, -1)
-    return DiscardFacts(support, known, chop, priority, occupied, uncertain)
+    priority |= chop & (first_trash == occupied.shape[-1])[..., None]
+    return chop, priority
 
 
 def _active(authority, actions, legal, occupied, topology):

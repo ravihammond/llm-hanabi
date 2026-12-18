@@ -47,6 +47,15 @@ class ClueContext(NamedTuple):
     original_ready: hsm_types.ReadyFacts
     outside_guarantees: jax.Array
     decisions: receiver_decisions.DecisionFacts | None = None
+    conditioned_sources: jax.Array | None = None
+
+    @property
+    def recipient_trash(self):
+        """Return Trash for the only hand inspected by the clue rules."""
+        # The training kernel already knows the recipient while reading each card.
+        if self.known_trash.ndim == 3:
+            return self.known_trash
+        return _target(self.known_trash, self.clue)
 
 
 class TouchFacts(NamedTuple):
@@ -223,13 +232,14 @@ def _sources(state, authority, clue, dead, readers, support, observer_ids):
     return sources, witness
 
 
-def _candidate_facts(state, conditioned, original_ready):
+def _candidate_facts(state, conditioned, original_ready, giver):
     """Withdraw original permissions rejected by the candidate calculation.
 
     Args:
         state: Original passed-response boundary with compact knowledge.
         conditioned: Candidate support and its observer/owner simplifications.
         original_ready: Frozen pre-pass knowledge used for priorities and Saves.
+        giver: Physical seats reading this clue for suppliers.
 
     Returns:
         Candidate state, frozen priorities, and coherent original source readers.
@@ -245,7 +255,13 @@ def _candidate_facts(state, conditioned, original_ready):
     # in time: original readiness must retain the pre-clue Grounded domain.
     original = scope_recovery.ready(original_ready, conditioned.simplified)
     readers = conditioned.original_supplier_readers
-    if readers is not None:
+    if conditioned.recipient_readers is not None:
+        # Compact candidates carry the giver separately from the recipient.
+        failed = jnp.take_along_axis(ready.simplified, giver[:, None, None], axis=2)
+        mask = failed if readers.ndim == 3 else failed[..., None]
+        readers = jnp.where(mask, conditioned.supplier_readers, readers)
+        conditioned = conditioned._replace(original_supplier_readers=readers)
+    elif readers is not None:
         # The final reader axis names the modeled owner whose old semantic
         # traversal produced this packet. Replace that packet atomically.
         readers = jnp.where(ready.simplified[:, :, None, None, :],
@@ -293,14 +309,25 @@ def _context(state, authority, clue, topology, prepared, original_ready):
     """
     # Literal conditioning changes both touched and untouched recipient cards.
     conditioned = conditioning.condition_prepared(state, authority, clue, topology, prepared)
-    state, original_ready, conditioned = _candidate_facts(state, conditioned, original_ready)
+    state, original_ready, conditioned = _candidate_facts(state, conditioned, original_ready, clue.giver)
+    dead = card_rules.dead_mask(authority)
+    remaining = card_rules.remaining_copies(authority)
+    bank = state.clues.original if isinstance(state.clues, storage.History) else state.clues
+    if storage.packed(bank) and state.ready.receiver is not None:
+        from . import clue_hand_kernel
+        # Hand-local receiver reservations matter only at the clue recipient.
+        # The same observer reads original and conditioned suppliers together.
+        observers = prepared.observer_ids
+        sources, after, witnesses, gotten, trash, focus, guarantees = clue_hand_kernel.prepare(
+            state, authority, clue, conditioned, observers, dead, remaining)
+        return ClueContext(clue, conditioned, gotten != 0, trash != 0, sources, witnesses,
+                           focus, dead, remaining, observers, state.ready, original_ready,
+                           guarantees, conditioned_sources=after)
     ids = state.hand_card_ids
     positive = state.literal_positive[jnp.arange(ids.shape[0])[:, None, None],
                                       jnp.maximum(ids, 0)]
-    dead = card_rules.dead_mask(authority)
     decisions = receiver_decisions.current(state.ready, dead, card_rules.playable_mask(authority),
-                                            card_rules.remaining_copies(authority),
-                                            clued=positive[:, None])
+                                            remaining, clued=positive[:, None])
     sources, witnesses = _sources(state, authority, clue, dead,
                                   conditioned.original_supplier_readers,
                                   state.ready.support_masks, prepared.observer_ids)
@@ -313,7 +340,7 @@ def _context(state, authority, clue, topology, prepared, original_ready):
 
     return ClueContext(clue, conditioned, gotten, trash, sources, witnesses,
                        _focus_slots(state, clue, gotten), dead,
-                       card_rules.remaining_copies(authority), prepared.observer_ids,
+                       remaining, prepared.observer_ids,
                        state.ready, original_ready, guarantees, decisions)
 
 
@@ -466,7 +493,7 @@ def _prepare_touch_inputs(state, context):
     """
     # A singleton useful focus may cover sides that are already expendable.
     clue = context.clue
-    known = _target(context.known_trash, clue)
+    known = context.recipient_trash
     new = clue.touched[:, None, :] & ~_target(context.gotten, clue)
     useful = _recipient_useful(state, context)
     focus = jnp.maximum(context.focus_slots, 0)[..., None]
@@ -650,9 +677,11 @@ def _connection_inputs(state, authority, context, domain, known_side, original):
     restriction = jnp.where(touched, clue.identity_mask[:, None, None, None],
                             ~clue.identity_mask[:, None, None, None])
     restriction = jnp.where(is_target, restriction, jnp.uint32((1 << 25) - 1))
-    conditioned_sources, _ = _sources(state, authority, clue, context.dead,
-                                       context.conditioned.supplier_readers,
-                                       context.conditioned.support_masks, observer)
+    conditioned_sources = context.conditioned_sources
+    if conditioned_sources is None:
+        conditioned_sources, _ = _sources(
+            state, authority, clue, context.dead, context.conditioned.supplier_readers,
+            context.conditioned.support_masks, observer)
     physical = public_authority.pack_identities(authority.player_hands)
     visible = jnp.where(owner != observer[:, :, None, None], physical[:, None], 0)
     cards = jnp.broadcast_to(state.hand_card_ids[:, None], shape)
@@ -817,6 +846,8 @@ def _receiver_save_sources(context):
     """
     # The prepared final axis names the modeled reader. Selecting it preserves
     # both hidden hands; copying the recipient's SELF result would not.
+    if context.conditioned.recipient_readers is not None:
+        return _card_words(context.conditioned.recipient_readers)
     readers = context.conditioned.supplier_readers
     if readers is None:
         return None

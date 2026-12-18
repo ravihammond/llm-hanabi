@@ -142,27 +142,53 @@ def _play_permissions(state, authority, games, actors, slots, active, hand):
     support = decisions.support_masks[games, slots]
     good = decisions.good_touch_masks[games, slots]
     ready = decisions.ready_masks[games, slots]
-    playable = playable_mask(authority)[:, None]
+    raw = state.ready.support_masks[games, actors, actors, slots]
+    positive = state.ready.good_touch_masks[games, actors, actors, slots]
+    return play_reasons(
+        raw, positive, support, good, ready[..., 0], ready[..., 1], ready[..., 2],
+        decisions.incomplete[games, slots], decisions.focus_play_permission[games, slots],
+        playable_mask(authority)[:, None], dead_mask(authority)[:, None], active)
+
+
+def play_reasons(raw, positive, support, good, direct, prompt, finesse, incomplete,
+                 focus_alternative, playable, dead, active):
+    """Apply one set of response rules to hand slots or requested actions.
+
+    Args:
+        raw: Original independent possibilities.
+        positive: Useful original touches.
+        support: Receiver possibilities.
+        good: Useful receiver touches.
+        direct: Ready direct response identities.
+        prompt: Ready Prompt identities.
+        finesse: Ready Finesse identities.
+        incomplete: Incomplete receiver readings.
+        focus_alternative: Independent alternative play permissions.
+        playable: Publicly playable identity mask.
+        dead: Publicly unusable identities.
+        active: Occupied and permitted action positions.
+
+    Returns:
+        Shared original play facts before operational failure checks.
+    """
+    # Check receiver permissions and independent knowledge separately.
     known = ((support != 0) & ((support & ~playable) == 0))
     known |= (good != 0) & ((good & ~playable) == 0)
     # An unresolved reading cannot identify a card. Independent old knowledge
     # still permits an ordinary play beside another card's response.
-    raw = state.ready.support_masks[games, actors, actors, slots]
-    positive = state.ready.good_touch_masks[games, actors, actors, slots]
     independent = ((raw != 0) & ((raw & ~playable) == 0))
     independent |= (positive != 0) & ((positive & ~playable) == 0)
-    uncertain = decisions.incomplete[games, slots] & ~independent
+    uncertain = incomplete & ~independent
     known = (known & ~uncertain) | independent
-    live = support & ~dead_mask(authority)[:, None]
-    direct = (ready[..., 0] != 0) & (live != 0) & ((live & ~playable) == 0)
+    live = support & ~dead
+    direct = (direct != 0) & (live != 0) & ((live & ~playable) == 0)
     ordinary = known | (direct & ~uncertain)
 
     # Each ready response grants its own permission without excluding the rest.
-    prompt = ready[..., 1] != 0
-    finesse = ready[..., 2] != 0
+    prompt = prompt != 0
+    finesse = finesse != 0
     permission = ordinary | prompt | finesse
     # A qualified alternative follows the clue without choosing its identity.
-    focus_alternative = decisions.focus_play_permission[games, slots]
     permission |= focus_alternative
     good_playable = (good != 0) & ((good & ~playable) == 0)
     return PlayFacts(support, known, ordinary, permission,

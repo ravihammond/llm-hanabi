@@ -51,19 +51,26 @@ def _source_proof(original, context, cards):
     # Owner permission reads the owner's hand. A concealed observer's identity
     # instead uses the same giver-modeled scope as the existing supplier reader.
     hand = cards.shape[-1]
-    owner_proof = _owner_proof(original.dependencies, hand)
-    sources, inputs = original.sources, original.inputs
     giver = context.clue.giver
-    owned = _giver_frame(inputs.owned, giver)
-    readers = _giver_frame(sources.readers, giver)
-    concealed = provenance.union(
-        jnp.where(owned[..., None], _giver_frame(inputs.bits, giver), 0), -2)
-    pooled = _giver_frame(sources.established, giver)
-    pooled &= ~provenance.intersects(readers, concealed[..., None, :])
-    pooled &= _giver_frame(inputs.hidden, giver) & ~owned
-    giver_proof = _giver_frame(original.dependencies, giver) | jnp.where(
-        pooled[..., None], _giver_frame(sources.dependencies, giver) | readers, 0)
-    giver_proof = giver_proof.reshape(cards.shape + (2,))
+    if original.concealed is not None:
+        from . import preview_history
+        # Only the observer's four concealed slots can need this proof.
+        owner_proof = original.dependencies
+        _, hidden = preview_history.giver_evidence(original, giver)
+        giver_proof = hidden[:, :, None]
+    else:
+        owner_proof = _owner_proof(original.dependencies, hand)
+        sources, inputs = original.sources, original.inputs
+        owned = _giver_frame(inputs.owned, giver)
+        readers = _giver_frame(sources.readers, giver)
+        concealed = provenance.union(
+            jnp.where(owned[..., None], _giver_frame(inputs.bits, giver), 0), -2)
+        pooled = _giver_frame(sources.established, giver)
+        pooled &= ~provenance.intersects(readers, concealed[..., None, :])
+        pooled &= _giver_frame(inputs.hidden, giver) & ~owned
+        giver_proof = _giver_frame(original.dependencies, giver) | jnp.where(
+            pooled[..., None], _giver_frame(sources.dependencies, giver) | readers, 0)
+        giver_proof = giver_proof.reshape(cards.shape + (2,))
     owners = jnp.arange(cards.shape[-2])[None, None, :, None]
     observer = original.observer_ids[:, :, None, None]
     hidden_reader = (owners == observer) & (owners != giver[:, None, None, None])

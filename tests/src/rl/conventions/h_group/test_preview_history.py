@@ -203,6 +203,25 @@ def test_grouped_training_rows_keep_permissions_and_evidence_together():
 
 
 @pytest.mark.jax
+def test_grouped_repairs_preserve_native_records_and_drop_padding():
+    """Patch one game without confusing its row with another game's fields."""
+    # Share a short integer block between permissions and evidence. The large
+    # ledger should stay in its original shape across both batch widths.
+    ledger = jnp.arange(3 * 8 * 80, dtype=jnp.uint32).reshape(3, 8, 80)
+    permissions = jnp.arange(3, dtype=jnp.uint32)
+    proof = jnp.arange(6, dtype=jnp.uint32).reshape(3, 2)
+    original = Carry.pack((permissions, ledger), (proof, permissions > 0))
+    assert ledger.shape in [block.shape for block in original.blocks]
+
+    # The second update carries a real value but has no destination. It
+    # must never overwrite either the repaired game or the last game.
+    repair = Carry.pack((permissions[:2], ledger[:2]), (proof[:2], permissions[:2] > 0))
+    updated = original.replace_rows(jnp.array([1, 3]), repair).unpack()
+    expected = jax.tree.map(lambda field: field[jnp.array([0, 0, 2])], original.unpack())
+    jax.tree.map(np.testing.assert_array_equal, updated, expected)
+
+
+@pytest.mark.jax
 def test_packed_responses_keep_candidate_positions_and_progress():
     """Check every prerequisite identity, including empty and retired stages."""
     # The first five candidates include a gap, both ID limits and a later

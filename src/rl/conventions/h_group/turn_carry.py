@@ -28,7 +28,7 @@ class Carry:
         """Join short arrays with the same element type for each game.
 
         Args:
-            tracker: Private ledger and ready decisions for each game.
+            tracker: Private ledger or ready decisions for each game.
             history: Numerical donor hands for the next response.
 
         Returns:
@@ -36,7 +36,7 @@ class Carry:
         """
         # Keep each game intact so any selection between games remains valid.
         leaves, structure = jax.tree.flatten((tracker, history))
-        batch = tracker.unresolved.size
+        batch = leaves[0].shape[0]
         groups = []
         positions = {}
         layout = []
@@ -59,6 +59,22 @@ class Carry:
         blocks = tuple(jnp.concatenate(fields, axis=1) if len(fields) > 1 else fields[0]
                        for fields in groups)
         return cls(blocks, tuple(layout), structure)
+
+    def replace_rows(self, indices, updates):
+        """Replace the small fields of each changed game together.
+
+        Args:
+            indices: Destination game numbers with out-of-range padding.
+            updates: Selected games in the same per-game layout.
+
+        Returns:
+            A complete set of rows including every unselected game.
+        """
+        # Every block uses the same game ordering, so padding never writes
+        # into the following game, even when only one game needs a repair.
+        blocks = tuple(old.at[indices].set(new, mode="drop") for old, new in
+                       zip(self.blocks, updates.blocks, strict=True))
+        return self.replace(blocks=blocks)
 
     def unpack(self):
         """Expose native shapes to the existing tracker and its public readers."""

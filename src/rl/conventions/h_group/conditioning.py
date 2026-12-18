@@ -10,7 +10,7 @@ import jax.numpy as jnp
 
 from . import authority as public_authority
 from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
-from . import receiver_projection, storage, support_rules, workers
+from . import preview_history, receiver_projection, storage, support_rules, workers
 
 
 class ConditionedSupport(NamedTuple):
@@ -24,6 +24,7 @@ class ConditionedSupport(NamedTuple):
     simplified: jax.Array
     grounded_masks: jax.Array | None = None
     receiver: hsm_types.ReceiverOverlay | None = None
+    recipient_readers: jax.Array | None = None
 
 
 class ScopeQueue(NamedTuple):
@@ -234,7 +235,9 @@ def _actor_owner_output(
 
     # Every occupied card must keep a possible identity, including visible
     # cards outside the compact recipient workspace.
-    occupied = original.inputs.cards >= 0
+    cards = (state.hand_card_ids[:, None] if original.concealed is not None
+             else original.inputs.cards)
+    occupied = cards >= 0
     consistent = jnp.all(~occupied | (original.support != 0), -1)
     changed_consistent = jnp.all((queue.inputs.cards < 0) | (words != 0), -1)
     consistent = consistent.at[index].set(changed_consistent)
@@ -541,7 +544,7 @@ def _foreign_stage(original, current, foreign, imports, counts, changed, number)
         saved += (original.self_sources,)
     donor = knowledge.select_inputs(saved, (number, foreign.games, foreign.columns))
     if donor[0].shape[-1] == 4:
-        # A general reader can use a compact donor by projecting local slots.
+        # Only the four concealed positions can receive this donor.
         slots = jnp.arange(20) % 4
         donor = jax.tree.map(lambda field: field[:, :, slots], donor)
     if changed is not None:
@@ -719,6 +722,25 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False, active
     return _join_stages(_slice_queue(current, slice(0, 1)), last)
 
 
+def _self_donor(original, queue):
+    """Read a previous SELF hand at the positions allowed by the import mask.
+
+    Args:
+        original: Committed pre-clue premises and matched SELF results.
+        queue: Readers receiving this hand.
+
+    Returns:
+        Matched domains and proofs aligned with the twenty physical slots.
+    """
+    # The outer mask of import_self constrains writes to one hidden hand.
+    index = queue.games, queue.columns, queue.observers
+    words, proofs = original.support[index], original.dependencies[index]
+    if original.concealed is not None:
+        slots = jnp.arange(20) % 4
+        return words[..., slots], proofs[..., slots, :]
+    return words, proofs
+
+
 def _match_final(original, queue, words, evidence, simplified, imports):
     """Match changed SELF before affected foreign frames read final SELF masks.
 
@@ -752,10 +774,7 @@ def _match_final(original, queue, words, evidence, simplified, imports):
     own, own_proof, _, own_simplified = scope_recovery.stage(
         own, own_proof, None, own_queue.inputs, simplified[:, :1], physical,
         ~own_feasible)
-    frozen = original.support[foreign.games, foreign.columns, foreign.observers]
-    frozen_proof = original.dependencies[
-        foreign.games, foreign.columns, foreign.observers
-    ]
+    frozen, frozen_proof = _self_donor(original, foreign)
     changed = foreign.observers == own_queue.observers
     foreign_simplified = simplified[:, 1:] | (changed & own_simplified)
     inputs = jnp.where(changed[..., None], own, frozen)
@@ -792,12 +811,123 @@ def _match_actor(original, queue, words, proof, imports):
         Matched recipient support, dependencies, and feasibility.
     """
     # This is one graph: the actor SELF graph was already solved in preparation.
-    index = (queue.games, queue.columns, queue.observers)
-    words, proof = knowledge.import_self(
-        words, proof, original.support[index], original.dependencies[index], imports)
+    frozen, frozen_proof = _self_donor(original, queue)
+    words, proof = knowledge.import_self(words, proof, frozen, frozen_proof, imports)
     return knowledge._match_jobs(
         words, proof, queue.indices, queue.valid, queue.inputs.capacity
     )
+
+
+def _giver_words(original, giver):
+    """Prepare only the original observer views the giver can actually use.
+
+    Args:
+        original: Original support, permissions and evidence.
+        giver: Physical seats acting on this clue.
+
+    Returns:
+        Original giver-scoped supplier domains for each observer.
+    """
+    # No recipient Save rule needs another original observer-owner frame.
+    games, columns = jnp.indices(original.observer_ids.shape)
+    key = games, columns, giver[:, None]
+    inputs = knowledge.select_inputs(original.inputs, key)
+    sources = knowledge.select_inputs(original.sources, key)
+    words = jnp.where(original.base.retained[..., None], original.support[key],
+                      inputs.raw & inputs.ground)
+    return knowledge.supplier_words(inputs, sources, words)
+
+
+def _changed_readers(original, clue, queue, words, sources, simplified, invalid):
+    """Read target and giver supplier domains straight from the nine jobs.
+
+    Args:
+        original: Prepared scopes before this hypothetical clue.
+        clue: Giver and target coordinates.
+        queue: Changed SELF followed by both directions of four other pairs.
+        words: Matched and literal-only support for each job.
+        sources: Independent certificates in matching job order.
+        simplified: Completed withdrawals in observer and owner order.
+        invalid: Scopes with no legal physical interpretation.
+
+    Returns:
+        Updated giver, original giver and updated recipient supplier hands.
+    """
+    # Recovering one scope discards its source restrictions and keeps only
+    # Grounded. A reader with no history also keeps its literal restrictions.
+    key = queue.games, queue.columns, queue.owners
+    retained = original.base.retained[queue.games, queue.columns]
+    grounded = jnp.where(retained[..., None], queue.inputs.ground, words)
+    permitted = knowledge.supplier_words(queue.inputs, sources, words)
+    active = jnp.where(simplified[key][..., None], grounded, permitted)
+    active = scope_recovery.clear(active, invalid[key])
+    games, observers = jnp.indices(original.observer_ids.shape)
+    target, giver = clue.target, clue.giver
+    players = observers.shape[1]
+    distance = (observers - target[:, None]) % players
+    rows = jnp.where(distance == 0, 0, players - 1 + distance)
+    recipient = active[games, rows]
+
+    # Only the recipient's perspective changes in the giver's frame.
+    positions = (giver - target) % players
+    changed = active[jnp.arange(giver.size), positions]
+    shape = (*observers.shape, players, -1)
+    if original.concealed is not None:
+        prior, _ = preview_history.giver_evidence(original, giver)
+        slots = target[:, None] * 4 + jnp.arange(4)
+        changed = jnp.take_along_axis(changed, slots, -1)
+    else:
+        prior = _giver_words(original, giver).reshape(shape)
+        changed = changed.reshape((giver.size, players, -1))
+    same = observers == target[:, None]
+    after = jnp.where(same.reshape(same.shape + (1,) * (prior.ndim - 2)), changed[:, None], prior)
+    after = scope_recovery.clear(after, invalid[games, observers, giver[:, None]])
+    return after, prior, recipient.reshape(shape)
+
+
+def _changed_support(state, clue, original, queue, physical, words, sources,
+                     feasible, simplified):
+    """Finish changed owner hands without expanding proof and source tensors.
+
+    Args:
+        state: Original tracker before public learning.
+        clue: Selected candidate clue.
+        original: Original scopes and their completed withdrawals.
+        queue: Changed reader jobs in both observer directions.
+        physical: Literal physical results including the recipient.
+        words: Final matched or literal-only support in queue order.
+        sources: Independent certificates in the same order.
+        feasible: Matched scope feasibility by observer and owner.
+        simplified: Withdrawals during the changed jobs.
+
+    Returns:
+        Conditioned support and only the two required supplier perspectives.
+    """
+    # Unchanged scopes already passed validation. Recheck every occupied
+    # card of each changed job and apply the original SELF withdrawal rule.
+    key = queue.games, queue.columns, queue.owners
+    retained = original.base.retained[..., None]
+    valid = jnp.all(physical.feasible, -1)
+    previous = original.simplified.at[key].set(simplified)
+    consistent = jnp.all((queue.inputs.cards < 0) | (words != 0), axis=-1)
+    failures = (~feasible).at[key].set(~feasible[key] | ~consistent)
+    simplified = scope_recovery.decisions(
+        previous, failures & retained, valid, original.observer_ids)
+    invalid = (~valid[:, None, None]) & jnp.broadcast_to(retained, feasible.shape)
+    feasible = (feasible | simplified) & valid[:, None, None]
+
+    # The output boundary retains only the owner's four slots in each scope.
+    hand = state.hand_card_ids.shape[-1]
+    owner = jnp.take_along_axis(words, queue.indices[..., :hand], axis=-1)
+    support = knowledge._owner_hands(original.support, hand).at[key].set(owner)
+    support = jnp.where(simplified[..., None], physical.grounded_masks, support)
+    support = scope_recovery.clear(support, invalid)
+    after, prior, recipient = _changed_readers(
+        original, clue, queue, words, sources, simplified, invalid)
+    return ConditionedSupport(
+        support, after, prior, scope_recovery.clear(state.ready.required_masks, simplified),
+        feasible, simplified, physical.grounded_masks,
+        _receiver_output(state, original, physical.grounded_masks), recipient)
 
 
 def _condition_context(state, authority, clue, original, physical, ledger):
@@ -843,15 +973,19 @@ def _condition_context(state, authority, clue, original, physical, ledger):
         retained[..., None, None], evidence, queue.inputs.original_dependencies)
     feasible = jnp.where(retained, feasible, True)
     index = (queue.games, queue.columns, queue.owners)
-    support = original.support.at[index].set(words)
-    proof = original.dependencies.at[index].set(evidence)
-    combined_sources = jax.tree.map(
-        lambda old, new: old.at[index].set(new), original.sources, sources)
     all_feasible = jnp.where(
         base.retained[:, :, None], original.feasible, True
     ).at[index].set(feasible)
     ordinary_feasible = jnp.all(physical.feasible, axis=-1)
     all_feasible &= ordinary_feasible[:, None, None]
+    if (storage.packed(state.clues) and state.ready.receiver is not None
+            and original.observer_ids.shape[1] == 5):
+        return _changed_support(state, clue, original, queue, physical, words,
+                                sources, all_feasible, simplified)
+    support = original.support.at[index].set(words)
+    proof = original.dependencies.at[index].set(evidence)
+    combined_sources = jax.tree.map(
+        lambda old, new: old.at[index].set(new), original.sources, sources)
     context = original._replace(
         physical=physical, base=base, inputs=inputs, support=support,
         dependencies=proof, sources=combined_sources, feasible=all_feasible,
@@ -884,6 +1018,8 @@ def condition_prepared(state, authority, clue, topology, original):
     )
     # The sole observer is the giver in the actor profile. Its source reader
     # always uses owner support, so do not build two unused reader projections.
+    if isinstance(conditioned, ConditionedSupport):
+        return conditioned
     readers = original_readers = None
     if original.observer_ids.shape[1] != 1:
         readers = knowledge.supplier_readers(conditioned)

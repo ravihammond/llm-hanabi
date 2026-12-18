@@ -49,7 +49,8 @@ def _import(words, low, high, imports, own, column, row, slots, frozen, observer
     second = own.proof[column, slots, 1]
     source = own.words[column, slots]
     if frozen is not None:
-        key = column, observer, observer, slots
+        # Frozen previews can keep just the donor's four local slots.
+        key = column, observer, observer, slots % frozen[0].shape[-1]
         reuse = row % 8 >= 4
         first = jnp.where(reuse, frozen[1][(*key, 0)], first)
         second = jnp.where(reuse, frozen[1][(*key, 1)], second)
