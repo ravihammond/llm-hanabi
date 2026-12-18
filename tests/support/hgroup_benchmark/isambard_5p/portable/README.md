@@ -719,3 +719,25 @@ Deferring duty work until the ordinary winner was known proved expensive
 at 15.206 ms in [the separate duty trial](l39demand.csv).
 [Pallas response windows](pallasl40window.csv) averaged 2.199 ms.
 The turn 40 response commit cost 71.5 µs against 65.2 µs on the earlier repeat.
+
+### Packing and reservation checks
+
+[Shared candidate positions](l39aligned.csv) ran the exact integrated code
+from `8d5f61e6` in 14.677 ms overall and 14.994 ms over 42 fully active
+turns. The earlier [packed trial](l39boards.csv) averaged 14.459 ms and
+its [repeat](l39boardrep.csv) averaged 14.930 ms with only 15 fully active
+turns. The direct [reservation reduction](l39reserve.csv) gave 14.644 ms
+overall and 14.928 ms over 45 fully active turns. On turns 2 through 40
+it averaged 15.003 ms against 14.849 and 15.276 ms on the two packed runs.
+That spread leaves the change inconclusive.
+
+[The matching trial](l40dedlayers.csv) cut the turn 40 matching operation
+estimate from 42,056 to 17,845. Matching events rose from 188 to 590 and
+the sum of attributed durations rose from 519 to 987 µs. The overall mean
+was 15.734 ms. [The CUDA trial](l40nativetargets.csv) averaged 0.993 ms
+and peaked at 1.196 ms. Both still used all 1,024 games together.
+
+Job 9585260 exhausted memory in a separate projection diagnostic after
+profiling. The independent replay did not run. Its summary row records the
+failure and omits all timings. The eleven other new jobs passed the
+same-deal replay, every slot and the ordered tracker hashes.
