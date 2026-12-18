@@ -436,3 +436,23 @@ this turn alone. Hardware counters include work hidden from HLO inspection.
 16.158 ms for its 24 fully active turns. The unusually early first terminal
 limits the full-turn comparison. [Forced assignments](l39physforced.csv)
 added 16.652 ms overall and 17.108 ms across 41 fully active turns.
+
+### Shared positions, copy counts and connection permissions
+
+The [integrated sources at 6e61ad94](l39shared.csv) took 16.323 ms
+overall and 16.669 ms on 48 fully active turns. [Packing the original
+connection permissions](l39blend.csv) with those algorithms took
+15.739 and 16.101 ms on another draw with 50 fully active turns.
+It used 3,379 extra events per turn on average and 4,788 at peak.
+The [mapped bodies](l39blend-work.csv) added 183,451 operations and
+27.85 billion logical elements per turn. At these rates, a 1 ms turn
+would allow about 215 events, 11,656 mapped operations or 1.77 billion
+logical elements. No turn met the target.
+
+On the permission branch, [shared preview indices](l39indexvotes.csv)
+took 16.576 ms and [adding bitwise copy counts](l39bitvotes.csv) took
+15.879 ms. The [Finesse eligibility filter](l39focus.csv) took 16.485 ms
+on the earlier permission branch. In CUDA, [reading the original clues
+through warp registers](l39physcudaread.csv) took 1.016 ms with 43 extra
+launches. All six jobs matched every slot and all public state digests.
+The draws differ, so the figures support testing the combinations together.
