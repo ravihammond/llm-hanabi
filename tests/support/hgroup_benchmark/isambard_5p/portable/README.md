@@ -112,3 +112,46 @@ Job 9561264 lost its Slurm allocation at step launch. Job 9561594 stopped
 during staging because a local Python cache directory accompanied the
 manifest files. Each retry received a new reservation. Neither failed job
 contributed a timing.
+
+## Short and long owner histories
+
+[mux49run](mux49run.csv) on job 9562020 completed 54,329 live moves over
+57 synchronised turns. Plain calls totalled 0.107318 s and tracked calls
+totalled 1.120602 s. Their difference averaged **17.777 ms per turn**.
+The three trial means were 17.589, 17.745 and 17.997 ms. The 38 fully live
+turns averaged 18.085 ms added. The peak turn added 22.464 ms.
+
+Each owner now keeps the same seat throughout the deduction. The four
+foreign readers take the previous SELF result together. A hand can skip
+a round once all its inputs settle. Physical matching retains the reachability
+of each concealed card and reconstructs the 25 identity rows only for
+collective certificates. Five packed integer sums count the physical copies
+of all 25 identities. Each response window looks up a visible identity or
+a concealed slot once. A later reply still sees all earlier changes to that
+slot, including repeated attempts on one card.
+
+Projection now evaluates each selected owner and clue together, then
+combines short histories at width eight. Longer histories reuse the
+calculated contributions in their original order. They have a separate
+queue bounded by the number of available contributions divided by nine.
+The complete walk remains available when total demand exceeds the shared
+capacity. The [earlier layout](bank49-events.csv) reached 7,687 extra
+events and 32.69 ms of added wall time on its most expensive turns.
+
+The [profile before the window lookup change](blend49-events.csv) averaged
+4,121 extra events and peaked at 5,631. Its [paired timings](blend49.csv)
+averaged 17.862 ms added. The corresponding 1 ms estimates are 231 extra
+events on average and 253 on its slowest turn. By the sum of event durations
+the estimates are 281 on average and 235 on the most costly turn per event.
+The 0.085 ms gap between these two jobs is smaller than the spread across
+the three trials of job 9562020. The deals differ as well.
+
+Reducing the common merge width to two added [18.887 ms](merge49run.csv).
+Packing the original touched cards further added [18.066 ms](lines49run.csv).
+Storing certificate priorities through all four stages added
+[18.560 ms](score49run.csv). Job 9561468 ran out of memory at compile time.
+
+The separate [CUDA focus trial](native49direct.csv) added 1.016 ms.
+CUDA job 9562017 failed the reference comparison. Its first different
+tracker digest occurred on turn 47. Four Follow and ten Violation outputs
+differed later. Its timing is excluded.

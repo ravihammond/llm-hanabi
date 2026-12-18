@@ -10,7 +10,7 @@ from . import provenance, role_projection, scope_records
 
 
 # A longer owner history still takes the complete original walk.
-MERGE_WIDTH = 12
+MERGE_WIDTH = 8
 
 
 class Owner(NamedTuple):
@@ -274,7 +274,7 @@ def _beliefs(base, local):
         side_exclusions=provenance.union(local.side_exclusions, 0))
 
 
-def _reduce(fields, initial, start, count):
+def _reduce(fields, initial, start, count, *, width=MERGE_WIDTH):
     """Combine the bounded facts of one owner without a chronological loop.
 
     Args:
@@ -282,12 +282,13 @@ def _reduce(fields, initial, start, count):
         initial: This owner's independent side facts before reading any lanes.
         start: First group position for this owner in the packed arrays.
         count: Number of this owner's participating groups.
+        width: Proven maximum group count for the selected rows.
 
     Returns:
         The same completed owner projection as the original ordered walk.
     """
     # Positions outside this owner's contiguous slice contribute zero words.
-    offsets = jnp.arange(MERGE_WIDTH)
+    offsets = jnp.arange(width)
     valid = offsets < count
     positions = jnp.where(valid, start + offsets, 0)
 
@@ -304,6 +305,43 @@ def _reduce(fields, initial, start, count):
     accepted = jax.tree.map(lambda value: provenance.union(value, 0), accepted)
     result += allowed, accepted, _beliefs(initial[-1], local)
     return scope_records._finish_projection(result, True, True)
+
+
+def _segments(fields, initial, begins, counts, capacity, size):
+    """Merge each hand's full history without repeating any group calculation.
+
+    Args:
+        fields: Original group contributions in stable owner order.
+        initial: Side records for each observer and owner.
+        begins: First contributing group of each hand.
+        counts: Participating groups per hand.
+        capacity: Bound on the total number of contributions in this batch.
+        size: Maximum length of one original clue history.
+
+    Returns:
+        Merged original roles, commitments and receiver beliefs.
+    """
+    # Handle the common short hands in parallel. Give longer ones a neutral
+    # slice here so none of their fields enter a partial reduction.
+    long = counts > MERGE_WIDTH
+    light = jnp.where(long, 0, counts)
+    result = jax.vmap(partial(_reduce, fields))(initial, begins, light)
+    room = min(counts.size, capacity // (MERGE_WIDTH + 1))
+    if not room:
+        return result
+
+    def finish():
+        """Combine the original facts of just the remaining long histories."""
+        # Each long hand owns at least nine groups, so their number cannot
+        # exceed room. Padding reads the final valid row but never writes.
+        rows = jnp.nonzero(long, size=room, fill_value=counts.size)[0]
+        source = jnp.minimum(rows, counts.size - 1)
+        start = jax.tree.map(lambda value: value[source], initial)
+        reduce_long = partial(_reduce, fields, width=size)
+        extra = jax.vmap(reduce_long)(start, begins[source], counts[source])
+        return jax.tree.map(lambda a, b: a.at[rows].set(b, mode="drop"), result, extra)
+
+    return jax.lax.cond(long.any(), finish, lambda: result)
 
 
 def _compact(bank, geometry, owners, keep, initial, counts, capacity):
@@ -330,7 +368,7 @@ def _compact(bank, geometry, owners, keep, initial, counts, capacity):
     laws, focuses, proofs, receiver = jax.vmap(partial(_read, bank, geometry))(inputs, groups)
     permissions = jax.vmap(partial(_receiver, bank))(inputs, groups, receiver)
     fields = laws, focuses, proofs[:2], permissions
-    return jax.vmap(partial(_reduce, fields))(initial, ends - counts, counts)
+    return _segments(fields, initial, ends - counts, counts, capacity, bank.accepted.shape[-1])
 
 
 def project(context, bank, targets, visible):
@@ -360,10 +398,10 @@ def project(context, bank, targets, visible):
     # One scalar choice serves all games. No game has to wait for a second
     # batch and a longer-than-average history can use any unclaimed capacity.
     counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
-    capacity = (25 * counts.size + 31) // 32
+    capacity = (5 * counts.size + 3) // 4
     args = bank, context.geometry, owners, keep, initial
     result = jax.lax.cond(
-        (counts.sum() <= capacity) & (counts.max() <= MERGE_WIDTH),
+        counts.sum() <= capacity,
         partial(_compact, *args, counts, capacity),
         partial(_dense, *args))
     return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)

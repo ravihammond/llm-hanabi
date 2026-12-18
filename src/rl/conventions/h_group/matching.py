@@ -178,16 +178,15 @@ def _assignment(domains, valid, capacity, bits):
     return _card_steps(0, domains.size, insert, initial)
 
 
-def _residual_reach(domains, assignment, bits):
+def _residual_reach(domains, assignment):
     """Prepare shared identity transfers for every supported-edge question.
 
     Args:
         domains: Packed identity permissions for every card slot.
         assignment: One chosen identity bit per card, or zero for an empty slot.
-        bits: One bit for each of the 25 identities.
 
     Returns:
-        One word of reachable identities per starting identity.
+        One word of reachable identities per concealed card.
     """
     # Only an assigned card can pass an identity on. Use one pivot per slot
     # and carry one word per card through the closure.
@@ -205,11 +204,7 @@ def _residual_reach(domains, assignment, bits):
         connected = (reach & assignment[card]) != 0
         return reach | jnp.where(connected, reach[card], 0)
 
-    reach = _card_steps(0, domains.size, allow_pivot, domains)
-
-    # An identity can stay put or move through any of its occupied copies.
-    owners = assignment[:, None] == bits[None, :]
-    return bits | provenance.union(jnp.where(owners, reach[:, None], 0), 0)
+    return _card_steps(0, domains.size, allow_pivot, domains)
 
 
 def _connections(words, occupied, origin):
@@ -286,8 +281,10 @@ def _word_graph(allowed, valid, capacity, bits):
 
     for root in slots:
         assigned, supply, feasible = insert(root, (assigned, supply, feasible))
+    # Keep the closure as an array. Each pivot can then read all cards
+    # without duplicating the scalar expressions for earlier insertions.
     assignment = jnp.stack(assigned)
-    reach = _residual_reach(allowed, assignment, bits)
+    reach = _residual_reach(allowed, assignment)
     return bits, allowed, assignment, available(supply), reach, feasible
 
 
@@ -309,7 +306,7 @@ def _graph(domains, valid, capacity):
     if workers.parallel_tiles():
         return _word_graph(allowed, valid, capacity, bits)
     assignment, remaining, feasible = _assignment(allowed, valid, capacity, bits)
-    reach = _residual_reach(allowed, assignment, bits)
+    reach = _residual_reach(allowed, assignment)
     return bits, allowed, assignment, _available_bits(remaining, bits), reach, feasible
 
 
@@ -325,10 +322,11 @@ def support(domains, valid, capacity):
         Supported uint32 words and an explicit scalar feasibility flag. Padding
         and infeasible frames return zero words without asserting knowledge.
     """
-    # An edge is supported by an alternating cycle or a path to a spare copy.
-    bits, allowed, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
-    supported = (reach[None, :] & (assignment[:, None] | spare)) != 0
-    words = provenance.union(jnp.where(supported, bits[None, :], 0), axis=1)
+    # Spare identities can always be taken. Only a card holding an assigned
+    # identity needs to reach a spare or close a cycle back to this target.
+    _, allowed, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
+    can_move = (reach[None, :] & (assignment[:, None] | spare)) != 0
+    words = spare | provenance.union(jnp.where(can_move, assignment, 0), axis=1)
     return SupportResult(jnp.where(feasible, allowed & words, 0), feasible)
 
 
@@ -347,6 +345,10 @@ def required(domains, valid, card_ids, dependencies):
     # Useful copies have unit capacity; qualification remains the caller's rule.
     capacity = jnp.ones(IDENTITIES, jnp.int32)
     bits, _, assignment, spare, reach, feasible = _graph(domains, valid, capacity)
+
+    # Only useful-copy certificates need to publish all 25 identity rows.
+    owners = assignment[:, None] == bits[None, :]
+    reach = bits | provenance.union(jnp.where(owners, reach[:, None], 0), 0)
 
     # Every free identity reaches itself. A mandatory identity therefore has
     # no route to a spare bit, and its cohort contains all reachable owners.

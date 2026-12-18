@@ -1,9 +1,11 @@
 """Share bounded physical-count and useful-copy propagation rules."""
 
+import math
+
 import jax
 import jax.numpy as jnp
 
-from . import duplicates, provenance
+from . import duplicates, prompt_waits, provenance
 
 
 def _combine_donors(donors, width, merge):
@@ -109,6 +111,62 @@ def _repeated_donors(donors):
     return _combine_donors(donors, 2, _merge_donors)
 
 
+def _copy_counts(donors):
+    """Count all physical identities with one sum across the current cards.
+
+    Args:
+        donors: Identity words for the cards in one scope.
+
+    Returns:
+        Integer counts in the same order as physical capacities.
+    """
+    # Within a rank each colour starts five bits after the last. A scope has
+    # at most twenty cards, so even contradictory promises cannot carry from
+    # one colour to the next. The five sums retain all 25 independent counts.
+    ranks = jnp.arange(5, dtype=jnp.uint32)
+    units = (donors[:, None] >> ranks) & jnp.uint32(prompt_waits.ONES)
+    packed = jnp.sum(units, axis=0)
+    shifts = jnp.uint32(5) * ranks[:, None]
+    return ((packed >> shifts) & jnp.uint32(31)).ravel().astype(jnp.int32)
+
+
+def _join_evidence(changed, donors, evidence, targets=None):
+    """Fold donor groups into each card's evidence as they are read.
+
+    Args:
+        changed: Identities to explain or consider excluding for each card.
+        donors: Qualified identity masks for the original positions.
+        evidence: Stable dependency words associated with each donor.
+        targets: Stable target bits if the donor must be independent.
+
+    Returns:
+        Dependencies from every matching donor and their exclusions.
+    """
+    # Freeze the entire source snapshot for a sweep. Four parallel columns
+    # suffice to process a hand at a time without a 20 by 20 reader table.
+    width = math.gcd(4, donors.size)
+    shape = (changed.size, width)
+    low = high = excluded = jnp.zeros(shape, dtype=jnp.uint32)
+    for begin in range(0, donors.size, width):
+        slots = slice(begin, begin + width)
+        first, second = evidence[slots, 0], evidence[slots, 1]
+        removed = changed[:, None] & donors[slots]
+        relevant = removed != 0
+
+        # A pending duty has to be independent of this particular card.
+        # Keep the veto local so it can never suppress a different witness.
+        if targets is not None:
+            overlap = (targets[:, 0, None] & first) | (targets[:, 1, None] & second)
+            relevant &= overlap == 0
+            excluded |= jnp.where(relevant, removed, 0)
+        low |= jnp.where(relevant, first, 0)
+        high |= jnp.where(relevant, second, 0)
+
+    # Union is associative, including when two cards named the same identity.
+    proof = provenance.union(jnp.stack((low, high), axis=1), -1)
+    return proof, provenance.union(excluded, -1)
+
+
 def proof_for_changes(changed, donor_masks, dependencies):
     """Join exactly the donor evidence used by each removed identity.
 
@@ -123,13 +181,8 @@ def proof_for_changes(changed, donor_masks, dependencies):
         identities.
     """
 
-    # A donor contributes exactly when its identity is among the removed bits.
-    # Reading this incidence directly avoids constructing the identity axis
-    # twice.
-    contributes = (changed[:, None] & donor_masks[None]) != 0
-    return provenance.union(
-        jnp.where(contributes[..., None], dependencies[None], 0), 1
-    )
+    # The sweep already decided which identities to remove from each card.
+    return _join_evidence(changed, donor_masks, dependencies)[0]
 
 
 def count_sweep(support, dependencies, hidden, capacity):
@@ -152,12 +205,8 @@ def count_sweep(support, dependencies, hidden, capacity):
     # All recipients read the same previous pass, so card order cannot matter.
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
     donors = jnp.where(hidden & duplicates.singleton(support), support, 0)
-    one, two, three, _ = _donor_thresholds(donors)
-    zero = provenance.union(jnp.where(capacity <= 0, bits, 0), 0)
-    first = provenance.union(jnp.where(capacity == 1, bits, 0), 0)
-    second = provenance.union(jnp.where(capacity == 2, bits, 0), 0)
-    third = provenance.union(jnp.where(capacity == 3, bits, 0), 0)
-    ordinary = zero | (first & one) | (second & two) | (third & three)
+    exhausted = (capacity <= 3) & (_copy_counts(donors) >= capacity)
+    ordinary = provenance.union(jnp.where(exhausted, bits, 0), 0)
     # A singleton either survives or becomes empty and is restored below.
     # Only non-singletons can change, so own-donor subtraction is unnecessary.
     proposed = support & ~ordinary
@@ -187,7 +236,9 @@ def strong_sweep(support, dependencies, strong, dead, bits):
     # independently certain live identity can spend another useful copy.
     live = support & ~dead
     donors = jnp.where(strong & duplicates.singleton(support), live, 0)
-    one, two = _repeated_donors(donors)
+    identities = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    one = provenance.union(donors, 0)
+    two = provenance.union(jnp.where(_copy_counts(donors) >= 2, identities, 0), 0)
     remove = (one & ~donors) | two
     proposed = support & ~remove
     # Two mandatory useful cards cannot both spend the same live copy. Keep
@@ -214,18 +265,14 @@ def refine_useful_alternatives(support, proof, donors, evidence, strong, dead, b
     """
     # A source cannot use its target as evidence or donate to itself. This is
     # useful-copy reasoning; it never changes ordinary physical Grounded facts.
-    independent = ~provenance.intersects(evidence[None], bits[:, None])
-    removed = support[:, None] & donors[None]
-    contributes = strong[:, None] & independent & (removed != 0)
-    excluded = provenance.union(jnp.where(contributes, removed, 0), 1)
+    eligible = jnp.where(strong, support, 0)
+    learned, excluded = _join_evidence(eligible, donors, evidence, bits)
 
     # Consider all reservations together before accepting any of them. Exact
     # duplicates and cards left with only Trash keep their original identities.
     refine = ((support & ~excluded) & ~dead) != 0
-    contributes &= refine[:, None]
     excluded = jnp.where(refine, excluded, 0)
-    learned = provenance.union(
-        jnp.where(contributes[..., None], evidence[None], 0), 1)
+    learned = jnp.where(refine[:, None], learned, 0)
     return support & ~excluded, proof | learned
 
 

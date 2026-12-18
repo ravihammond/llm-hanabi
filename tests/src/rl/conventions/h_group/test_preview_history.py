@@ -14,6 +14,7 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import clue_rules, knowledge, preview_history, records
+from rl.conventions.h_group import lane_stages, support_rules
 from rl.conventions.h_group import record_geometry, response_preview, stage_words, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
@@ -293,3 +294,39 @@ def test_packed_play_updates_keep_original_windows_and_equivalence_labels():
     restored = changed.replace(fulfilled_by=routes.fulfilled_by, cursor=routes.cursor)
     expected = expected.replace(fulfilled_by=routes.fulfilled_by, cursor=routes.cursor)
     jax.tree.map(np.testing.assert_array_equal, restored.unpack(), expected)
+
+
+@pytest.mark.jax
+def test_window_readers_follow_concealed_aliases_and_keep_visible_words():
+    """Read a changed original twice while retaining a visible high identity."""
+    # Two attempts point to the same concealed card. An earlier reply can
+    # narrow that card without changing either the lookup or the visible one.
+    cards = jnp.arange(20)
+    indices = jnp.array([0, 1, 2, 3, 8, 9, 10, 20])
+    geometry = lane_stages.prepare(indices, cards)
+    positions = jnp.array([[0, 9, 19, 9], [19, 0, 9, 0]], dtype=jnp.int8)
+    support = jnp.full(20, 7, dtype=jnp.uint32).at[19].set(1 << 24)
+    windows = lane_stages._prepare_windows(
+        support, geometry, SimpleNamespace(positions=positions))
+
+    # The visible sentinel stays outside the eight concealed slots.
+    read = jax.jit(lane_stages._read_window)
+    before = support[indices]
+    after = before.at[5].set(2).at[0].set(4)
+    slots, original = read(windows[0], before)
+    np.testing.assert_array_equal(slots, [0, 5, 8, 5])
+    np.testing.assert_array_equal(original, [7, 7, 1 << 24, 7])
+    np.testing.assert_array_equal(read(windows[1], after)[1], [1 << 24, 4, 2, 4])
+
+
+@pytest.mark.jax
+def test_packed_copy_totals_do_not_carry_between_colours():
+    """Check every rank and colour up to twenty overlapping promises."""
+    # Even contradictory hands must keep counts distinct. Include an empty
+    # hand, a full one and a different count in every neighbouring field.
+    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    expected = jnp.stack((jnp.zeros(25, int), jnp.full(25, 20), jnp.arange(25) % 21))
+    members = jnp.arange(20)[None, :, None] < expected[:, None]
+    donors = jnp.sum(jnp.where(members, bits, 0), -1)
+    actual = jax.jit(jax.vmap(support_rules._copy_counts))(donors)
+    np.testing.assert_array_equal(actual, expected)

@@ -58,8 +58,8 @@ def _restrict_slots(words, slots, restricted):
     indices = jnp.arange(words.shape[0])
     identity = jnp.uint32(0xFFFFFFFF)
     if workers.parallel_tiles():
-        for slot, domain in zip(slots, restricted):
-            words &= jnp.where(indices == slot, domain, identity)
+        for index in range(slots.size):
+            words &= jnp.where(indices == slots[index], restricted[index], identity)
         return words
 
     # Keep the same intersections on the CPU's candidate axis.
@@ -168,8 +168,9 @@ def _prompt(initial, positions, valid, mask, playable, enabled,
     # Each GPU attempt updates a few individual words. Keep them separate
     # until all later aliases have read the earlier restrictions.
     if workers.parallel_tiles():
-        positions = tuple(positions)
-        result = (tuple(initial), playable, jnp.bool_(True))
+        attempts = range(positions.size)
+        positions = tuple(positions[i] for i in attempts)
+        result = (tuple(initial[i] for i in attempts), playable, jnp.bool_(True))
         for index in range(len(positions)):
             result = visit(index, result)
         result = (jnp.stack(result[0]), result[1], result[2])
@@ -200,6 +201,44 @@ def _discharged(route, stage, revealed, mask):
         mask, revealed)
 
 
+def _prepare_windows(support, geometry, candidates):
+    """Index every original candidate once before the first response.
+
+    Args:
+        support: Identity words for all current cards.
+        geometry: Map from each physical position to its concealed slot.
+        candidates: Prepared original windows shared by all four stages.
+
+    Returns:
+        A visible word and concealed slot in each candidate record.
+    """
+    # A visible word stays fixed. Concealed positions instead read the
+    # current stage carry, so their low 25 bits start empty.
+    slots = geometry.slots.astype(jnp.uint32)
+    visible = jnp.where(slots < geometry.indices.size, 0, support)
+    records = (slots << jnp.uint32(25)) | visible
+    return records[candidates.positions.astype(jnp.int32)]
+
+
+def _read_window(records, words):
+    """Select each current concealed word without another indexed gather.
+
+    Args:
+        records: Original candidates in this stage's response order.
+        words: Concealed identities after any earlier stage restrictions.
+
+    Returns:
+        Concealed slot or visible sentinel, and current candidate identities.
+    """
+    # Each concealed position has exactly one writer. A visible sentinel
+    # matches none and therefore keeps the original physical word.
+    slots = (records >> jnp.uint32(25)).astype(jnp.int32)
+    domains = records & jnp.uint32((1 << 25) - 1)
+    for slot in range(words.size):
+        domains |= jnp.where(slots == slot, words[slot], 0)
+    return slots, domains
+
+
 def _stage(
     route,
     stage,
@@ -209,7 +248,7 @@ def _stage(
     lookup,
     geometry,
     current,
-    candidate_geometry=None, *, focus_id,
+    candidate_geometry=None, *, focus_id, windows=None,
 ):
     """Apply one original stage without carrying fixed visible domains.
 
@@ -229,6 +268,7 @@ def _stage(
         candidate_geometry: Optional prepared positions and completion flags for
             this route.
         focus_id: Stable ID of the original clue focus.
+        windows: Optional original visible words and concealed slot addresses.
 
     Returns:
         Updated hidden words, compatibility, certificate, consumption and
@@ -249,10 +289,13 @@ def _stage(
         candidate_geometry, focus_id=focus_id)
     card_bits = jnp.uint32(1) << positions.astype(jnp.uint32)
     valid &= (card_bits & consumed) == 0
-    slots = geometry.slots[positions]
-    initial = jnp.where(
-        slots < words.shape[0], words[jnp.minimum(slots, words.shape[0] - 1)],
-        support[positions])
+    if windows is None:
+        slots = geometry.slots[positions]
+        initial = jnp.where(
+            slots < words.shape[0], words[jnp.minimum(slots, words.shape[0] - 1)],
+            support[positions])
+    else:
+        slots, initial = _read_window(windows[stage], words)
 
     # Keep the first original supplier even if a second position aliases it.
     prompt = (route.stage_roles[stage] == 2) & ~route.done[stage]
@@ -393,6 +436,9 @@ def restrict_words(
         jnp.uint32(0),
         playable,
     )
+    windows = None
+    if candidate_geometry is not None and workers.parallel_tiles():
+        windows = _prepare_windows(support, geometry, candidate_geometry)
 
     def stage(index, current):
         """Keep all four original stages and their unchanged predecessor order.
@@ -418,6 +464,7 @@ def restrict_words(
             current,
             candidate_geometry,
             focus_id=focus_id,
+            windows=windows,
         )
 
     words, possible, certified, _, _ = jax.lax.fori_loop(

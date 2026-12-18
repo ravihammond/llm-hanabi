@@ -681,30 +681,34 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
         words, evidence, chosen, inputs, simplified, physical)
 
 
-def _import_stage(current, own_index, foreign, owned, imports, ordinary_sources):
-    """Freeze each observer's SELF result before advancing the foreign owners.
+def _import_stage(current, own_index, same, owned, imports, ordinary_sources):
+    """Bring each frozen hand to all its foreign readers at once.
 
     Args:
-        current: State with SELF one round ahead of foreign scopes.
-        own_index: Actual observer's own scope coordinates.
-        foreign: Scope coordinates of the other owners in clockwise order.
-        owned: Original card positions in the observer's own hand.
-        imports: Per-owner donor exclusions from the immutable premises.
-        ordinary_sources: Original count certificates shared by all owners.
+        current: All owner results in their original seat order.
+        own_index: One SELF owner per observer.
+        same: Flags for the observer's own hand.
+        owned: Physical positions of the observer's own cards.
+        imports: Immutable exclusions for these owner and observer pairs.
+        ordinary_sources: Count certificates before the first SELF update.
 
     Returns:
-        The foreign inputs for the same round as the current SELF result.
+        The exact incoming fields for the next parallel round.
     """
-    # A foreign deduction sees this SELF result and its recovery decision.
-    # Any later change to SELF must wait for the following foreign round.
+    # An observer has no other concealed hand in its own scope, so importing
+    # SELF into that row cannot remove any identity or append a dependency.
     own, own_proof, own_sources, withdrawn = select_inputs(current, own_index)
-    words, proof, sources, simplified = select_inputs(current, foreign)
+    words, proof, sources, simplified = current
     words, proof = import_self(
         words, proof, own[:, :, None], own_proof[:, :, None], imports)
-    sources = import_self_sources(
+
+    # Only foreign owners borrow a new certificate. Preserve each SELF row
+    # in place so neither the round input nor its result needs a permutation.
+    offered = import_self_sources(
         sources, select_inputs(own_sources, (slice(None), slice(None), None)),
         owned[:, :, None], scope_recovery.clear_sources(
             ordinary_sources, withdrawn[..., None]))
+    sources = workers.select_lanes(same, sources, offered)
     return words, proof, sources, simplified | withdrawn[..., None]
 
 
@@ -966,7 +970,8 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     observers = jnp.broadcast_to(observer_ids[..., None], support.shape[:-1])
     own_index, foreign = scope_indices(observer_ids, support.shape[2])
     own_inputs = select_inputs(inputs, own_index)
-    imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
+    same = observer_ids[..., None] == jnp.arange(support.shape[2])
+    imports = prepare_self_import(inputs, own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
     foreign_sources = select_inputs(
         ordinary_sources, (slice(None), slice(None), None))
@@ -982,8 +987,9 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         games[own_index], observers[own_index], physical_valid, geometry)
     first = workers.select_lanes(live, first, select_inputs(initial, own_index))
     changed = live & ~first[3] & (first[0] != support[own_index]).any(-1)
-    started = put_sources(initial, own_index, first)
-    active = active.at[own_index].set(changed)
+    expanded = select_inputs(first, (slice(None), slice(None), None))
+    started = workers.select_lanes(same, expanded, initial)
+    active = jnp.where(same, changed[..., None], active)
 
     def overlap(carry, number):
         """Overlap the next SELF update with this round's foreign owners.
@@ -997,18 +1003,25 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         """
         # Importing from the frozen stage lets all readers run as one queue.
         current, active = carry
-        queued = _import_stage(current, own_index, foreign, own_inputs.owned, imports, counts)
-        incoming = put_sources(current, foreign, queued)
-        advance = active.at[own_index].set(active[own_index] & (number < 3))
-        updated = _advance_scopes(incoming, inputs, bank, games, observers,
-                                  physical_valid, geometry, advance)
-        updated = workers.select_lanes(advance, updated, current)
-        changed = ~updated[3] & (updated[0] != incoming[0]).any(-1)
-        next_active = changed.at[foreign].set(changed[foreign] | active[own_index][..., None])
-        return (updated, advance & next_active), select_inputs(current[:3], own_index)
+        advance = active & (~same | (number < 3))
+
+        def move():
+            """Advance only while an owner still has a changing premise."""
+            # Every owner reads the same frozen SELF result. A change to
+            # an observer keeps all of its pending imports alive next round.
+            incoming = _import_stage(current, own_index, same, own_inputs.owned, imports, counts)
+            updated = _advance_scopes(incoming, inputs, bank, games, observers,
+                                      physical_valid, geometry, advance)
+            updated = workers.select_lanes(advance, updated, current)
+            changed = ~updated[3] & (updated[0] != incoming[0]).any(-1)
+            again = changed | (~same & active[own_index][..., None])
+            return updated, advance & again
+
+        frozen = select_inputs(current[:3], own_index)
+        return jax.lax.cond(advance.any(), move, lambda: (current, advance)), frozen
 
     (current, _), stages = jax.lax.scan(overlap, (started, active), jnp.arange(4))
-    return current, stages, ordinary_sources, imports
+    return current, stages, ordinary_sources, select_inputs(imports, foreign)
 
 
 def _actor_pairs(physical, authority, topology, actor_mask):
