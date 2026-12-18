@@ -4,8 +4,52 @@ The target is below 1 ms for the extra time spent on one turn across 1,024
 simultaneous games. Each sample is a complete tracked production call minus
 the corresponding plain call. There is no division by the number of games.
 
-The [fresh-deal portable trials](portable/README.md) continue this investigation.
-They use a separately reserved set of games for every job.
+## Best verified fresh deals
+
+Updated 18 December 2026. The fastest portable JAX run added **17.777 ms**
+per synchronized turn. The target is below 1 ms for this implementation.
+CUDA averaged 0.989 ms on fully active turns but 1.011 ms over the full
+game. Its peak exceeded 1 ms. The CUDA and Pallas experiments use custom
+GPU kernels and are tracked separately.
+
+Each row uses a different reserved block of 1,024 games on one GH200.
+The same frozen MaxEnt IPPO policy played both conditions within a job.
+After compilation and a complete rehearsal, three pairs alternated which
+condition ran first. The reference replay matched all recorded outputs
+and all 67 public tracker fields at every turn, including inactive lanes.
+Differences between jobs also reflect the deals and sampling keys.
+
+| Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
+|---|---:|---:|---:|---:|---:|---:|
+| [Pure JAX](portable/mux49run.csv) | 9562020 | 1.883 | 19.660 | **17.777** | 18.085 | 22.464 |
+| [CUDA](portable/native47frozen.csv) | 9559703 | 1.891 | 2.902 | **1.011** | 0.989 | 1.212 |
+| [Pallas](rcompact45.csv) | 9557491 | 1.863 | 4.078 | **2.215** | 2.249 | 2.518 |
+
+The added mean uses every turn until the last game finishes. Fully active
+turns start with all 1,024 games live. Peak is the largest per-turn mean
+over the three pairs. The [comparison CSV](comparison.csv) gives the
+starting seeds, 95th percentiles, trial ranges, checksums and totals
+recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
+
+| Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Pure JAX | 57 | 38 | 54,329 | 0.107318 | 1.120602 | 1.013284 | 17.589–17.997 |
+| CUDA | 58 | 29 | 54,262 | 0.109671 | 0.168300 | 0.058629 | 1.007–1.014 |
+| Pallas | 57 | 39 | 54,250 | 0.106199 | 0.232449 | 0.126250 | 2.199–2.236 |
+
+Two fixed-deal records on the original 58 turns were slightly faster.
+[CUDA job 9550877](observerwords.csv) added 1.008 ms overall and 1.037 ms
+fully active in a single pair. [Pallas job 9557337](observeproof45.csv)
+added 2.212 ms overall and 2.282 ms fully active over three pairs. Their
+tracker digests agree on all 58 turns. Historical CSVs marked JAX include
+Pallas experiments. Only ordinary CPU-compatible JAX counts toward the goal.
+
+The [portable results](portable/README.md) detail the changes, failed
+experiments and event budgets. The closest profiled predecessor to job
+9562020 averaged 4,121 extra GPU events and peaked at 5,631. At its
+observed wall cost, the 1 ms budget would allow about 231 events on
+average or 253 on its slowest turn. The final timing comparison uses
+synchronized elapsed time outside the profiler.
 
 ## Historical workload
 
@@ -497,6 +541,15 @@ checked through its effects on every subsequent decision and separately in
 the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_history.py).
 
 ## Cost of a training rollout
+
+Multiplying each fresh run's fully active added mean by 128 gives
+2.315 s of extra gameplay for portable JAX, 0.127 s for CUDA and
+0.288 s for Pallas. The target allows 0.128 s. The corresponding
+portable JAX estimate for 9,765,504 batched turns is 49.1 extra hours.
+These figures exclude optimizer work and assume the same policy and
+turn mix. Training with continuous resets has yet to be measured.
+
+### Historical projections
 
 Using the 49 fully live turns of the [shared Prompt
 experiment](allwaiting43.csv), a 128-turn rollout takes an estimated

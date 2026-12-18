@@ -1,5 +1,9 @@
 # Five-player HSM on fresh Isambard deals
 
+The [comparison across all three implementations](../README.md#best-verified-fresh-deals)
+separates fresh deals from the earlier fixed set. See the
+[per-job summary](summary.csv) for failed checks and other trials.
+
 The target is **less than 1 ms of added wall time per turn** with all 1,024
 games scheduled together. Only portable JAX qualifies. Each run uses one GH200,
 the [production MaxEnt IPPO policy](../README.md) and the same policy weights

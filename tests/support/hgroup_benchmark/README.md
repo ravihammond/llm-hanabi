@@ -1,5 +1,8 @@
 # Public H-Group performance measurements
 
+For five players on one GH200, see the [synchronized 1,024-game results](isambard_5p/README.md#best-verified-fresh-deals)
+and [reward shaping notes](isambard_5p/readiness.md).
+
 This package measures the canonical `rl.conventions.h_group` tracker. Production
 does not import this test support. Run one numerical process at a time under
 the repository resource guardrail. The command configures the shared profiler
