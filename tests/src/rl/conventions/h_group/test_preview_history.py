@@ -16,6 +16,7 @@ import pytest
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import index_kernel, jobs, knowledge, preview_history, prompt_waits, records
 from rl.conventions.h_group import prospective, record_geometry, storage, workers
+from rl.conventions.h_group import supplier_kernel
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
 
@@ -332,6 +333,40 @@ def test_packed_responses_keep_candidate_positions_and_progress():
             reader.candidate_ids[..., slot], original.candidate_ids[..., slot])
     np.testing.assert_array_equal(reader.stage_identity_masks[...], original.stage_identity_masks)
     np.testing.assert_array_equal(reader.fulfilled_by[...], original.fulfilled_by)
+
+
+@pytest.mark.jax
+def test_group_order_keeps_original_positions_across_both_words():
+    """Visit each accepted clue once, including the last two game columns."""
+    # Leave the first and several middle groups unused. Resetting the low
+    # word must not shift any of the positions in the high word.
+    groups = jnp.uint32((1 << 31) | 2), jnp.uint32(1 | (1 << 6) | (1 << 7))
+
+    def append(group, state):
+        """Keep the original group index at its chronological position."""
+        # Record the order so repeated and skipped visits are both observable.
+        history, index = state
+        return history.at[index].set(group), index + 1
+
+    initial = jnp.full(5, -1, jnp.int32), jnp.int32(0)
+    result, visits = supplier_kernel.chronological(groups, 5, append, initial)
+    assert result.tolist() == [1, 31, 32, 38, 39]
+    assert int(visits) == 5
+    empty, visits = supplier_kernel.chronological(groups, 0, append, initial)
+    assert empty.tolist() == [-1] * 5
+    assert int(visits) == 0
+
+
+@pytest.mark.jax
+def test_public_identity_is_independent_of_active_clue_permissions():
+    """Keep all public identities and the no-reveal marker beside live claims."""
+    # Set every positive identity bit and toggle retention independently.
+    # Neither field should change what a public reveal proves.
+    faces = jnp.arange(26, dtype=jnp.uint32)
+    flags = ((faces & 1) << jnp.uint32(31)) | jnp.uint32((1 << 25) - 1)
+    packed = (faces << jnp.uint32(25)) | flags
+    expected = jnp.uint32(1) << faces
+    np.testing.assert_array_equal(record_geometry._public_identity(packed), expected)
 
 
 @pytest.mark.jax

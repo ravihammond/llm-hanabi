@@ -379,6 +379,13 @@ def _permission(word, column):
     return ((word >> offset) & first) << origin
 
 
+def _public_identity(words):
+    """Read a departed focus without confusing its current duty words."""
+    # Five bits identify every public face and the original absence sentinel.
+    identity = (words >> jnp.uint32(25)) & jnp.uint32(31)
+    return jnp.uint32(1) << identity
+
+
 class _Column:
     """Read a group permission or either word of its provenance pair."""
 
@@ -396,7 +403,7 @@ class _Column:
             return _permission(self.table[(*key[:3], self.column // 5)], self.column)
         value = self.table[(*key[:3], column - 8)]
         if self.column == 15:
-            return value & jnp.uint32((1 << 26) - 1)
+            return _public_identity(value)
         return value
 
 
@@ -407,7 +414,7 @@ class PackedGroups(NamedTuple):
         routes: Prepared four-position execution windows and wait requirements.
         focus_position: Location in the current hand or minus one.
         table: Six reading masks, four projection masks, four evidence words,
-            stage plan, and public focus word with retention in its high bit.
+            stage plan and unretired marks beside public focus and retention.
         program: Complete original lane and prerequisite fields.
         waits: Original outside witnesses for pending Prompts.
     """
@@ -465,7 +472,7 @@ class PackedGroups(NamedTuple):
         # Scalar readers still receive the original dense field definitions.
         words = self.table
         masks = tuple(_permission(words[..., i // 5], i) for i in range(10))
-        public = words[..., 7] & jnp.uint32((1 << 26) - 1)
+        public = _public_identity(words[..., 7])
         return GroupGeometry(self.routes, self.focus_position, public, words[..., 2:4],
                              words[..., 4:6], self.program, self.waits, ReadingMasks(*masks[:6]),
                              self.retained, words[..., 6], ProjectionMasks(*masks[6:]))

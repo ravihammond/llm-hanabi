@@ -9,7 +9,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
 from . import duplicates, hsm_types, owner_stage, record_geometry, round_kernel
-from .matching_kernel import copy_limits, union
+from .matching_kernel import union
 
 
 class _Frame(NamedTuple):
@@ -165,28 +165,6 @@ def _bit(index):
     """Represent a current position or identity by its single membership bit."""
     # A padded lane cannot use its arbitrary in-range bit to claim an identity.
     return jnp.uint32(1) << (index & 31).astype(jnp.uint32)
-
-
-def _pin_limits(frame, row):
-    """Find identity pins whose effects cannot propagate to another donor.
-
-    Args:
-        frame: Current physical copies and semantic owner views.
-        row: One settled hand in this program.
-
-    Returns:
-        Two-choice identities, identities shared by two such cards and
-        identities with at most one uncommitted physical copy.
-    """
-    # Only a two-choice card can become certain when one face disappears.
-    cards, valid = round_kernel._coordinates()
-    held = valid & frame.hidden[row, cards]
-    words = frame.support[row, cards]
-    pair = jax.lax.population_count(words.astype(jnp.int32)) == 2
-    once, twice = copy_limits(jnp.where(held & duplicates.singleton(words), words, 0))
-    zero, one, two, three = (frame.closure.capacity_words[row, i] for i in range(4))
-    last = zero | one | (two & once) | (three & twice)
-    return (*copy_limits(jnp.where(held & pair, words, 0)), last)
 
 
 def _pin_domains(frame, ledger, row, hand, group):
@@ -1093,9 +1071,15 @@ def _kernel(frame, ledger, queue, side, *outputs):
     # publish the independent side information without reading padded groups.
     row = pl.program_id(0)
     positions = frame.targets[row, jnp.arange(4)].astype(jnp.int32)
+    # The scheduling warp already counted all pin hazards. A fallback
+    # reader without a plan always runs the full local closure instead.
+    limits = (jnp.uint32(0),) * 3
+    if queue.settled is not None:
+        limits = tuple(field[row] for field in side[2])
+        side = side[:2]
     hand = _Hand(positions, frame.cards[row, positions].astype(jnp.int32),
                  frame.support[row, positions], frame.ground[row, positions],
-                 frame.owned[row, positions], *_pin_limits(frame, row))
+                 frame.owned[row, positions], *limits)
     low, high = queue.keep[row, 0], queue.keep[row, 1]
 
     def visit(_, carry):

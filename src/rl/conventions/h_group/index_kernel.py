@@ -233,7 +233,11 @@ def _readings(data, row, target, flags, fifth, program, result):
     masks = record_geometry.projection_masks(
         groups, mask, active_save, stage_any=_stage_any, combine=_combine)
     packed = _permissions(data, row, readings + masks)
-    return packed, _stage_plan(program, flags), retained
+    # Unary evidence keeps live Play identities before a missing stage can
+    # veto their eventual role. Combine them with every unretired Save.
+    ready = routes.alive & ~routes.retired
+    positive = active_save | _combine(jnp.where(ready, routes.identity_masks, 0), 0)
+    return packed, _stage_plan(program, flags), retained, positive
 
 
 def _permissions(data, row, masks):
@@ -282,7 +286,7 @@ def _unused(result, target):
     # No lookup is needed for an absent focus, wait, or candidate.
     result.focus_position[target] = jnp.int8(-1)
     columns = jnp.arange(8)
-    result.table[(*target, columns)] = jnp.where(columns == 7, jnp.uint32(1 << 25), 0)
+    result.table[(*target, columns)] = jnp.where(columns == 7, jnp.uint32(25 << 25), 0)
     lanes = jnp.arange(8)
     pl.store(result.program.lane_words, (*target, lanes),
              jnp.full((8,), 255, jnp.uint16), mask=lanes < 5)
@@ -318,7 +322,7 @@ def _live(data, result, group):
     result.focus_position[target] = jnp.where(focus >= 0, place - 1, -1).astype(jnp.int8)
     identity = data.public[game, safe].astype(jnp.int32)
     identity = jnp.where(identity >= 0, identity, 25)
-    public = jnp.uint32(1) << identity.astype(jnp.uint32)
+    public = identity.astype(jnp.uint32) << jnp.uint32(25)
 
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
@@ -329,7 +333,7 @@ def _live(data, result, group):
     data = data._replace(plays=storage.read_routes(data.plays))
     program = _program(data.plays, row, stage)
     flags, readers, fifth = _candidates(data, row, stage, focus, program)
-    masks, schedule, retained = _readings(
+    masks, schedule, retained, positive = _readings(
         data, row, target, flags.astype(jnp.uint8), fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
     code = original & jnp.uint32(31)
@@ -339,7 +343,7 @@ def _live(data, result, group):
     if result.program.words is not None:
         pl.store(result.program.words, index, code, mask=offsets < 20)
     proofs = _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
-    public |= retained.astype(jnp.uint32) << jnp.uint32(31)
+    public |= positive | (retained.astype(jnp.uint32) << jnp.uint32(31))
     _publish(result, target, masks + proofs + (schedule, public))
 
 
@@ -458,13 +462,13 @@ def _preview(previous, ledger, result, group):
     fifth = play.candidate_ids[(*index, 4)].astype(jnp.int32)
     present = ledger.lookup[target[0], jnp.maximum(fifth, 0)] > 0
     present &= (fifth >= 0) & ((program.candidate_enabled & 16) != 0)
-    masks, schedule, retained = _readings(ledger, target, target, flags, present,
+    masks, schedule, retained, positive = _readings(ledger, target, target, flags, present,
                                            program, result)
 
     # Leave unchanged reader pairs at their original addresses. A removed
     # alternative can change retention but cannot change the focus identity.
-    public = previous.table[(*target, 7)] & jnp.uint32(0x7FFFFFFF)
-    public |= retained.astype(jnp.uint32) << jnp.uint32(31)
+    public = previous.table[(*target, 7)] & jnp.uint32(0x7E000000)
+    public |= positive | (retained.astype(jnp.uint32) << jnp.uint32(31))
     proofs = tuple(previous.table[(*target, number)] for number in range(2, 6))
     _publish(result, target, masks + proofs + (schedule, public))
 

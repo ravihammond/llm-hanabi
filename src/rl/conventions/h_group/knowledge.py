@@ -178,10 +178,14 @@ def _base_facts(state, observer_ids, geometry=None):
     bits = provenance.card_bits(cards)
     present_bits = provenance.union(bits, -2)
     if geometry is not None:
+        from . import unary_kernel
+        packed = storage.packed(clues) and cards.shape[-1] == 20
+        if packed and isinstance(geometry, record_geometry.PackedGroups):
+            return unary_kernel.apply(base, cards, bits, observer_ids, clues, geometry.table)
+
         retained = observer_scopes.live_relations(geometry, clues, observer_ids, present_bits)
         base = base._replace(retained=retained)
-        if storage.packed(clues) and cards.shape[-1] == 20:
-            from . import unary_kernel
+        if packed:
             return unary_kernel.apply(base, cards, bits, observer_ids, clues)
 
     # Standalone and uncompressed records keep their original per-group view.

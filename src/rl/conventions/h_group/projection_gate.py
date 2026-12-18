@@ -9,7 +9,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
 from . import duplicates, lane_closure, provenance, record_geometry, role_projection, round_kernel
-from .matching_kernel import union
+from .matching_kernel import copy_limits, union
 
 
 class _Ledger(NamedTuple):
@@ -166,34 +166,46 @@ def _schedule(frame, ledger, queue, row, owned, settled):
     return order(admitted & live), (order(reserved), order(touches & ~live))
 
 
-def _settled(frame, row):
-    """Check the two original copy passes on this warp's concealed positions.
+def _limits(owners, row, capacity):
+    """Check both copy rules and count the hazards for later group visits.
 
     Args:
-        frame: Final owner support and compact two-hand closure inputs.
-        row: Numerical owner.
+        owners: Independently prepared hands with all physical source facts.
+        row: Current owner and observer.
+        capacity: Identity masks with zero, one, two and three copies.
 
     Returns:
-        Whether another local pass would preserve all final owner words.
+        Whether the original hand is settled and three direct-pin bounds.
     """
-    # The tuple operations use exactly the standard physical and useful
-    # rules. Neither operation can restore an identity lost by the other.
-    closure = frame.closure
-    hidden = tuple(closure.hidden[row, i] for i in range(8))
-    strong = tuple(closure.strong[row, i] for i in range(8))
-    capacity = tuple(closure.capacity_words[row, i] for i in range(4))
-    indices = tuple(jnp.minimum(closure.indices[row, i], 19) for i in range(8))
-    words = tuple(jnp.where(flag, frame.support[row, index], 0)
-                  for flag, index in zip(hidden, indices, strict=True))
-    counted = lane_closure._count(words, hidden, capacity)
-    geometry = lane_closure.Geometry(
-        indices, hidden, hidden, strong, capacity, closure.external_once[row],
-        closure.external_twice[row], None, frame.dead[row])
-    useful, _ = lane_closure._strong(words, jnp.bool_(True), strong, geometry)
-    unchanged = jnp.bool_(True)
-    for i in range(8):
-        unchanged &= (counted[i] & useful[i]) == words[i]
-    return unchanged
+    # Keep each physical card in its own lane. A known concealed card
+    # consumes a copy whether or not a clue also makes the card useful.
+    cards, valid = round_kernel._coordinates()
+    scope = owners.scope
+    hidden = valid & scope.hidden[row, cards]
+    words = owners.support[row, cards]
+    singleton = duplicates.singleton(words)
+    donors = jnp.where(hidden & singleton, words, 0)
+    once, twice, third = copy_limits(donors, three=True)
+    zero, one, two, three = capacity
+    exhausted = zero | (one & once) | (two & twice) | (three & third)
+    reduced = words & ~exhausted
+    changed = (reduced != words) & (reduced != 0)
+    last = zero | one | (two & once) | (three & twice)
+
+    # Useful cards count visible donors too. Only a hidden receiver can
+    # change the result of the settled-hand test.
+    strong = valid & (scope.cards[row, cards] >= 0) & scope.strong[row, cards]
+    promised = jnp.where(strong & singleton, words & ~scope.dead[row], 0)
+    present, repeated = copy_limits(promised)
+    denied = (present & ~promised) | repeated
+    changed |= strong & ((words & denied) != 0)
+    settled = union((hidden & changed).astype(jnp.uint32), 0) == 0
+
+    # A single direct pin can create another singleton only in a two-choice
+    # slot. These two masks let every later focus exclude its own pair.
+    pair = jax.lax.population_count(words.astype(jnp.int32)) == 2
+    any_pair, shared = copy_limits(jnp.where(hidden & pair, words, 0))
+    return settled, (any_pair, shared, last)
 
 
 def _qualify(owners, suppliers, row, targets, original):
@@ -276,7 +288,7 @@ def _retain(owners, closure, row, target):
 
 
 def _kernel(owners, suppliers, ledger, queue, laws, reserve, touches,
-            counts, closure, qualified, original, stable):
+            counts, closure, qualified, original, stable, pins):
     """Prepare the complete scheduling and supplier premises in one warp.
 
     Args:
@@ -292,6 +304,7 @@ def _kernel(owners, suppliers, ledger, queue, laws, reserve, touches,
         qualified: Final useful-supplier and visible-copy permissions.
         original: Conditional observer permissions before local conditioning.
         stable: Whether ordinary closure has already settled.
+        pins: Copy limits that every direct alternative can reuse.
     """
     # Use one actual hand and its current evidence for every original group.
     row = pl.program_id(0)
@@ -304,7 +317,9 @@ def _kernel(owners, suppliers, ledger, queue, laws, reserve, touches,
                             owned=scope.owned, dead=scope.dead, support=owners.support,
                             closure=limits)
     owned = scope.owned[row, queue.targets[row, jnp.arange(4)]]
-    settled = _settled(frame, row)
+    settled, bounds = _limits(owners, row, capacity)
+    for output, word in zip(pins, bounds, strict=True):
+        output[row] = word
     stable[row] = settled
     law, side = _schedule(frame, ledger, queue, row, owned, settled)
     for dest, values in zip((laws, reserve, touches), (law, *side), strict=True):
@@ -328,7 +343,8 @@ def _shapes(rows):
     flags = field(20, dtype=bool)
     proof = field(20, 2)
     qualified = words, flags, flags, proof, words, proof, words, proof
-    return (field(2),) * 3 + (field(dtype=jnp.int32), closure, qualified, words, field(dtype=bool))
+    fields = field(dtype=jnp.int32), closure, qualified, words, field(dtype=bool)
+    return (field(2),) * 3 + fields + ((field(),) * 3,)
 
 
 def plan(bank, geometry, owners, suppliers):
@@ -353,9 +369,9 @@ def plan(bank, geometry, owners, suppliers):
     run = pl.pallas_call(
         _kernel, out_shape=_shapes(rows), grid=(rows,), name="hsm_owner_plan",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
-    keep, reserve, touched, counts, limits, qualified, original, stable = run(
+    keep, reserve, touched, counts, limits, qualified, original, stable, pins = run(
         owners, suppliers, ledger, queue)
     limits = limits._replace(hidden=limits.valid, dead=owners.scope.dead)
     final = owners._replace(closure=limits, qualified=qualified, original=original,
                             settled=stable)
-    return final, keep, (reserve, touched), counts
+    return final, keep, (reserve, touched, pins), counts

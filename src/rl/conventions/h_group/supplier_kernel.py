@@ -464,6 +464,36 @@ def _group(frame, row, group, key, focus, duties):
     return jax.lax.fori_loop(0, count, visit, (membership, _empty((32,))))[1]
 
 
+def chronological(groups, count, visit, initial):
+    """Visit eligible clues from a compact pair of membership words.
+
+    Args:
+        groups: Lower and upper halves of an original observer chronology.
+        count: Number of selected groups.
+        visit: Per-group update taking the original ordinal and previous facts.
+        initial: Facts before the first clue.
+
+    Returns:
+        Facts after the final eligible original clue.
+    """
+    # A warp consumes its own two words in ascending order. Each iteration
+    # removes exactly one accepted group including at the word boundary.
+    def next_group(_, state):
+        """Read the first remaining supplier in its original position."""
+        # Count the bits below the lowest set bit without any look-up.
+        previous, low, high = state
+        first = low != 0
+        word = jnp.where(first, low, high)
+        lowest = word & (jnp.uint32(0) - word)
+        offset = jax.lax.population_count((lowest - jnp.uint32(1)).astype(jnp.int32))
+        index = offset | ((low == 0).astype(jnp.int32) << 5)
+        remaining = word ^ lowest
+        return (visit(index, previous), jnp.where(first, remaining, low),
+                jnp.where(first, high, remaining))
+    state = initial, *groups
+    return jax.lax.fori_loop(0, count, next_group, state)[0]
+
+
 def _collect(frame, agenda, row, donors):
     """Choose the original supplier evidence in chronological order.
 
@@ -496,23 +526,7 @@ def _collect(frame, agenda, row, donors):
 
     initial = _empty((32,))
     if agenda.starts is None:
-        # A complete owner program has its own two membership words. Clear
-        # the earliest original each time, just as in an ordered group list.
-        def next_group(_, state):
-            """Read the first remaining supplier in its original position."""
-            # Count the bits below the lowest set bit without any look-up.
-            previous, low, high = state
-            first = low != 0
-            word = jnp.where(first, low, high)
-            lowest = word & (jnp.uint32(0) - word)
-            offset = jax.lax.population_count((lowest - jnp.uint32(1)).astype(jnp.int32))
-            index = offset | ((low == 0).astype(jnp.int32) << 5)
-            remaining = word ^ lowest
-            return (visit(index, previous), jnp.where(first, remaining, low),
-                    jnp.where(first, high, remaining))
-
-        state = initial, *agenda.groups
-        return jax.lax.fori_loop(0, agenda.counts, next_group, state)[0]
+        return chronological(agenda.groups, agenda.counts, visit, initial)
 
     def listed(offset, previous):
         """Read the prepacked original for a standalone supplier program."""
