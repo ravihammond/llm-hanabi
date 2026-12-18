@@ -391,3 +391,20 @@ On separate draws, [response packets](l39ledpacket.csv) cost 17.319 ms,
 membership](l39physveto.csv) 17.001 ms. [Eight concealed slots](l39physhidden.csv)
 cut mapped results to 32.45 billion per turn but took 17.126 ms. All ten
 runs matched the original decisions, inactive rows and tracker digests.
+
+## Selecting duties after independent evidence
+
+On [the permission-vote source](l39votes.csv), the [Finesse observation
+queue](l39physvis.csv) took 16.425 ms overall, 16.937 ms across 39 full
+turns and 3,476 extra events per turn. On turn 40, the observed supplier
+calculation went from 197 to 141 microseconds and from 31 to 24 launches.
+The full tracked device difference averaged 13.531 ms, close to 13.566 ms
+in the earlier experiment. A repeat is needed to separate host effects.
+
+[Restricting the second supplier pass](l39active.csv) took 16.732 ms
+overall and 16.759 ms on 25 full turns. Extra events rose to 3,548 and
+mapped operations to 194,628. The mean alone does not justify adoption.
+[CUDA record selection](l39physcudaselect.csv) took 0.997 ms overall and
+0.981 ms over 31 full turns. All three jobs passed the independent checks.
+Job 9571455 ran out of its 32-minute allocation compiling the tracked
+matching experiment. It provided no gameplay timing.
