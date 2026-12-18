@@ -891,3 +891,27 @@ took 14.128 ms over 40 full turns. On the experimental shared-grant path,
 count thresholds in `l39rightcount` and projection in `l40portrights`
 gave 14.015 and 14.002 ms full. The projection reduced mapped output
 work to 15.55 billion logical elements but still used 3,333 extra events.
+
+### Direct preview reads and proof labels
+
+Job 9598047 combines direct preview reads with unsigned proof labels on the
+shared Prompt permission trial. Its three paired means were 13.451, 13.410
+and 13.468 ms. Across the first 34 fully active turns it added 13.668 ms.
+The independent experiment with the same preview reads and ranked observer
+addresses averaged 13.572 ms on those turns and 13.723 across its 45 full
+turns. The permission parent gave 13.877 ms over the same first 34 turns.
+Deals differ. A new draw with direct reads alone went from 13.736 to
+14.387 ms overall. We need repeats before assigning a gain to either change.
+
+The new overall minimum averaged 3,103 net events, 152,131 mapped HLO
+operations and 17.71 billion logical results. At unchanged cost the mean,
+peak latency turn and tightest per-turn allowances for 1 ms are about 231,
+241 and 208 events. The mean corresponds to 11,317 mapped operations or
+1.32 billion logical results. These are separate projections.
+
+The smaller cohort graph finally compiled and passed the independent
+comparison. Its mean was 13.910 ms, with 14.178 ms for the 50 full turns.
+Narrow histories, hidden pair reduction and earlier reader permissions
+all lost on their common 29 full turns, adding 14.376, 14.572 and 14.383 ms
+against 14.028 for the parent. Narrow histories reduced the turn 40
+projection attribution from 1,716 to 1,554 microseconds.
