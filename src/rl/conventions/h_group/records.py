@@ -8,7 +8,7 @@ import functools
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, prompt_waits, workers
+from . import hsm_types, prompt_waits, stage_words, storage, workers
 from .game_topology import Topology
 
 _UNUSED_RECORD_ID = 255
@@ -295,7 +295,10 @@ def insert(state, plan, actual_clue):
         bank.unresolved_focus_masks, unresolved)
     updates["belief_retired"] = write_observed(
         retired_beliefs, jnp.zeros_like(interpreted))
-    updates["play_routes"] = jax.tree.map(write_observed, old_routes, plan.play_routes)
+    incoming = plan.play_routes
+    if isinstance(old_routes, stage_words.Routes):
+        incoming = stage_words.pack(incoming)
+    updates["play_routes"] = jax.tree.map(write_observed, old_routes, incoming)
     updates["save_routes"] = jax.tree.map(write_observed, old_saves, plan.save_routes)
     updates["prompt_waits"] = jax.tree.map(
         write_observed, bank.prompt_waits, _incoming_waits(bank, plan))
@@ -317,15 +320,12 @@ def _incoming_waits(bank, plan):
     """
     # Native component premises can omit waits. They receive the same empty
     # packet as a clue with no independently established outside supplier.
-    if plan.prompt_waits is not None:
-        waits = plan.prompt_waits
-        if bank.prompt_waits.required_masks.dtype == jnp.uint16:
-            from . import storage
-            packed = storage.encode(plan.play_routes.stage_identity_masks, waits.required_masks)
-            return waits.replace(required_masks=packed)
-        return waits
-    return prompt_waits.empty(
-        plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
+    waits = plan.prompt_waits
+    if waits is None:
+        waits = prompt_waits.empty(plan.accepted.shape, bank.prompt_waits.source_proof.shape[-2])
+    if isinstance(bank.prompt_waits, storage.WaitLedger):
+        return storage.pack_waits(plan.play_routes.stage_identity_masks, waits)
+    return waits
 
 
 def reset(bank, reset_mask, topology):
@@ -342,8 +342,7 @@ def reset(bank, reset_mask, topology):
     # Every game starts with identical empty history. Broadcast one fresh bank
     # across the reset lanes and keep all continuing games together.
     fresh = empty(1, topology, bank.accepted.shape[-1])
-    if bank.prompt_waits.required_masks.dtype == jnp.uint16:
-        waits = fresh.prompt_waits
-        fresh = fresh.replace(prompt_waits=waits.replace(
-            required_masks=waits.required_masks.astype(jnp.uint16)))
+    fresh = fresh.replace(prompt_waits=_incoming_waits(bank, fresh))
+    if isinstance(bank.play_routes, stage_words.Routes):
+        fresh = fresh.replace(play_routes=stage_words.pack(fresh.play_routes))
     return workers.select_lanes(reset_mask, fresh, bank)

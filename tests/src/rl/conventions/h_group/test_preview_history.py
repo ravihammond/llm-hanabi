@@ -14,7 +14,7 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import clue_rules, knowledge, preview_history, records
-from rl.conventions.h_group import record_geometry, response_preview, storage, workers
+from rl.conventions.h_group import record_geometry, response_preview, stage_words, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
 
@@ -255,3 +255,41 @@ def test_sparse_touches_keep_chronology_and_original_witnesses(monkeypatch):
     np.testing.assert_array_equal(actual.raw[0, :2, 0], [1, 0])
     np.testing.assert_array_equal(actual.belief[0, :2, 0], [13, 12])
     np.testing.assert_array_equal(actual.dependencies[0, :2, 0, 1], [5, 2])
+
+
+@pytest.mark.jax
+def test_packed_play_updates_keep_original_windows_and_equivalence_labels():
+    """Round-trip the last physical card and a withdrawn five-slot response."""
+    # The fifth original is still a witness after the cursor passes it. It
+    # must also survive future writes to the neighboring status fields.
+    routes = records.empty_play_routes((2,))
+    cards = jnp.array([0, 31, 32, 48, 49], jnp.int8)
+    routes = routes.replace(
+        identities=routes.identities.at[0, 4].set(24),
+        record_ids=routes.record_ids.at[0, 4].set(4),
+        alive=routes.alive.at[0, 4].set(True),
+        evidence_allowed=routes.evidence_allowed.at[0, 4].set(True),
+        conditional=routes.conditional.at[0, 4, 3].set(True),
+        stage_roles=routes.stage_roles.at[0, 4, 3].set(3),
+        candidate_ids=routes.candidate_ids.at[0, 4, 3].set(cards),
+        candidate_enabled=routes.candidate_enabled.at[0, 4, 3].set(31),
+        stage_identity_masks=routes.stage_identity_masks.at[0, 4, 3].set(1 << 24))
+    packed = stage_words.pack(routes)
+    jax.tree.map(np.testing.assert_array_equal, packed.unpack(), routes)
+
+    # A public correction can change membership, completion and retirement.
+    # The original label and every untouched stage remain frozen throughout.
+    changes = dict(
+        alive=routes.alive.at[0, 4].set(False),
+        retired=routes.retired.at[0, 4].set(True),
+        cursor=routes.cursor.at[0, 4, 3].set(5),
+        fulfilled_by=routes.fulfilled_by.at[0, 4, 3].set(49),
+        candidate_enabled=routes.candidate_enabled.at[0, 4, 3].set(63),
+        done=routes.done.at[0, 4, 3].set(True),
+        stage_retired=routes.stage_retired.at[0, 4, 3].set(True))
+    expected = routes.replace(**changes)
+    changed = packed.replace(**changes)
+    jax.tree.map(np.testing.assert_array_equal, changed.unpack(), expected)
+    restored = changed.replace(fulfilled_by=routes.fulfilled_by, cursor=routes.cursor)
+    expected = expected.replace(fulfilled_by=routes.fulfilled_by, cursor=routes.cursor)
+    jax.tree.map(np.testing.assert_array_equal, restored.unpack(), expected)

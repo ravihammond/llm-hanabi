@@ -308,6 +308,10 @@ def _current_window(routes, first):
         return jnp.take_along_axis(
             field, first[..., None], -1, mode="promise_in_bounds")
 
+    # For a private training record, select its two stage words before reading
+    # response fields. Only one original window can explain the current move.
+    if hasattr(routes, "stages"):
+        return routes._replace(stages=read(routes.stages), originals=read(routes.originals))
     ids = jnp.take_along_axis(
         routes.candidate_ids, first[..., None, None], -2, mode="promise_in_bounds")
     return routes.replace(

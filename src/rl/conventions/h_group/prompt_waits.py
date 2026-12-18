@@ -8,7 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, provenance
+from . import hsm_types, provenance, storage
 
 ONES = sum(1 << (5 * color) for color in range(5))
 FIVES = ONES << 4
@@ -28,6 +28,64 @@ class WaitGeometry(NamedTuple):
     present: jax.Array
     source_masks: jax.Array
     source_proof: jax.Array
+
+
+class CurrentSources(NamedTuple):
+    """Hold eligible singleton witnesses in current hand order."""
+
+    masks: jax.Array
+
+
+def align_sources(waits, lookup, focus):
+    """Move original certificates to current hand positions once per clue.
+
+    Args:
+        waits: Frozen proofs and original supplier labels for one group.
+        lookup: One plus the current hand position of each original card.
+        focus: Original focus whose own evidence cannot supply this Prompt.
+
+    Returns:
+        Independent sources aligned with current support and all original readers.
+    """
+    # A reveal can remove an original supplier. Its replacement has a fresh
+    # stable ID and cannot inherit a witness, even in the same physical slot.
+    cards, masks, proof = storage.read_sources(waits)
+    index = lookup[jnp.maximum(cards, 0)]
+    dependent = provenance.intersects(proof, provenance.card_bits(focus))
+    valid = (cards >= 0) & (cards != focus) & (index > 0) & ~dependent
+    positions = jnp.where(valid, index - 1, cards.size)
+
+    # Each original can occupy just one current position. Preserve the whole
+    # original reader set separately, even for suppliers that have departed.
+    current = jnp.zeros_like(masks).at[positions].set(masks, mode="drop")
+    return CurrentSources(current), provenance.union(proof, axis=0)
+
+
+def _available_sources(sources, support, proof, focus, public_playable):
+    """Validate current evidence and the complete lower prefix of each colour.
+
+    Args:
+        sources: Singleton witnesses in the current support order.
+        support: Identities allowed by the current reader.
+        proof: Current reader dependencies in the same order.
+        focus: Stable ID that cannot supply its own proof.
+        public_playable: Next ranks on actual public stacks.
+
+    Returns:
+        All certified predecessor identities that are still unplayed.
+    """
+    # Only current support and proof can change across successive readings.
+    dependent = provenance.intersects(proof, provenance.card_bits(focus))
+    supplied = provenance.union(jnp.where(dependent, 0, sources.masks & support), -1)
+    played = played_mask(public_playable)
+
+    # Each five-bit colour has four possible predecessor ranks. Adding one
+    # clears its consecutive low ones and stops at its first missing rank.
+    # The unused Five absorbs the carry before it reaches another colour.
+    available = (supplied | played) & ~jnp.uint32(FIVES)
+    carry = available + jnp.uint32(ONES)
+    prefix = (available & ~carry) | (carry & jnp.uint32(FIVES))
+    return supplied & prefix & ~played
 
 
 def empty(prefix, card_count):
@@ -143,6 +201,8 @@ def allowed(geometry, support, proof, focus, public_playable):
     # Validate before conditioning the focus so the new clue cannot prove itself.
     if geometry is None:
         return jnp.uint32(0)
+    if isinstance(geometry, CurrentSources):
+        return _available_sources(geometry, support, proof, focus, public_playable)
     positions = geometry.positions
     masks = geometry.source_masks
     footprint = geometry.source_proof | proof[positions]

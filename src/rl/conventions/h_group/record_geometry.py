@@ -5,7 +5,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, prompt_waits, provenance, record_program, workers
+from . import hsm_types, prompt_waits, provenance, record_program, storage, workers
+from . import window_words
 
 
 FOCUS_FALLBACK_FLAG = 1 << 7
@@ -134,7 +135,7 @@ class GroupGeometry(NamedTuple):
         readings: Immutable identity tests shared across owners and rounds.
     """
 
-    routes: RouteGeometry
+    routes: RouteGeometry | window_words.Windows
     focus_position: jax.Array
     focus_public: jax.Array
     reader_bits: jax.Array
@@ -367,7 +368,7 @@ def _slot_geometry(routes, focus, revealed, lookup, candidate_limit):
 
 
 def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
-                  waits=None):
+                  waits=None, board=None):
     """Compile original membership and public facts without consulting domains.
 
     Args:
@@ -382,15 +383,19 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
         candidate_limit: Static execution width; generic callers retain all
             five originals.
         waits: Original outside supplier ledger, or no outside waits.
+        board: Shared position and reveal words for a packed five-player group.
 
     Returns:
         Compact positions, separate completion flags and full original reader
         sets.
     """
     # The GPU can fuse the five original slot reads and their bit operations.
-    prepare = _slot_geometry if workers.parallel_tiles() else _stage_geometry
-    positions, flags, readers, suppliers = prepare(
-        routes, focus, revealed, lookup, candidate_limit)
+    if board is not None:
+        windows, readers, suppliers = window_words.prepare(routes, focus, board)
+    else:
+        prepare = _slot_geometry if workers.parallel_tiles() else _stage_geometry
+        positions, flags, readers, suppliers = prepare(
+            routes, focus, revealed, lookup, candidate_limit)
     focus_position = jnp.where(
         focus >= 0, lookup[jnp.maximum(focus, 0)] - 1, -1
     ).astype(jnp.int8)
@@ -403,16 +408,23 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     focus_bits = provenance.card_bits(focus)
     prepared_waits = None
     wait_masks = None
-    if waits is not None:
+    if isinstance(waits, storage.WaitLedger):
+        # Only live source identities enter later support checks. All original
+        # dependencies remain available to chronology and reservation readers.
+        prepared_waits, proof = prompt_waits.align_sources(waits, lookup, focus)
+        wait_masks = storage.decode(routes.stage_identity_masks, waits.required_masks)
+        readers |= proof
+    elif waits is not None:
         prepared_waits = prompt_waits.prepare(waits, cards, lookup)
         wait_masks = waits.required_masks[..., :candidate_limit]
-        if wait_masks.dtype == jnp.uint16:
-            from . import storage
-            wait_masks = storage.decode(routes.stage_identity_masks, wait_masks)
         readers |= provenance.union(waits.source_proof, axis=0)
+    sources = None if waits is None else jnp.zeros(routes.alive.shape, jnp.uint32)
+    if board is not None:
+        prepared = window_words.Windows(windows, wait_masks, sources)
+    else:
+        prepared = RouteGeometry(positions, flags, wait_masks, sources)
     return GroupGeometry(
-        RouteGeometry(positions, flags, wait_masks,
-                      None if waits is None else jnp.zeros(routes.alive.shape, jnp.uint32)),
+        prepared,
         focus_position,
         public_word,
         readers | focus_bits,
@@ -568,6 +580,9 @@ def prepare(state, observer_ids):
         # The current stable-card lookup is shared by this observer's entire
         # bank.
         lookup = current_positions(cards[game])
+        board = None
+        if candidate_limit == 4 and hasattr(state.clues.play_routes, "originals"):
+            board = window_words.board(lookup, state.revealed_identities[game])
 
         def group(index):
             """Prepare one original clue group and its read-only operands.
@@ -594,6 +609,7 @@ def prepare(state, observer_ids):
                 lookup,
                 candidate_limit,
                 waits,
+                board,
             )
             return geometry._replace(program=record_program.prepare(routes))
 

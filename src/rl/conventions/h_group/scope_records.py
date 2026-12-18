@@ -17,7 +17,7 @@ from . import (
     support_lanes,
     support_rules,
 )
-from . import lane_compact, lane_stages, workers
+from . import lane_compact, lane_stages, owner_votes, workers
 
 
 class ScopeInputs(NamedTuple):
@@ -1022,15 +1022,12 @@ def _project_group(
             routes, saves, focus, scope.cards, support, local.domains,
             possible, local.certified, windows, scope.playable)
     else:
-        rows = role_projection._group_rows(
-            routes, saves, focus, scope.cards, local.domains, local.possible,
-            windows, scope.playable, target_indices, group_geometry)
-        extra_roles, extra_ready = role_projection._laws_from_rows(
-            rows[:2], scope.cards[targets] == focus, support[targets],
-            local.domains[:, targets], possible)
+        extra_roles, extra_ready, replies, candidates, stage = owner_votes.laws(
+            routes, saves, focus, scope, support, local, possible, windows,
+            target_indices, group_geometry)
         if include_guarantees:
             word, evidence = role_projection._group_guarantee(
-                routes, saves, focus, possible, rows[2], qualified, scope, group_geometry)
+                routes, saves, focus, possible, candidates, qualified, scope, group_geometry)
             certificate = word, evidence, accepted & (routes.alive.any() | saves.alive.any())
     condition_operation = (role_projection.group_condition_words if diagnostics
                            else role_projection.group_conditions)
@@ -1038,12 +1035,12 @@ def _project_group(
         routes, saves, focus, scope.cards, support, local.domains, possible,
         windows, scope.dead, **({} if diagnostics else {
             "target_indices": target_indices, "geometry": group_geometry,
-            "candidate_rows": rows[2]}))
+            "candidate_rows": candidates}))
     roles = extra_roles, extra_ready, extra_conditions
     if include_receivers:
         focus_plays = role_projection.focus_play_facts(
-            routes, saves, rows[1], scope.cards[targets] == focus,
-            local.domains[:, targets], local.possible, scope.playable, rows[3])
+            routes, saves, replies, scope.cards[targets] == focus,
+            local.domains[:, targets], local.possible, scope.playable, stage)
         receiver = focus_plays, local.possible, accepted
     return roles, scope.cards[targets] == focus, certificate, receiver
 

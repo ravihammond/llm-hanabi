@@ -157,6 +157,15 @@ class PlayProgram(NamedTuple):
         return (self.window_words >> jnp.uint16(8)).astype(jnp.uint8)
 
 
+def lane_labels(routes):
+    """Share each alternative's identity and permissions across readers."""
+    # Cast through uint8 to keep the exact -1 padding byte.
+    lane = routes.identities.astype(jnp.uint8).astype(jnp.uint16)
+    lane |= routes.alive.astype(jnp.uint16) << jnp.uint16(8)
+    lane |= routes.retired.astype(jnp.uint16) << jnp.uint16(9)
+    return lane | (routes.evidence_allowed.astype(jnp.uint16) << jnp.uint16(10))
+
+
 def prepare(routes):
     """Pack unchanged route fields once for repeated numerical scope readers.
 
@@ -167,12 +176,11 @@ def prepare(routes):
     Returns:
         Packed operands with the same original lane and stage axes.
     """
-    # Original identity fields are signed bytes; casting through uint8 preserves
-    # every bit, including the -1 padding value, before wider flag packing.
-    lane = routes.identities.astype(jnp.uint8).astype(jnp.uint16)
-    lane |= routes.alive.astype(jnp.uint16) << jnp.uint16(8)
-    lane |= routes.retired.astype(jnp.uint16) << jnp.uint16(9)
-    lane |= routes.evidence_allowed.astype(jnp.uint16) << jnp.uint16(10)
+    # Five-player training already retains the numerical stage program. Its
+    # current positions and original memberships are in the shared geometry.
+    if hasattr(routes, "lane_words"):
+        return routes._replace(originals=None)
+    lane = lane_labels(routes)
     stage = routes.stage_roles.astype(jnp.uint16)
     stage |= routes.conditional.astype(jnp.uint16) << jnp.uint16(8)
     stage |= routes.done.astype(jnp.uint16) << jnp.uint16(9)

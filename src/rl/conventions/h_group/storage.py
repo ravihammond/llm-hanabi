@@ -4,7 +4,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types
+from . import hsm_types, stage_words
 
 # At most 8 + 29 tokens were available before the thirtieth draw.
 # With d more removals during the final five moves, there can be at
@@ -65,6 +65,66 @@ def decode(masks, words):
     return result
 
 
+@struct.dataclass
+class WaitLedger:
+    """Retain a supplier and its complete evidence in two words per slot.
+
+    Attributes:
+        source_proof: Fifty reader bits, six card bits and five identity bits.
+        required_masks: Up to four ordered Prompt attempts in each stage.
+    """
+
+    source_proof: jax.Array
+    required_masks: jax.Array
+
+
+def pack_waits(stages, waits):
+    """Store a newly admitted five-player Prompt without three parallel tables.
+
+    Args:
+        stages: Frozen singleton prerequisites for this clue.
+        waits: Ordered attempts and independently certified outside helpers.
+
+    Returns:
+        Original source proof pairs with card and identity labels in spare bits.
+    """
+    # A visible card has its actual identity. A hidden helper needs a witnessed
+    # singleton. Encoding both labels from one leaves zero for an empty slot.
+    card = (waits.card_ids + 1).astype(jnp.uint32)
+    identity = jnp.uint32(32) - jax.lax.clz(waits.source_masks)
+    high = waits.source_proof[..., 1] | (card << 18) | (identity << 24)
+    proof = jnp.stack((waits.source_proof[..., 0], high), axis=-1)
+
+    # A Prompt's original candidates come from one four-card hand. Only a
+    # Prompt can wait on another colour, so the fifth column is always zero.
+    return WaitLedger(proof, encode(stages, waits.required_masks[..., :4]))
+
+
+def read_sources(waits):
+    """Recover the original labels while excluding them from reader evidence.
+
+    Args:
+        waits: Private five-player supplier ledger for one or more groups.
+
+    Returns:
+        Stable card IDs, witnessed identity words and original reader pairs.
+    """
+    # Empty labels produce a card ID of minus one and an empty identity word.
+    high = waits.source_proof[..., 1]
+    card = ((high >> 18) & 63).astype(jnp.int8) - 1
+    identity = (jnp.uint32(1) << (high >> 24)) >> 1
+    readers = jnp.stack((waits.source_proof[..., 0], high & ((1 << 18) - 1)), -1)
+    return card, identity, readers
+
+
+def unpack_waits(stages, waits):
+    """Restore every public supplier field, including the unused fifth attempt."""
+    # Readers outside the compact training bank see ordinary canonical arrays.
+    required = decode(stages, waits.required_masks)
+    required = jnp.concatenate((required, jnp.zeros_like(required[..., :1])), -1)
+    return hsm_types.PromptWaits(*read_sources(waits), required)
+
+
 @jax.jit
 def publish(tracker):
     """Reconstruct the full ordinary tracker without leaking the storage format.
@@ -82,9 +142,9 @@ def publish(tracker):
     bank = tracker.clues
     if bank.accepted.shape[-1] == hsm_types.MAX_CLUES:
         return tracker
-    waits = bank.prompt_waits
-    words = decode(bank.play_routes.stage_identity_masks, waits.required_masks)
-    bank = bank.replace(prompt_waits=waits.replace(required_masks=words))
+    bank = bank.replace(play_routes=bank.play_routes.unpack())
+    waits = unpack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
+    bank = bank.replace(prompt_waits=waits)
     empty = records.empty(bank.count.shape[0], Topology.standard(5))
 
     def extend(value, padding):
@@ -98,19 +158,20 @@ def publish(tracker):
 
     return tracker.replace(clues=jax.tree.map(extend, bank, empty))
 
+
 def trim(tracker):
     """Keep all possible records from a fresh five-player training deal."""
     # Discards and successful fives share the same single-token allowance.
     def live(value):
         """Leave scalar clue counts separate from the two kinds of rows."""
+        # The shared and observer-specific tables have different clue axes.
         if value.ndim == 1:
             return value
         return value[:, :GROUPS] if value.shape[1] == 64 else value[:, :, :GROUPS]
 
     bank = jax.tree.map(live, tracker.clues)
-    waits = bank.prompt_waits
-    packed = encode(bank.play_routes.stage_identity_masks, waits.required_masks)
-    bank = bank.replace(prompt_waits=waits.replace(required_masks=packed))
+    waits = pack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
+    bank = bank.replace(play_routes=stage_words.pack(bank.play_routes), prompt_waits=waits)
     return tracker.replace(clues=bank)
 
 

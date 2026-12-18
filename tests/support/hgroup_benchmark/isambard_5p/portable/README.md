@@ -75,3 +75,40 @@ can change the cost of an event.
 The separate [CUDA trial](native47frozen.csv) added 1.011 ms overall and
 0.989 ms on fully live turns. Its implementation and timing are excluded
 from the portable JAX result.
+
+## Packed response windows
+
+[window48](window48.csv) completed 54,267 live moves in 57 turns on job
+9561453. Plain play took 0.106950 seconds and tracked play took 1.158591
+seconds. The added mean was **18.450 ms**, with three trial means of
+18.456, 18.423 and 18.470 ms. Its 48 fully live turns averaged 18.869 ms
+and the largest three-pair turn mean was 23.930 ms. These are measurements
+of one deal set and the target remains open.
+
+The original stage identities, membership, cursor, withdrawal and public
+responses fit alongside the lane labels and five original IDs. Each group
+looks up both current hand positions and revealed identities by stable ID.
+Four current positions and their response flags fit in a single 32-bit word.
+The fifth original still participates in reader evidence and public answers.
+Owner votes separate the channels for Play, Prompt and Finesse. Preparing the
+full public tracker recovers all original record fields and padding.
+
+The later [sparse48](sparse48.csv) check of the sparse unary approach measured
+20.275 ms. A [profile of the saved version](saved48-events.csv) measured
+4,800 extra events per turn on average and 6,671 at peak. Its wall delta was
+21.709 ms. The corresponding 1 ms estimates are 221 events on average and
+195 at the slowest turn.
+
+The [combined projection profile](merged48-events.csv) on job 9561205
+measured 5,037 extra events per turn on average and 8,259 at peak. Its
+22.746 ms wall delta implies about 221 events per millisecond. The turn 40
+trace attributed 10.54 ms of device work to the dense projection branch.
+The original compact branch can handle up to 12 contributing groups per
+owner and at most 25/32 as many total groups as owner rows, rounded up.
+Exceeding either bound moves every owner to the full walk. The trace
+identified the branch but did not distinguish which limit triggered it.
+
+Job 9561264 lost its Slurm allocation at step launch. Job 9561594 stopped
+during staging because a local Python cache directory accompanied the
+manifest files. Each retry received a new reservation. Neither failed job
+contributed a timing.
