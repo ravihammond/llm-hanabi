@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, hsm_types, literal, provenance, record_geometry
-from . import response_width, workers
+from . import anchor_slots, response_width, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -1188,5 +1188,7 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
     # a new supplier merely because another candidate departs after this point.
     exhausted |= ((routes.identity_masks & dead[:, None, None, None]) != 0)[..., None]
     updated = routes.replace(stage_retired=routes.stage_retired | exhausted)
+    if hasattr(updated, "frame"):
+        updated = anchor_slots.move(updated, event)
 
     return state.replace(clues=bank.replace(play_routes=updated, save_routes=saves))

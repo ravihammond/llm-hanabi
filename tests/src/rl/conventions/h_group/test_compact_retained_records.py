@@ -5,12 +5,41 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import HSM, lifecycle, records
+from rl.conventions.h_group import HSM, anchor_slots, hsm_types, lifecycle, records, stage_words
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group.scenario_support import (
     Scenario, arranged_authority,
 )
 from tests.src.rl.conventions.h_group.record_support import prepared_state
+
+
+@pytest.mark.jax
+def test_original_positions_follow_removals_and_freeze_inactive_games():
+    """Keep original evidence after a shift and distinguish matching reveals."""
+    # The first two games lose Bob's second card. The third game stays frozen.
+    # A fifth candidate already left the board with a matching public reveal.
+    state = prepared_state(5, 3)
+    state = state.replace(revealed_identities=state.revealed_identities.at[:, 49].set(10))
+    original = records.empty_play_routes((3, 1, 1))
+    ids = jnp.asarray([5, 6, 7, 8, 49], jnp.int8)
+    original = original.replace(
+        candidate_ids=jnp.broadcast_to(ids, original.candidate_ids.shape),
+        stage_identity_masks=jnp.full_like(original.stage_identity_masks, 1 << 10))
+    routes = anchor_slots.locate(stage_words.pack(original), state)
+    event = hsm_types.PublicCardEvent(
+        actor=jnp.ones(3, jnp.int32), slot=jnp.ones(3, jnp.int32),
+        card_id=jnp.array([5, 5, -1]), identity=jnp.array([10, 11, -1]),
+        drawn_card_id=jnp.array([20, -1, -1]), active=jnp.array([True, True, False]),
+        successful=jnp.zeros(3, jnp.bool_))
+
+    # Later originals move one position. Neither Cathy's first slot nor the
+    # earlier reveal can be consumed by Bob's replacement.
+    moved = jax.jit(anchor_slots.move)(routes, event)
+    shifts = 6 * jnp.arange(5, dtype=jnp.uint32)
+    positions = (moved.frame[:, 0, 0, 0, 0, None] >> shifts) & 31
+    np.testing.assert_array_equal(positions, [
+        [31, 6, 7, 9, 31], [0, 6, 7, 9, 31], [6, 7, 8, 9, 31]])
+    np.testing.assert_array_equal(moved.candidate_ids, original.candidate_ids)
 
 
 @pytest.mark.jax

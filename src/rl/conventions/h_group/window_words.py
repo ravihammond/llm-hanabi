@@ -87,9 +87,17 @@ def prepare(routes, focus, public):
     for slot in range(hsm_types.MAX_CANDIDATES):
         card = (routes.originals >> (6 * slot)) & 63
         member = (card != 0) & ((enabled & (1 << slot)) != 0)
-        entry = public[card]
-        if slot < 4:
+        if routes.frame is None:
+            entry = public[card]
             position = entry & 31
+            revealed = ((entry >> 5) == required) & (required > 0)
+        else:
+            # One immutable window supplies the original position and any
+            # matching reveal without rebuilding a stable ID lookup table.
+            stored = (routes.frame >> (6 * slot)) & 31
+            revealed = stored == 31
+            position = jnp.where(revealed, 0, stored)
+        if slot < 4:
             words |= (jnp.maximum(position, 1) - 1) << (5 * slot)
             words |= (member & (position > 0)).astype(jnp.uint32) << (20 + slot)
 
@@ -97,7 +105,7 @@ def prepare(routes, focus, public):
         # manufacture an original answer. Keep both decisions until the end.
         answered |= member & (card == answer)
         fallback |= member & (card == original_focus)
-        matching |= member & ((entry >> 5) == required) & (required > 0)
+        matching |= member & revealed
         bit = jnp.uint32(1) << ((card - 1) & 31)
         low |= jnp.where(member & (card <= 32), bit, 0)
         high |= jnp.where(member & (card > 32), bit, 0)

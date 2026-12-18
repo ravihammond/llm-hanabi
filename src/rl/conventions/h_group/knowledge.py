@@ -666,9 +666,10 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
     # An observer at a fixed point no longer needs to walk the clue history.
     # The caller keeps the previous state of every such observer intact.
     support, proof, sources, simplified = current
+    revisit = True
     if scope_wave.enabled(bank, geometry):
-        words, evidence, candidate = scope_wave.advance(
-            support, proof, inputs, bank, games, observers, geometry, active=active)
+        words, evidence, candidate, revisit = scope_wave.advance(
+            support, proof, inputs, bank, games, observers, geometry, active=active, progress=True)
     elif active is None:
         words, evidence, candidate = map_scopes(
             scope_records.advance, support, proof, inputs, bank, games, observers, geometry)
@@ -677,8 +678,9 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
         words, evidence, candidate = observer_scopes.advance_needed(
             map_scopes, active, support, proof, inputs, bank, games, observers, geometry)
     chosen = clue_sources.choose(sources, candidate, require_same=False)
-    return scope_recovery.stage(
+    updated = scope_recovery.stage(
         words, evidence, chosen, inputs, simplified, physical)
+    return updated, (updated[0] != support).any(-1) & revisit & ~updated[3]
 
 
 def _import_stage(current, own_index, same, owned, imports, ordinary_sources):
@@ -983,10 +985,10 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     active = jnp.ones_like(initial[3]) if needed is None else needed
     live = active[own_index]
     own_bank = bank.replace(accepted=bank.accepted & live[..., None])
-    first = _advance_scopes(select_inputs(initial, own_index), own_inputs, own_bank,
+    first, revisit = _advance_scopes(select_inputs(initial, own_index), own_inputs, own_bank,
         games[own_index], observers[own_index], physical_valid, geometry)
     first = workers.select_lanes(live, first, select_inputs(initial, own_index))
-    changed = live & ~first[3] & (first[0] != support[own_index]).any(-1)
+    changed = live & revisit
     expanded = select_inputs(first, (slice(None), slice(None), None))
     started = workers.select_lanes(same, expanded, initial)
     active = jnp.where(same, changed[..., None], active)
@@ -1010,10 +1012,9 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
             # Every owner reads the same frozen SELF result. A change to
             # an observer keeps all of its pending imports alive next round.
             incoming = _import_stage(current, own_index, same, own_inputs.owned, imports, counts)
-            updated = _advance_scopes(incoming, inputs, bank, games, observers,
+            updated, changed = _advance_scopes(incoming, inputs, bank, games, observers,
                                       physical_valid, geometry, advance)
             updated = workers.select_lanes(advance, updated, current)
-            changed = ~updated[3] & (updated[0] != incoming[0]).any(-1)
             again = changed | (~same & active[own_index][..., None])
             return updated, advance & again
 

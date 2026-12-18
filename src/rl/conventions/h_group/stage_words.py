@@ -26,11 +26,13 @@ class Routes(NamedTuple):
         lane_words: Prepared identity and evidence bits with equivalence labels.
         stages: Rank, role and all current response progress in one uint32.
         originals: Five stable IDs, omitted for numerical readers with geometry.
+        frame: Current positions and prior matching reveals, indexed like stages.
     """
 
     lane_words: jax.Array
     stages: jax.Array
     originals: jax.Array | None
+    frame: jax.Array | None = None
 
     # The ordinary numerical reader already defines these exact lane fields.
     identities = record_program.PlayProgram.identities

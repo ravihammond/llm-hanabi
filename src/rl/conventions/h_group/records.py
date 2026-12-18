@@ -8,6 +8,8 @@ import functools
 import jax
 import jax.numpy as jnp
 
+from . import anchor_slots
+
 from . import hsm_types, prompt_waits, stage_words, storage, workers
 from .game_topology import Topology
 
@@ -298,6 +300,8 @@ def insert(state, plan, actual_clue):
     incoming = plan.play_routes
     if isinstance(old_routes, stage_words.Routes):
         incoming = stage_words.pack(incoming)
+        if old_routes.frame is not None:
+            incoming = anchor_slots.locate(incoming, state)
     updates["play_routes"] = jax.tree.map(write_observed, old_routes, incoming)
     updates["save_routes"] = jax.tree.map(write_observed, old_saves, plan.save_routes)
     updates["prompt_waits"] = jax.tree.map(
@@ -344,5 +348,9 @@ def reset(bank, reset_mask, topology):
     fresh = empty(1, topology, bank.accepted.shape[-1])
     fresh = fresh.replace(prompt_waits=_incoming_waits(bank, fresh))
     if isinstance(bank.play_routes, stage_words.Routes):
-        fresh = fresh.replace(play_routes=stage_words.pack(fresh.play_routes))
+        routes = stage_words.pack(fresh.play_routes)
+        if bank.play_routes.frame is not None:
+            # Empty candidates borrow physical position zero on a fresh deal.
+            routes = routes._replace(frame=jnp.full_like(routes.stages, 0x1041041))
+        fresh = fresh.replace(play_routes=routes)
     return workers.select_lanes(reset_mask, fresh, bank)

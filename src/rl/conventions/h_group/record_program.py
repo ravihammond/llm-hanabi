@@ -179,7 +179,7 @@ def prepare(routes):
     # Five-player training already retains the numerical stage program. Its
     # current positions and original memberships are in the shared geometry.
     if hasattr(routes, "lane_words"):
-        return routes._replace(originals=None)
+        return routes._replace(originals=None, frame=None)
     lane = lane_labels(routes)
     stage = routes.stage_roles.astype(jnp.uint16)
     stage |= routes.conditional.astype(jnp.uint16) << jnp.uint16(8)

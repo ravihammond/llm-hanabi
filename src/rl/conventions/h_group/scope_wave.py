@@ -95,7 +95,11 @@ def _plan(bank, geometry, counted, support, proof, scope, game, observer, active
     mixed = scope.strong & duplicates.singleton(live) & ((support & scope.dead) != 0)
     targets = scope.strong & (live != 0) & ~duplicates.singleton(live)
     keep, _ = scope_records.group_order(facts.count, potential & active & needs)
-    return reader, order, keep, active & (needs | (mixed.any() & targets.any()))
+    # Visible singleton conflicts end in a withdrawal. Avoid making any
+    # stability assertion for such rows, even in physically invalid games.
+    occupied = jnp.all((scope.cards < 0) | (support != 0))
+    selected = active & (needs | (mixed.any() & targets.any()))
+    return (reader, order, keep, selected), settled & occupied
 
 
 def _join(bank, geometry, reader, order):
@@ -312,7 +316,7 @@ def _dense(bank, geometry, readers):
 
 
 def advance(support, proof, inputs, bank, games, observers, geometry, *,
-            counted=False, active=None):
+            counted=False, active=None, progress=False):
     """Choose one complete deduction layout for all physical games together.
 
     Args:
@@ -325,6 +329,7 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
         geometry: Prepared positions and original group permissions.
         counted: Whether a conditioning step already ran the count sweep.
         active: Optional owner mask from the pipelined SELF and foreign rounds.
+        progress: Also report whether another pass can produce new evidence.
 
     Returns:
         Support, proof and new supplier sources in the original layout.
@@ -336,7 +341,7 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
     fields = support, proof, inputs, games, observers, active
     flat = jax.tree.map(lambda value: value.reshape((-1,) + value.shape[len(shape):]), fields)
     prepare = partial(_plan, bank, geometry, counted)
-    plan = jax.vmap(prepare)(*flat)
+    plan, stable = jax.vmap(prepare)(*flat)
     readers, _, keep, selected = plan
     counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
     # Reserve a third of the owner rows and a fifth as many group rows.
@@ -350,4 +355,12 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
     # batch uses the complete walk once, keeping its original shape and order.
     compact = partial(_pack, bank, geometry, plan, counts, width, capacity)
     result = jax.lax.cond(fits, compact, partial(_dense, bank, geometry, readers))
+    # A pure count change may already be closed. If the later walks
+    # returned the same words and evidence they received, another walk
+    # can only offer the same certificates. The caller still imports
+    # each newer SELF result before retiring a dependent owner.
+    if progress:
+        unchanged = (result[0] == readers.support).all(-1)
+        unchanged &= (result[1] == readers.proof).all((-1, -2))
+        result = (*result, ~(stable & unchanged))
     return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)

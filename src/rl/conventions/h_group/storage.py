@@ -4,6 +4,8 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
+from . import anchor_slots
+
 from . import hsm_types, stage_words
 
 # At most 8 + 29 tokens were available before the thirtieth draw.
@@ -171,7 +173,8 @@ def trim(tracker):
 
     bank = jax.tree.map(live, tracker.clues)
     waits = pack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
-    bank = bank.replace(play_routes=stage_words.pack(bank.play_routes), prompt_waits=waits)
+    routes = anchor_slots.locate(stage_words.pack(bank.play_routes), tracker)
+    bank = bank.replace(play_routes=routes, prompt_waits=waits)
     return tracker.replace(clues=bank)
 
 
