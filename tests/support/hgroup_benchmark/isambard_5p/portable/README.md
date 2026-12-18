@@ -848,3 +848,27 @@ were 2,495,592,104 warp and 70,181,093,470 thread instructions. At this
 turn's mix, 1 ms corresponds to about 176 million and 4.95 billion.
 Of the 3,153 additional stream events, 2,911 mapped to 166,850 compiler
 operations with 22.986 billion logical results.
+
+### Ordered histories and fresh repeats
+
+The four-record owner layout in `l40portquarters` used one prefix count
+and a separate pool for longer histories. Job 9597770 checked 54,265 actions
+across 60 turns. The three pairs added 13.542, 13.437 and 13.482 ms.
+The 43 full turns averaged 13.931 ms, with a whole-game mean of 13.487 ms.
+Its direct parent `l40portallmix` measured 13.635 overall and 13.953 full.
+The parent repeated at 13.572 and 13.929 in `l40portallrep`. The indistinguishable
+full costs and differing game lengths make the short layout's benefit uncertain.
+The newer layout averaged 3,272 extra events with 3,013 mapped to executable
+bodies. Each mapped event represented 55.57 array operations. At this mix,
+1 ms allows roughly 243 events, 12,415 mapped operations or 1.19 billion
+logical results. The event budgets on the slowest turn and the most expensive
+mix were 254 and 218 respectively.
+
+The projection change in `l40portlimited` took 13.795 ms over 29 full turns,
+compared to 14.043 and 13.958 on the same turn numbers in the two supplier
+trials. It reduced the turn 40 projection from 2,106 to 1,722 µs but added
+events elsewhere. `l39limitcount` regressed to 14.394 ms full. The separate
+permission repeat `l39rightsrep` had just 16 full turns and measured 13.895 ms
+overall. Its turns 2–40 averaged 14.297 ms compared to 13.911 in
+`l40dedrights` and 14.900 in their parent. Pallas `pallasl40answer` used
+341 extra events and increased the turn 40 response commit to 77 µs.
