@@ -4,7 +4,10 @@ The target is below 1 ms for the extra time spent on one turn across 1,024
 simultaneous games. Each sample is a complete tracked production call minus
 the corresponding plain call. There is no division by the number of games.
 
-## Workload
+The [fresh-deal portable trials](portable/README.md) continue this investigation.
+They use a separately reserved set of games for every job.
+
+## Historical workload
 
 On 17–18 December 2026 each job ran on one NVIDIA GH200 with JAX 0.4.33.
 The direct MaxEnt IPPO configuration used five players, 1,024 environments,

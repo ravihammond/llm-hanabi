@@ -31,6 +31,8 @@ class PreviewHistory(NamedTuple):
         stages: Each observer's own hand after each of the four SELF rounds.
         feasible: Original semantic feasibility by observer and owner.
         simplified: Original withdrawals before final cohort simplification.
+        base: Original chronological facts after the exact response.
+        counts: Ordinary SELF certificates before the first deduction round.
     """
 
     giver: jax.Array
@@ -41,6 +43,8 @@ class PreviewHistory(NamedTuple):
     stages: _Hand
     feasible: jax.Array
     simplified: jax.Array
+    base: object
+    counts: clue_sources.SourceProofs
 
 
 def _empty_hand(shape):
@@ -72,13 +76,20 @@ def empty(batch, players, hand):
     """
     # The first preview takes the existing ordinary path. Later captures have
     # identical shapes, so the training carry needs no change of structure.
+    from . import knowledge
+
     scopes = (batch, players, players)
+    words = jnp.zeros((batch, players, players * hand), jnp.uint32)
+    evidence = jnp.zeros(words.shape + (2,), jnp.uint32)
+    base = knowledge.BaseFacts(words, words, words, words != 0, evidence,
+                               jnp.zeros((batch, players), bool))
     return PreviewHistory(
         jnp.full(batch, -1, jnp.int32), jnp.zeros(batch, bool),
         jnp.zeros(scopes + (hand,), jnp.uint32),
         jnp.zeros(scopes + (hand, 2), jnp.uint32),
         _empty_hand((batch, players, hand)), _empty_hand((batch, players, 4, hand)),
-        jnp.zeros(scopes, bool), jnp.zeros(scopes, bool))
+        jnp.zeros(scopes, bool), jnp.zeros(scopes, bool), base,
+        knowledge.empty_sources(words.shape))
 
 
 def _indices(observers, giver, players, hand):
@@ -139,7 +150,7 @@ def capture(context, giver):
         giver, jnp.all(context.physical.feasible, -1),
         context.support[owned], context.dependencies[owned],
         jax.tree.map(read_giver, final), jax.tree.map(read_stage, history),
-        context.feasible, context.simplified)
+        context.feasible, context.simplified, context.base, context.self_count_sources)
 
 
 def _restore(snapshot, data, giver):
@@ -182,8 +193,9 @@ def _restore(snapshot, data, giver):
     words = inputs.ground.at[owned].set(snapshot.support)
     proof = inputs.original_dependencies.at[owned].set(snapshot.dependencies)
     history = jax.tree.map(restore_stage, snapshot.stages)
-    own, _ = knowledge.scope_indices(observers, players)
-    counts = knowledge.self_count_sources(knowledge.select_inputs(inputs, own))
+    # Use the ordinary certificates computed before this exact response's
+    # deduction rounds. The refresh below replaces every stale row in full.
+    counts = snapshot.counts
     return knowledge.PreparedContext(
         physical, base, inputs, words.at[concealed].set(hidden.support),
         proof.at[concealed].set(hidden.dependencies),
@@ -270,3 +282,23 @@ def refresh(snapshot, acting, changes, data, derive):
 
     # A busier turn takes one full-width pass, with no partial second wave.
     return jax.lax.cond(affected.sum() <= width, sparse, lambda: derive(*data))
+
+
+def premises(snapshot, acting, changes, calculate):
+    """Reuse original facts only when every requested preview is current.
+
+    Args:
+        snapshot: Saved facts for these exact committed or passed histories.
+        acting: Players asking about this boundary.
+        changes: Remaining affected observers and active games.
+        calculate: Ordinary chronological calculation for a cold or stale turn.
+
+    Returns:
+        The facts preceding owner-specific physical and semantic deductions.
+    """
+    # Reuse needs the same actor and the full response. A missed cursor or
+    # newly withdrawn meaning can change even the earliest surviving touch.
+    changed, requested = changes
+    paired = snapshot.giver == jnp.argmax(acting, -1)
+    stale = ~snapshot.valid | ~paired | changed.any(-1)
+    return jax.lax.cond((stale & requested).any(), calculate, lambda: snapshot.base)

@@ -1,0 +1,77 @@
+# Five-player HSM on fresh Isambard deals
+
+The target is **less than 1 ms of added wall time per turn** with all 1,024
+games scheduled together. Only portable JAX qualifies. Each run uses one GH200,
+the [production MaxEnt IPPO policy](../README.md) and the same policy weights
+for both conditions. The reward remains the ordinary Hanabi reward.
+
+## How to read the results
+
+[summary.csv](summary.csv) has one row per allocation, including failures.
+Each successful row links by name to a turn CSV such as [sparse47.csv](sparse47.csv).
+Each turn gives the active count, the plain and tracked means and their
+difference in seconds, then the same three fields for each paired trial.
+
+* Each job reserves its own randomly chosen block of 1,024 consecutive,
+  non-overlapping seeds. The first seed is in the summary. Deals and sampling
+  keys match within a job. Differences across jobs include variation in deals.
+* Initialisation, compilation, first execution and a complete rehearsal precede
+  timing. Three synchronised pairs alternate which condition runs first.
+  Every turn includes the production step. Finished games retain their state
+  and the scheduled width stays at 1,024 until the last game finishes.
+* Totals average the three complete runs. The added mean divides the difference
+  of totals by turns. The full mean selects turns starting with 1,024 active
+  games. The peak is the largest three-pair turn mean. Trial bounds refer to
+  the smallest and largest whole-game means across the three pairs.
+* Matched rows agree with a separate replay of the original rules on that job's
+  exact deals. Checks cover actions, legality, rewards, outcomes, scores, HSM
+  feedback and the 67 public tracker leaves at every turn, including padding.
+  The two SHA-256 values identify the input checksum manifest and the file
+  of ordered per-turn tracker digests. The reference uses the scheduling
+  changes needed for this batch size.
+* JAX trials use ordinary CPU-compatible operations. Compiled production steps
+  are checked for Pallas, explicit Triton kernel calls, FFI and CPU callbacks.
+  CUDA entries track the independent side experiment. The older Pallas
+  measurement in the parent directory also uses a separate implementation.
+
+## Original clues and repeated deductions
+
+The fresh baseline [portable46](portable46.csv) added 20.597 ms per turn.
+[forty46](forty46.csv) reduced the retained training ledger to 40 slots and
+added 21.678 ms. The original public state still exposes 64 slots. With five
+players the last draw follows 30 removals. Before that draw there can be at
+most 8 + 29 clues. If the last five moves include d removals, at most
+37 + 5 − d clues fit in the turn sequence and at most 8 + 30 + d can be
+funded. Their smaller bound peaks at 40. Other configurations retain the
+ordinary layout.
+
+The [history audit](profile47-history.csv) records each turn of job 9559481.
+There were on average 9,927 stored records across the batch and 488 pending
+game and clue pairs after combining observers. The most in any game were 23
+stored and six pending. Pending counts bound response work only. Earlier
+records can still supply restrictions, witnesses or reservations.
+
+[sparse47](sparse47.csv) visits original touches in order for each card and
+reuses the previous unary facts and count certificates when the preview is
+current. It added 19.478 ms over 58 turns, including 47 fully live turns
+averaging 19.886 ms. Trial means ranged from 19.400 to 19.520 ms. The tracker
+added 1.130 seconds to 0.109 seconds of plain play. The two failed matching
+experiments, links47 and joined47, exhausted memory during compilation.
+
+## Device work and wall time
+
+The [profile47 stream trace](profile47-events.csv) covers the 40-slot version
+in an untimed replay. Subtraction gives 5,061 extra events per turn on average
+and 8,048 at peak. Extra event durations sum to 18.563 ms on average and
+34.113 ms at peak. Synchronised wall time increased by 22.545 ms on average.
+
+At that measured cost per event, 1 ms would allow about 224 extra events
+on average and 214 on the slowest wall turn. These estimates divide extra
+events by the corresponding wall delta in milliseconds. Using summed device
+durations instead gives 273 on average and 211 on the most expensive turn
+per event. Both are planning estimates. Fusion, overlap and the mix of work
+can change the cost of an event.
+
+The separate [CUDA trial](native47frozen.csv) added 1.011 ms overall and
+0.989 ms on fully live turns. Its implementation and timing are excluded
+from the portable JAX result.

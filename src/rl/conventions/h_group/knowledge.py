@@ -33,6 +33,7 @@ from . import (
     scope_records,
     scope_recovery,
     scope_wave,
+    unary_history,
 )
 
 
@@ -190,6 +191,8 @@ def _base_facts(state, observer_ids, geometry=None):
     if geometry is not None:
         retained = observer_scopes.live_relations(geometry, clues, observer_ids, present_bits)
         base = base._replace(retained=retained)
+        if geometry.readings is not None:
+            return unary_history.apply(base, cards, bits, clues, observer_ids, geometry)
 
     def add(index, current):
         """Retain one original group's independent unary consequences.
@@ -1031,6 +1034,29 @@ def _actor_pairs(physical, authority, topology, actor_mask):
     return physical._replace(feasible=physical.feasible | padding)
 
 
+def _original_facts(state, observers, geometry, history, changes, acting):
+    """Read the original clues only when the saved preview needs refreshing.
+
+    Args:
+        state: Committed tracker including the original clue records.
+        observers: Physical seats of the current readers.
+        geometry: Prepared group positions for the parallel calculation.
+        history: Saved evidence for the previous boundary, when available.
+        changes: Affected observers and requested games for this preview.
+        acting: One-hot current player for each game.
+
+    Returns:
+        Chronological unary facts before owner deductions.
+    """
+    # A cold preview must visit every contributing clue. A warm preview can
+    # reuse those facts when all requested games have the exact same evidence.
+    build = functools.partial(
+        _base_facts, state, observers, geometry if workers.parallel_tiles() else None)
+    if history is None or changes is None:
+        return build()
+    return preview_history.premises(history, acting, changes, build)
+
+
 # Selected clues and the next boundary reuse this compiled preparation body.
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
@@ -1065,7 +1091,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         physical = literal.prepare_observers(
             authority, state.hand_card_ids, state.literal_masks, observer_ids)
     geometry = record_geometry.prepare(state, observer_ids)
-    base = _base_facts(state, observer_ids, geometry if workers.parallel_tiles() else None)
+    base = _original_facts(state, observer_ids, geometry, history, changes, authority.cur_player_idx)
     ground = _scoped_ground(state, authority, physical, observer_ids)
     inputs = working_inputs(
         state, authority, base, ground, physical, observer_ids)

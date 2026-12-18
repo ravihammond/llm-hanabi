@@ -14,7 +14,7 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import clue_rules, knowledge, preview_history, records
-from rl.conventions.h_group import response_preview, storage, workers
+from rl.conventions.h_group import record_geometry, response_preview, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
 
@@ -213,3 +213,45 @@ def test_all_outside_predecessors_round_trip_for_each_required_identity():
     compact = storage.encode(required, words)
     assert compact.dtype == jnp.uint16
     np.testing.assert_array_equal(storage.decode(required, compact), words)
+
+
+@pytest.mark.jax
+def test_sparse_touches_keep_chronology_and_original_witnesses(monkeypatch):
+    """Match the complete CPU walk across rejected touches and retired Saves."""
+    # A touch admitted by the first clue blocks the incompatible second one.
+    # An observer who rejected the first clue must be free to accept the next.
+    deal = scenario_support.arranged_authority(5, {})
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(5))
+    state = storage.trim(runtime.initialize(jax.tree.map(lambda x: x[None], deal)))
+    bank = state.clues
+    card = state.hand_card_ids[0, 0, 0]
+    groups = jnp.array([0, 32, 39])
+    touches = (0, slice(None), groups, 2)
+    accepted = bank.accepted.at[0, :, groups].set(True).at[0, 1, 0].set(False)
+    saves = bank.save_routes
+    last = (0, slice(None), 39, 0)
+    saves = saves.replace(
+        identities=saves.identities.at[last].set(0), kinds=saves.kinds.at[last].set(5),
+        alive=saves.alive.at[last].set(True), retired=saves.retired.at[last].set(True))
+
+    # All three original slots name the same stable card. An inadmissible
+    # touch retains receiver belief but contributes no dependency or promise.
+    bank = bank.replace(
+        count=jnp.array([40]), accepted=accepted, save_routes=saves,
+        focus_card_ids=bank.focus_card_ids.at[0, :, 39].set(card),
+        touched_card_ids=bank.touched_card_ids.at[0, groups, 2].set(card),
+        touch_masks=bank.touch_masks.at[touches].set(jnp.uint32([3, 4, 1])[:, None]),
+        touch_belief_masks=bank.touch_belief_masks.at[touches].set(jnp.uint32([1, 4, 8])[:, None]),
+        touch_strength=bank.touch_strength.at[touches].set(2),
+        touch_dependencies=bank.touch_dependencies.at[touches + (1,)].set(
+            jnp.uint32([1, 2, 4])[:, None]))
+    state = state.replace(clues=bank)
+    observers = jnp.arange(5)[None]
+    expected = jax.jit(knowledge._base_facts)(state, observers)
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    geometry = jax.jit(record_geometry.prepare)(state, observers)
+    actual = jax.jit(knowledge._base_facts)(state, observers, geometry)
+    jax.tree.map(np.testing.assert_array_equal, actual, expected)
+    np.testing.assert_array_equal(actual.raw[0, :2, 0], [1, 0])
+    np.testing.assert_array_equal(actual.belief[0, :2, 0], [13, 12])
+    np.testing.assert_array_equal(actual.dependencies[0, :2, 0, 1], [5, 2])
