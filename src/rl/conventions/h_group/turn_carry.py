@@ -9,6 +9,56 @@ import jax.numpy as jnp
 _MAX_FIELD_BYTES_PER_GAME = 2048
 
 
+def _read_fields(blocks, layout):
+    """Expose every packed input with one launch for all short fields.
+
+    Args:
+        blocks: Small type-specific rows followed by native ledger arrays.
+        layout: Original shapes and fixed block offsets for every leaf.
+
+    Returns:
+        Every leaf in its original physical shape.
+    """
+    from jax.experimental import pallas as pl
+
+    # Host inspection and short repair batches retain their ordinary slices.
+    batch = blocks[0].shape[0]
+    tracing = isinstance(blocks[0], jax.core.Tracer)
+    if batch <= 128 or not tracing or jax.default_backend() != "gpu":
+        return [blocks[i] if blocks[i].shape == shape else
+                blocks[i][:, start:stop].reshape(shape)
+                for i, start, stop, shape in layout]
+
+    # Keep all native ledger arrays out of the launch entirely.
+    indices = [i for i, (block, _, _, shape) in enumerate(layout) if blocks[block].shape != shape]
+    if not indices:
+        return [blocks[i] for i, *_ in layout]
+    packed = tuple(dict.fromkeys(layout[i][0] for i in indices))
+    position = {block: i for i, block in enumerate(packed)}
+    segments = [(position[block], start, stop - start)
+                for block, start, stop, _ in (layout[i] for i in indices)]
+    rows = tuple(blocks[i] for i in packed)
+    outputs = tuple(jax.ShapeDtypeStruct((batch, width), rows[i].dtype)
+                    for i, _, width in segments)
+
+    def kernel(inputs, *fields):
+        """Read each contiguous interval into its consumer's physical layout."""
+        # Each GPU lane works on the same game throughout the launch.
+        game = pl.program_id(0)
+        for (i, start, width), field in zip(segments, fields, strict=True):
+            columns = jnp.arange(pl.next_power_of_2(width))
+            used = columns < width
+            values = pl.load(inputs[i], (game, start + columns), mask=used)
+            pl.store(field, (game, columns), values, mask=used)
+
+    run = pl.pallas_call(
+        kernel, out_shape=outputs, grid=(batch,), name="hsm_read_fields",
+        compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
+    leaves = dict(zip(indices, run(rows), strict=True))
+    return [leaves[i].reshape(shape) if i in leaves else blocks[block]
+            for i, (block, _, _, shape) in enumerate(layout)]
+
+
 @struct.dataclass
 class Carry:
     """Keep every game on its own row as it crosses the training boundary.
@@ -83,7 +133,5 @@ class Carry:
     def unpack(self):
         """Expose native shapes to the existing tracker and its public readers."""
         # Offsets depend only on the original static shapes, never on gameplay.
-        fields = [self.blocks[i] if self.blocks[i].shape == shape else
-                  self.blocks[i][:, start:stop].reshape(shape)
-                  for i, start, stop, shape in self.layout]
+        fields = _read_fields(self.blocks, self.layout)
         return jax.tree.unflatten(self.structure, fields)
