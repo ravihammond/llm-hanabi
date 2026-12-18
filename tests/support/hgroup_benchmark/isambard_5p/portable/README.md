@@ -810,3 +810,41 @@ higher full-turn costs than their parents on the common turns. The progress
 filter itself repeated at 14.402 ms full in `l39portrep`, close to the
 original 14.422 ms. Pallas `pallasl40noclaim` took 2.206 ms overall.
 Sharing prerequisite checks increased owner projection time on turn 40.
+
+### Reused Prompt permissions and active owner histories
+
+`l40dedrights` checked 54,202 decisions with 40 full turns at 13.889 ms.
+Its three whole-game means were 13.643, 13.598 and 13.612 ms. The direct
+parent `l40dedfast` measured 14.495 overall and 14.856 full. The permission
+variant used 3,136 added events, 154,814 mapped operations and 18.14 billion
+logical results per turn. The observed wall budgets for 1 ms were 230 events
+on average, 240 on the slowest turn and 207 at the most costly mix.
+`l40portallmix` reached 13.635 overall and 13.953 full, including one
+17.767 ms peak. Its turn 40 projection took 1,726 µs versus 2,212 µs on
+`l39allow`. Exact repeats of both variants use separate deals.
+
+The shorter 26-turn fully active window in `l40carrydirect` averaged 13.851 ms.
+`l39limitrep` repeated the conditioned supplier change at 13.922 overall
+and 13.965 over 30 full turns. The exact integrated response filter
+`l39observers` averaged 13.922 overall and 14.028 over 22 full turns.
+`l39nested` and `l39physicalsets` exhausted memory compiling the tracked
+step. Neither produced a usable timing.
+
+The [projection census](l39rolecopy-positions.csv) comes from a separate
+diagnostic after the measured replay and independent check in job 9586757.
+It covers all 1,024 committed games at each of 58 boundaries. Speculative
+readers are outside this census. At most 19,095 active records contributed
+to 14,147 active observer–owner pairs, using independent maxima. At most
+11 pairs had over four records, five had over eight and one pair reached
+13. No holder had over four live focus records. Longer histories remain
+legal and require complete handling.
+
+The two hardware samples for `l39portcount` agreed with the replay and event
+counts on turn 40. All 1,024 games were active at 14.182165 ms added.
+Plain used 52 graph and 12 direct launches with 153,626,701 warp and
+4,575,659,700 thread instructions. Tracked used 138 and 178 with
+2,649,218,805 warp and 74,756,753,170 thread instructions. The differences
+were 2,495,592,104 warp and 70,181,093,470 thread instructions. At this
+turn's mix, 1 ms corresponds to about 176 million and 4.95 billion.
+Of the 3,153 additional stream events, 2,911 mapped to 166,850 compiler
+operations with 22.986 billion logical results.
