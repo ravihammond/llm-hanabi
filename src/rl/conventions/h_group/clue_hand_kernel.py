@@ -9,7 +9,8 @@ from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
 from . import authority as public_authority
-from . import duplicates, identity_witness, receiver_decisions
+from . import card_rules, connection_rules, duplicates, identity_witness, pending_kernel
+from . import prompt_waits, provenance, receiver_decisions, touch_kernel
 from .matching_kernel import union
 
 
@@ -93,8 +94,80 @@ def _source(words, readers, key, giver, observer, visible, physical):
     return jnp.where(visible, support & physical, support)
 
 
+def _waits(facts, key, seats, cards, witness, dead, history, output):
+    """Publish independent Prompt evidence alongside the original hand reading.
+
+    Args:
+        facts: Ready permissions after any local recovery.
+        key: Current game, observer column, owner and hand slot.
+        seats: Physical observer, giver, recipient and selected focus slot.
+        cards: Current stable card IDs.
+        witness: Original independent identity witnesses.
+        dead: Public retired identities.
+        history: Owner proofs, concealed reader proofs and recovery flags.
+        output: Original Prompt source identities and proof pairs.
+    """
+    # The actor never imports a foreign hidden hand. Other readers preserve
+    # the same independent giver proof as the original permission stage.
+    game, column, owner, slot = key
+    observer, giver, recipient, focus = seats
+    original, hidden, reset, playable = history
+    lanes, halves = jnp.arange(32), jnp.arange(2)
+    ids = cards[game, owner, slot]
+    center = cards[game, recipient, jnp.maximum(focus, 0)]
+    index = game, column, owner[:, None], slot[:, None], halves[None, :]
+    footprint = original[index] | provenance.card_bits(ids)
+    healthy = ~reset[game, column, owner]
+    if hidden is not None:
+        foreign = (owner == observer) & (owner != giver)
+        proof = hidden[game, column, slot[:, None], halves[None, :]]
+        footprint |= jnp.where(foreign[:, None], proof, 0)
+        healthy &= ~(foreign & reset[game, column, giver])
+
+    # Only old readiness can supply a wait. A hypothetical focus never
+    # supports itself, even indirectly through the concealed reader.
+    focus_bits = provenance.card_bits(center)
+    involved = jnp.max(((footprint & focus_bits[None, :]) != 0).astype(jnp.int32), 1) != 0
+    support = facts.support_masks[key]
+    ordinary = connection_rules.ordinary_masks(
+        support, facts.good_touch_masks[key], facts.ready_masks[(*key, 0)], playable[game], dead)
+    established = connection_rules._contained(support, facts.role_masks[(*key, 0)])
+    eligible = ((ordinary != 0) | established) & ~facts.condition_flags[key] & healthy
+    eligible &= (lanes < 20) & ~involved & (ids >= 0) & (ids != center)
+    masks = jnp.where(eligible, witness & ~dead, 0)
+    masks = prompt_waits.covered_sources(masks, prompt_waits.played_mask(playable[game]), union)
+    pl.store(output[0], (game, column, lanes), masks, mask=lanes < 20)
+    proof = jnp.where((masks != 0)[:, None], footprint, 0)
+    address = game, column, lanes[:, None], halves[None, :]
+    pl.store(output[1], address, proof, mask=jnp.broadcast_to((lanes < 20)[:, None], proof.shape))
+
+
+def _history(original, clue, conditioned, authority):
+    """Select only the proof channels required for the current physical seats.
+
+    Args:
+        original: Pre-clue hand contexts and concealed giver evidence.
+        clue: Actual or prospective clue.
+        conditioned: New support and the associated local withdrawals.
+        authority: The public board before the clue.
+
+    Returns:
+        Packed supplier inputs, or None for the ordinary noncompact profile.
+    """
+    from . import preview_history
+
+    # One acting observer only uses its own proven identities.
+    if original is None or original.concealed is None:
+        return None
+    hidden = None
+    if original.observer_ids.shape[1] > 1:
+        _, hidden = preview_history.giver_evidence(original, clue.giver)
+    playable = card_rules.playable_mask(authority)
+    return original.dependencies, hidden, conditioned.simplified, playable
+
+
 def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
-            required, observers, giver, target, touched, *outputs):
+            required, observers, giver, target, touched, identity, questions, history, *outputs):
     """Project one observer's complete clue context in one warp.
 
     Args:
@@ -111,7 +184,10 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
         giver: Acting seats.
         target: Clue recipients.
         touched: Positive tags in this candidate.
-        *outputs: Source words, permissions, recipient focus and outside witnesses.
+        identity: Positive clue identity mask.
+        questions: Optional original hand coordinates for retained Finesses.
+        history: Existing owner evidence and permitted giver imports.
+        *outputs: Source words, permissions, recipient focus and touch facts.
     """
     # One observer reads the same physical coordinates for both source views.
     column, game = pl.program_id(0), pl.program_id(1)
@@ -120,7 +196,7 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
     owner, slot = jnp.minimum(lanes // 4, 4), lanes % 4
     key = game, column, owner, slot
     visible = (owner != observer) & (owner != actor)
-    actual = physical[game, owner, slot]
+    actual = physical[0][game, owner, slot]
     prior = _source(facts.support_masks, readers, key, actor, observer, visible, actual)
     changed = _source(*after, key, actor, observer, visible, actual)
     witness = identity_witness.witnessed(
@@ -150,7 +226,7 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
     # of the original domain. Admission and touch judgement ask for presence.
     hidden = (owner == observer) & (owner != actor)
     promised = jnp.where(hidden, witness, prior)
-    words, fresh, evidence, known, expendable, positions, guaranteed, existing = outputs
+    words, fresh, evidence, known, expendable, positions, guaranteed, existing = outputs[:8]
     existing[game, column] = union(jnp.where(gotten, promised, 0), 0)
     for output, result in zip((words, fresh, evidence, known),
                               (prior, changed, witness, gotten.astype(jnp.uint32))):
@@ -158,9 +234,23 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
     expendable[game, column, slots] = trash.astype(jnp.uint32)
     positions[game, column] = focus
     guaranteed[game, column] = outside
+    if history is not None:
+        _waits(facts, key, (observer, actor, recipient, focus), cards, witness,
+               dead[game], history, outputs[-2:])
+
+    # While the original protection masks are still in registers, finish the
+    # touch rules that depend only on this recipient and the giver.
+    if questions is not None:
+        resides = lanes[:, None] == (actor * 4 + slots[None, :])
+        protected = jnp.max((resides & gotten[:, None]).astype(jnp.int32), 0) != 0
+        sources = union(jnp.where(same, prior[:, None], 0), 0)
+        evidence = taken, protected, trash, sources, focus, after[0], dead, remaining, outside
+        source = observer, prior, gotten, physical[1]
+        touch_kernel.publish(facts, evidence, (giver, target, identity, touched),
+                             questions, source, outputs[8:17])
 
 
-def prepare(state, authority, clue, conditioned, observers, dead, remaining):
+def prepare(state, authority, clue, conditioned, observers, dead, remaining, original=None):
     """Read the selected and original evidence together without full decisions.
 
     Args:
@@ -171,6 +261,7 @@ def prepare(state, authority, clue, conditioned, observers, dead, remaining):
         observers: Physical observer seats aligned with candidate columns.
         dead: Permanently retired identities.
         remaining: Physical stock by identity.
+        original: Existing owner proofs and original clue coordinates.
 
     Returns:
         Sources before and after the clue, witnesses, protection flags,
@@ -179,17 +270,31 @@ def prepare(state, authority, clue, conditioned, observers, dead, remaining):
     # Four-card hands use one shared set of physical, prior and candidate rows.
     batch, columns = observers.shape
     physical = public_authority.pack_identities(authority.player_hands)
-    physical = public_authority.legacy_visible_source_masks(state.hand_card_ids, physical)
+    legacy = public_authority.legacy_visible_source_masks(state.hand_card_ids, physical)
+    physical = legacy, physical
     full = jax.ShapeDtypeStruct((batch, columns, 5, 4), jnp.uint32)
     hand = jax.ShapeDtypeStruct((batch, columns, 4), jnp.uint32)
     focus = jax.ShapeDtypeStruct((batch, columns), jnp.int32)
     outside = jax.ShapeDtypeStruct((batch, columns), jnp.uint32)
+    geometry = None if original is None else original.geometry
+    questions = pending_kernel.questions(state, observers, geometry)
+    shapes = full, full, full, full, hand, focus, outside, outside
+    if questions is not None:
+        shapes += (hand,) * 3 + (outside,) * 5 + (full,)
+    history = _history(original, clue, conditioned, authority)
+    if history is not None:
+        shapes += (jax.ShapeDtypeStruct((batch, columns, 20), jnp.uint32),
+                   jax.ShapeDtypeStruct((batch, columns, 20, 2), jnp.uint32))
     compute = pl.pallas_call(
-        _kernel, out_shape=(full, full, full, full, hand, focus, outside, outside),
+        _kernel, out_shape=shapes,
         grid=(columns, batch), name="hsm_clue_hands",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
-    return compute(
+    outputs = compute(
         state.ready, physical, state.hand_card_ids, state.literal_positive,
         dead, remaining, conditioned.original_supplier_readers,
         (conditioned.support_masks, conditioned.supplier_readers),
-        conditioned.original_required_masks, observers, clue.giver, clue.target, clue.touched)
+        conditioned.original_required_masks, observers, clue.giver, clue.target, clue.touched,
+        clue.identity_mask, questions, history)
+    touch = None if questions is None else touch_kernel.prepare(outputs[4], outputs[8:17])
+    waits = None if history is None else outputs[-2:]
+    return (*outputs[:8], touch, waits)

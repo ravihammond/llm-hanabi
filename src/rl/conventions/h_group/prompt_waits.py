@@ -156,19 +156,20 @@ def played_mask(public_playable):
     return (prefix & ~next_ranks) | finished
 
 
-def covered_sources(masks, played):
+def covered_sources(masks, played, combine=provenance.union):
     """Keep helpers whose lower ranks are already covered by original evidence.
 
     Args:
         masks: Independently eligible original helper words on the final axis.
         played: Successfully played public ranks, excluding exhausted copies.
+        combine: Identity union for the current device or register layout.
 
     Returns:
         The same helper words with uncovered higher ranks removed.
     """
     # A missing Yellow One invalidates both Yellow Two and Yellow Three at once.
     # Checking each whole prefix avoids following earlier connection records.
-    available = provenance.union(masks, -1) | played
+    available = combine(masks, masks.ndim - 1) | played
     lower = completed_prefix(masks) & ~masks
     return jnp.where((lower & ~available[..., None]) == 0, masks, 0)
 

@@ -50,6 +50,8 @@ class ClueContext(NamedTuple):
     decisions: receiver_decisions.DecisionFacts | None = None
     conditioned_sources: jax.Array | None = None
     existing: jax.Array | None = None
+    prepared_waits: tuple | None = None
+    prepared_touch: tuple | None = None
 
     @property
     def recipient_trash(self):
@@ -321,11 +323,12 @@ def _context(state, authority, clue, topology, prepared, original_ready):
         # The same observer reads original and conditioned suppliers together.
         observers = prepared.observer_ids
         hands = clue_hand_kernel.prepare(
-            state, authority, clue, conditioned, observers, dead, remaining)
-        sources, after, witnesses, gotten, trash, focus, guarantees, existing = hands
+            state, authority, clue, conditioned, observers, dead, remaining, prepared)
+        sources, after, witnesses, gotten, trash, focus, guarantees, existing, touch, waits = hands
         return ClueContext(clue, conditioned, gotten != 0, trash != 0, sources, witnesses,
                            focus, dead, remaining, observers, state.ready, original_ready,
-                           guarantees, conditioned_sources=after, existing=existing)
+                           guarantees, conditioned_sources=after, existing=existing,
+                           prepared_waits=waits, prepared_touch=touch)
     ids = state.hand_card_ids
     positive = state.literal_positive[jnp.arange(ids.shape[0])[:, None, None],
                                       jnp.maximum(ids, 0)]
@@ -678,9 +681,12 @@ def _connection_inputs(state, authority, context, domain, known_side, original):
     observer = context.observer_ids
     is_target = owner == clue.target[:, None, None, None]
     touched = is_target & clue.touched[:, None, None, :]
-    restriction = jnp.where(touched, clue.identity_mask[:, None, None, None],
-                            ~clue.identity_mask[:, None, None, None])
-    restriction = jnp.where(is_target, restriction, jnp.uint32((1 << 25) - 1))
+    if context.prepared_touch is not None:
+        restriction = context.prepared_touch[2]
+    else:
+        restriction = jnp.where(touched, clue.identity_mask[:, None, None, None],
+                                ~clue.identity_mask[:, None, None, None])
+        restriction = jnp.where(is_target, restriction, jnp.uint32((1 << 25) - 1))
     conditioned_sources = context.conditioned_sources
     if conditioned_sources is None:
         conditioned_sources, _ = _sources(
@@ -694,7 +700,9 @@ def _connection_inputs(state, authority, context, domain, known_side, original):
     giver, target, kind, playable, dead = [jnp.broadcast_to(value[:, None], domain.shape) for value in scalar]
     heights = jnp.broadcast_to(authority.fireworks.sum(axis=-1)[:, None], domain.shape + (5,))
     focus = clue.target[:, None] * hand + jnp.maximum(context.focus_slots, 0)
-    waits = wait_sources.prepare(state, context, original, playable)
+    waits = context.prepared_waits
+    if waits is None:
+        waits = wait_sources.prepare(state, context, original, playable)
     return connection_rules.Inputs(
         _card_words(cards), _card_words(owners), observer, giver, target, kind, focus, domain,
         _card_words(state.ready.support_masks), _card_words(context.conditioned.support_masks),
@@ -898,9 +906,8 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     context = _context(state, authority, clue, topology, prepared, original_ready)
     state = state.replace(ready=context.ready)
     original_ready = context.original_ready
-    if context.conditioned_sources is not None:
-        from . import touch_kernel
-        touch_inputs, domain = touch_kernel.prepare(state, context)
+    if context.prepared_touch is not None:
+        touch_inputs, domain = context.prepared_touch[:2]
     else:
         touch_inputs = _prepare_touch_inputs(state, context)
         immediate, future = _direct_masks(state, authority, context)
@@ -918,7 +925,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
                                  receiver_sources=_receiver_save_sources(context))
     # Actor-only previews have no receiving observer. In a selected clue,
     # a simplified giver scope has already withdrawn its supplier evidence.
-    if context.conditioned.supplier_readers is not None:
+    if context.prepared_touch is None and context.conditioned.supplier_readers is not None:
         simplified = jnp.take_along_axis(
             context.ready.simplified, inputs.giver[..., None], axis=-1
         )[..., 0]
