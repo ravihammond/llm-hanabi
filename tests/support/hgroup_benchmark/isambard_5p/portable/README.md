@@ -915,3 +915,24 @@ Narrow histories, hidden pair reduction and earlier reader permissions
 all lost on their common 29 full turns, adding 14.376, 14.572 and 14.383 ms
 against 14.028 for the parent. Narrow histories reduced the turn 40
 projection attribution from 1,716 to 1,554 microseconds.
+
+### Observer queues and fresh custom kernel draws
+
+The shared queue in 9598196 reduced logical results from 18.94 to
+17.82 billion per turn relative to 9597917. Extra launches increased from
+3,088 to 3,186. The mean over turns 2 through 40 was 14.179 vs 14.165 ms.
+A single winner per eligible duty and a combined supplier decision also
+failed to improve full turn cost. Removing tentative cursor fields in
+9598257 saved 14 response events on turn 40 but increased projection time.
+
+CUDA focus handling did not repeat the fastest result. On the first 39
+fully active turns, the original, repeat and instrumented draw averaged
+0.962, 1.002 and 0.992 ms. In the independent instruction sample for
+9598902, turn 40 had 1,023 live games and a paired delta of 1.047343 ms.
+Plain used 52 graphs plus 12 direct launches, 153,623,721 warp instructions
+and 4,575,546,825 thread instructions. Tracked used 54 plus 56,
+461,636,872 and 11,279,991,380 respectively. Both samples matched replay.
+The differences of 308,013,151 warp and 6,704,444,555 thread instructions
+give a single-turn allowance of 294,090,046 and 6,401,383,840 at 1 ms.
+The Pallas transfer averaged 2.181 ms overall. Over the first 31 turns
+it took 2.209 vs 2.199 and 2.168 for the two prior grant measurements.
