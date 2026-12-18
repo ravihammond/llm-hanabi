@@ -50,7 +50,9 @@ class Carry:
                 lengths.append(0)
             start = lengths[block]
             lengths[block] += width
-            groups[block].append(field.reshape(batch, width))
+            # Keep the original large array in the same shape its readers
+            # already use, so publication never asks XLA for a second copy.
+            groups[block].append(field.reshape(batch, width) if small else field)
             layout.append((block, start, lengths[block], field.shape))
 
         # Compact only at the boundary, after every consumer has finished.
@@ -61,6 +63,7 @@ class Carry:
     def unpack(self):
         """Expose native shapes to the existing tracker and its public readers."""
         # Offsets depend only on the original static shapes, never on gameplay.
-        fields = [self.blocks[i][:, start:stop].reshape(shape)
+        fields = [self.blocks[i] if self.blocks[i].shape == shape else
+                  self.blocks[i][:, start:stop].reshape(shape)
                   for i, start, stop, shape in self.layout]
         return jax.tree.unflatten(self.structure, fields)

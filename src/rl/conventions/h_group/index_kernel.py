@@ -210,6 +210,15 @@ def _readings(data, row, target, flags, fifth, program, result):
     groups = record_geometry.GroupGeometry(geometry, None, None, None, None, routes)
     slot = jnp.arange(8)
     index = (*row, jnp.minimum(slot, 4))
+    # Five spare bits retain exactly the pending stage positions and
+    # whether any role ever justified the original prefix reservation.
+    named = routes.stage_roles != 0
+    active_roles = (named | routes.conditional) & ~routes.done & ~routes.stage_retired
+    bits = jnp.uint32(1) << jnp.arange(4, dtype=jnp.uint32)
+    agenda = _combine(jnp.where(active_roles, bits, 0), 1)
+    agenda |= _stage_any(named, 1).astype(jnp.uint32) << jnp.uint32(4)
+    lane_words = routes.lane_words | (agenda << jnp.uint32(11)).astype(jnp.uint16)
+    pl.store(result.program.lane_words, (*target, slot), lane_words, mask=slot < 5)
     saved = data.saves.identities[index].astype(jnp.int32)
     active = (slot < 5) & (saved >= 0) & data.saves.alive[index]
     bit = jnp.uint32(1) << jnp.maximum(saved, 0).astype(jnp.uint32)
@@ -283,8 +292,6 @@ def _live(data, result):
     pl.store(result.routes.flags, index, flags, mask=offsets < 20)
     pl.store(result.program.stage_words, index, program.stage_words, mask=offsets < 20)
     pl.store(result.program.window_words, index, program.window_words, mask=offsets < 20)
-    pl.store(result.program.lane_words, (*target, offsets // 4), program.lane_words,
-             mask=(offsets < 20) & (offsets % 4 == 0))
     _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
 
 

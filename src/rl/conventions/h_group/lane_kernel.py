@@ -49,7 +49,6 @@ class Window(NamedTuple):
     slots: tuple
     domains: tuple
     valid: tuple
-    waits: tuple
     suppliers: jax.Array
 
 
@@ -72,7 +71,7 @@ def _read_window(data, rows, lane, stage, words, mask, flags, consumed):
     # A lower focus fallback keeps earlier suppliers eligible despite the cursor.
     window = data.windows[rows, lane, stage].astype(jnp.uint32)
     cursor = jnp.where((flags & 128) != 0, 0, window >> jnp.uint32(8))
-    positions, slots, domains, valid, waits = [], [], [], [], []
+    positions, slots, domains, valid = [], [], [], []
     suppliers = jnp.zeros_like(mask)
 
     for index in range(_ATTEMPTS):
@@ -93,13 +92,11 @@ def _read_window(data, rows, lane, stage, words, mask, flags, consumed):
         slots.append(slot)
         domains.append(domain)
         valid.append(enabled)
-        waits.append(data.waits[key])
 
-    return Window(tuple(positions), tuple(slots), tuple(domains), tuple(valid),
-                  tuple(waits), suppliers)
+    return Window(tuple(positions), tuple(slots), tuple(domains), tuple(valid), suppliers)
 
 
-def _prompt(window, mask, playable, enabled, sources):
+def _prompt(window, mask, playable, enabled, sources, waits):
     """Apply the original safe Prompt replies and all of their aliases.
 
     Args:
@@ -108,6 +105,7 @@ def _prompt(window, mask, playable, enabled, sources):
         playable: Initial playable word for this stage.
         enabled: Whether the stage requires the ordered Prompt.
         sources: Independently allowed original wait sources.
+        waits: Original predecessor words for the four attempts.
 
     Returns:
         Candidate domains, updated playable word and prefix compatibility.
@@ -121,7 +119,7 @@ def _prompt(window, mask, playable, enabled, sources):
         prefix = (window.suppliers & jnp.uint32((1 << index) - 1)) == 0
         attempt = enabled & window.valid[index] & prefix
         safe, future, valid = prompt_waits.attempt(
-            candidates[index], mask, playable, window.waits[index], sources)
+            candidates[index], mask, playable, waits[index], sources)
         candidates = tuple(
             jnp.where(attempt & (other == position), safe, domain)
             for other, domain in zip(window.positions, candidates))
@@ -166,6 +164,40 @@ def _publish(words, window, candidates, mask, active, narrow):
     return words, used
 
 
+def _plain(words, window, mask, active, narrow):
+    """Visit only the first matching original when there is no open Prompt.
+
+    Args:
+        words: Concealed domains before the current stage.
+        window: Matches before any duty changes the hand.
+        mask: Required identities for this stage.
+        active: Stages with an original duty.
+        narrow: Stages whose sole supplier must match this duty.
+
+    Returns:
+        Concealed domains and any consumed response position.
+    """
+    # Only a Prompt can change an incidental reply. For any other stage
+    # every domain stays as read, except a sole forced concealed supplier.
+    first = window.suppliers & (jnp.uint32(0) - window.suppliers)
+    selected = jnp.full_like(window.slots[0], _CARDS)
+    used = jnp.zeros_like(mask)
+    for index, domain in enumerate(window.domains):
+        chosen = first == jnp.uint32(1 << index)
+        slot = window.slots[index]
+        force = chosen & narrow & (slot < _CARDS)
+        selected = jnp.where(force, slot, selected)
+
+        # A visible card is never narrowed. Consume it only on a full match.
+        supplied = active & chosen & (force | ((domain & ~mask) == 0))
+        position = window.positions[index].astype(jnp.uint32)
+        used |= jnp.where(supplied, jnp.uint32(1) << position, 0)
+
+    after = tuple(jnp.where(selected == card, word & mask, word)
+                  for card, word in enumerate(words))
+    return after, used
+
+
 def _restrict(data, rows, lane, words, possible, *, limit=4):
     """Visit the four original Play stages in their unchanged order.
 
@@ -198,11 +230,26 @@ def _restrict(data, rows, lane, words, possible, *, limit=4):
         discharged = (flags & 64) != 0
         window = _read_window(
             data, rows, lane, stage, domains, mask, flags, consumed)
-        candidates, playable, safe = _prompt(
-            window, mask, playable, prompt, sources)
         certain = duplicates.singleton(window.suppliers) & ((code & 256) == 0)
-        domains, used = _publish(
-            domains, window, candidates, mask, active, active & ~discharged & certain)
+        narrow = active & ~discharged & certain
+
+        def respond():
+            """Apply all original waits when a live Prompt can use them."""
+            # No other stage can advance hypothetical ranks before its duty.
+            waits = tuple(data.waits[(*key, i)] for i in range(_ATTEMPTS))
+            candidates, future, safe = _prompt(
+                window, mask, playable, prompt, sources, waits)
+            changed, used = _publish(domains, window, candidates, mask, active, narrow)
+            return changed, used, future, safe
+
+        def ordinary():
+            """Leave the frontier as it was until the current duty resolves."""
+            # Every stage without a Prompt has an empty prefix of replies.
+            changed, used = _plain(domains, window, mask, active, narrow)
+            return changed, used, playable, jnp.ones_like(prompt)
+
+        has_prompt = jnp.max(prompt.astype(jnp.int32)) != 0
+        domains, used, playable, safe = jax.lax.cond(has_prompt, respond, ordinary)
         valid &= ~active | (safe & (discharged | (window.suppliers != 0)))
         certified &= ~active | discharged | certain
         playable = ((playable & ~mask)
@@ -272,7 +319,7 @@ def _close(data, rows, words, possible):
             for word, flag, donor in zip(domains, strong, donors))
         return domains, valid & ((repeated & once) == 0)
 
-
+    # The count pass has no loop index, so expose all four rounds to Triton.
     # Every pass only removes bits. Once words stop changing, repeating
     # the exact same count tests cannot introduce another failure.
     def running(state):

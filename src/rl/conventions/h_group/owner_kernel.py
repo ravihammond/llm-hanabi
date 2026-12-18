@@ -89,6 +89,8 @@ class _Group(NamedTuple):
     labels: jax.Array
     possible: jax.Array
     domains: jax.Array
+    pending: jax.Array
+    historical: jax.Array
 
 
 class _Evidence(NamedTuple):
@@ -195,9 +197,14 @@ def _group(frame, ledger, queue, row, hand, slot):
     ground = jnp.where(position >= 0, frame.ground[row, jnp.maximum(position, 0)], 0)
     accepted = ledger.accepted[key]
     local, possible = owner_stage.close(frame, ledger, row, key, focus, accepted)
+    # Only a possible Play can contribute a duty or a response. A prior
+    # retired stage still names its original prefix for a side reservation.
+    stages = (packed >> jnp.uint32(11)) & jnp.uint32(15)
+    pending = jnp.where(play & possible, stages, 0)
+    historical = play & ((packed & 32768) != 0)
     group = _Group(key, local, focus, position >= 0, ground, accepted,
                    play, alive & (lanes < 10), retired, allowed, identity, kind,
-                   ledger.labels[index].astype(jnp.int32), possible, None)
+                   ledger.labels[index].astype(jnp.int32), possible, None, pending, historical)
     domains = owner_stage.domains(frame, row, group, hand.positions[None, :])
     return group._replace(domains=domains)
 
@@ -235,11 +242,12 @@ def _proof(frame, ledger, row, key):
 def _stages(ledger, group):
     """Read the original four stages and the first still pending stage."""
     # Only the five Play alternatives can have suppliers or conditional pairs.
-    key = (*group.index, jnp.minimum(jnp.arange(16), 4)[:, None], jnp.arange(4)[None, :])
+    key = (*group.index, jnp.minimum(jnp.arange(8), 4)[:, None], jnp.arange(4)[None, :])
     code = ledger.geometry.program.stage_words[key].astype(jnp.uint32)
-    role = jnp.where(group.play[:, None], (code & 255).astype(jnp.int32), 0)
-    conditional = group.play[:, None] & ((code & 256) != 0)
-    pending = group.play[:, None] & ((code & 1536) == 0)
+    play = jnp.arange(8)[:, None] < 5
+    role = jnp.where(play, (code & 255).astype(jnp.int32), 0)
+    conditional = play & ((code & 256) != 0)
+    pending = play & ((code & 1536) == 0)
     current = jnp.min(jnp.where(pending & (role != 0), jnp.arange(4), 4), axis=1)
     flags = ledger.geometry.routes.flags[key].astype(jnp.uint32)
     cursor = ledger.geometry.program.window_words[key].astype(jnp.uint32) >> jnp.uint32(8)
@@ -277,6 +285,23 @@ def _qualified(frame, row, group, stages, evidence, position):
     return qualified, (outside == 0) & ((visible[row, position] & stages.mask) != 0)
 
 
+def _first(words):
+    """Extract the first eight lane registers while preserving each word."""
+    # The original Plays are in the first five slots. All remaining votes
+    # in this half are masked by stage membership before leaving the warp.
+    lanes = words.reshape((2, 8) + words.shape[1:])
+    first = (jnp.arange(2) == 0).reshape((2,) + (1,) * words.ndim)
+    return jnp.max(jnp.where(first, lanes.astype(jnp.int32), 0), axis=0).astype(words.dtype)
+
+
+def _extend(values, empty=0):
+    """Rejoin the stage-free Save lanes for cross-alternative votes."""
+    # Every stage calculation occupies a single warp. Later unanimity and
+    # useful promises also depend on the five surviving Save alternatives.
+    active = (jnp.arange(2) == 0).reshape((2,) + (1,) * values.ndim)
+    return jnp.where(active, values[None], empty).reshape((16,) + values.shape[1:])
+
+
 def _votes(frame, ledger, row, group, stages, evidence):
     """Share all remaining attempt checks between duties and conditions.
 
@@ -292,14 +317,21 @@ def _votes(frame, ledger, row, group, stages, evidence):
         Position bits for duties, first responses, pair witnesses and supply.
     """
     # Preserve the original response order even when there are holes.
-    lanes = jnp.minimum(jnp.arange(16), 4)[:, None]
+    lanes = jnp.minimum(jnp.arange(8), 4)[:, None]
+    local = tuple(_first(words) for words in group.local)
     key = (*group.index, lanes, jnp.arange(4)[None, :])
     names = ready = jnp.zeros_like(stages.mask)
     last = previous = jnp.full_like(stages.role, -1)
     invalid = covered = jnp.zeros_like(stages.pending)
     for attempt in range(4):
         position = ledger.geometry.routes.positions[(*key, attempt)].astype(jnp.int32)
-        domain = owner_stage.domains(frame, row, group, position)
+        # A Save has no active supplier. Only the five Plays can ask for
+        # candidate evidence, and their visible domains have no focus pin.
+        slot = frame.slots[row, position]
+        domain = jnp.where(group.accepted, frame.support[row, position],
+                           frame.ground[row, position])
+        for index, words in enumerate(local):
+            domain = jnp.where(slot == index, words[:, None], domain)
         outer = frame.hidden[row, position] & ~frame.owned[row, position]
         outer &= frame.cards[row, position] != group.focus
         original = jnp.where(outer & stages.conditional, frame.original[row, position], domain)
@@ -343,14 +375,14 @@ def _conditions(frame, row, hand, group, stages, votes):
     """
     # A conditional pair needs a surviving blocker and an actual supplier.
     active = stages.pending & stages.conditional & (votes.blocker >= 0)
-    active &= group.present & group.allowed[:, None] & group.possible[:, None]
+    active &= group.present & _first(group.allowed & group.possible)[:, None]
     active &= frame.cards[row, jnp.maximum(votes.target, 0)] != group.focus
     active &= group.accepted
 
     # Each valid pair originated in one of the first twenty Play stages.
     # Iterate exactly those positions that can affect this particular hand.
     # There are no current stages in Save alternatives or register padding.
-    positions = jnp.arange(16)[:, None] * 4 + jnp.arange(4)[None, :]
+    positions = jnp.arange(8)[:, None] * 4 + jnp.arange(4)[None, :]
     active &= _any(votes.target[:, :, None] == hand.positions, 2)
     slots = union(union(jnp.where(active, _bit(positions), 0), 1), 0)
 
@@ -364,7 +396,7 @@ def _conditions(frame, row, hand, group, stages, votes):
         target = jnp.max(jnp.max(jnp.where(here, votes.target, 0), 1), 0)
         blocker = jnp.max(jnp.max(jnp.where(here, votes.blocker, 0), 1), 0)
         same = active & (votes.target == target) & (votes.blocker == blocker)
-        words = union(jnp.where(same, stages.mask, 0), 1)
+        words = _extend(union(jnp.where(same, stages.mask, 0), 1))
         bad = jnp.where(group.possible[:, None], group.domains & ~words[:, None], 0)
         live = hand.support & ~frame.dead[row] & ~union(bad, 0)
         paired = (union(words, 0) != 0) & (live != 0)
@@ -391,15 +423,15 @@ def _claims(frame, row, group, stages, votes, evidence):
     """
     # A visible fallback is the sole exception to an all-hidden proof.
     dead = frame.dead[row]
-    active = stages.pending & (stages.role != 0) & ~group.retired[:, None]
+    active = stages.pending & (stages.role != 0) & ~_first(group.retired)[:, None]
     active &= duplicates.singleton(stages.mask) & ((stages.mask & dead) == 0)
     active &= group.present
     named = active & votes.certain & evidence.hidden
     fallback = active & ((stages.flags & 128) != 0) & ~votes.covered
-    fallback &= stages.mask < group.identity[:, None]
-    fallback &= (group.possible & group.allowed & group.accepted)[:, None]
+    fallback &= stages.mask < _first(group.identity)[:, None]
+    fallback &= _first(group.possible & group.allowed & group.accepted)[:, None]
     lower = union(jnp.where(fallback, stages.mask, 0), 1)
-    promised = lower | union(jnp.where(named, stages.mask, 0), 1)
+    promised = _extend(lower | union(jnp.where(named, stages.mask, 0), 1))
     promised |= jnp.where(~group.retired & group.present, group.identity, 0)
 
     # A possible unqualified Play is still a counterexample to unanimity.
@@ -451,14 +483,14 @@ def _focus_plays(group, stages, ready, focus, playable):
     ready = group.domains & jnp.where(active[:, None], ready & playable, 0)
     current = jnp.arange(4) == stages.current[:, None]
     conditional = current & (stages.role == 3) & stages.conditional
-    required = union(jnp.where(conditional, stages.mask, 0), 1)
+    required = _extend(union(jnp.where(conditional, stages.mask, 0), 1))
     qualified = group.possible & group.allowed & active & (required != 0)
     responding = union(jnp.where(focus[None, :], ready, 0), 1)
     lower = qualified & (group.identity == required) & ((responding & required) != 0)
-    key = _bit(jnp.minimum(group.labels * 4 + stages.current, 31))
+    key = _bit(jnp.minimum(group.labels * 4 + _extend(stages.current, 4), 31))
     paired = union(jnp.where(lower, key, 0), 0)
     retry = qualified & (group.identity != required) & ((paired & key) != 0)
-    prompt = _any(stages.pending & (stages.role == 2), 1)
+    prompt = _extend(_any(stages.pending & (stages.role == 2), 1), False)
     waiting = active & (retry | prompt)
 
     # Retired readings and Saves remain blockers within a current group.
@@ -515,7 +547,7 @@ def _role_words(group, kind, names, focus, only, support):
     # A focus combines all positive readings. Elsewhere a single negative
     # reading is enough to veto a role for that specific supported identity.
     for channel in range(3):
-        local = union(jnp.where(kind == channel, names, 0), 1)
+        local = _extend(union(jnp.where(kind == channel, names, 0), 1))
         positive = union(only & local, 0)
         common = support & ~union(only & ~local, 0)
         accepted = jnp.where(focus, positive, common)
@@ -540,10 +572,10 @@ def _ready_words(kind, replies, immediate, possible, only, support):
     # A reply comes from one current stage or an immediate Play after every
     # stage. These cases are disjoint, so each sibling votes for at most one
     # channel. A silent or differently named sibling vetoes the entire vote.
-    voted = union(jnp.where(replies != 0, _bit(kind), 0), 1)
+    voted = _extend(union(jnp.where(replies != 0, _bit(kind), 0), 1))
     voted |= (immediate != 0).astype(jnp.uint32)
     common = ~union(jnp.where(possible[:, None], ~voted, 0), 0)
-    local = immediate | union(replies, 1)
+    local = immediate | _extend(union(replies, 1))
     allowed = support & ~union(only & ~local, 0)
     ready = (common[:, None] & _bit(jnp.arange(4))[None, :]) != 0
     play = jnp.where((voted & 1) != 0, local, 0)
@@ -568,7 +600,7 @@ def _roles(frame, row, hand, group, stages, votes, previous):
     # A focus card always names a Play even when it serves as a fallback.
     focus = hand.cards == group.focus
     kind = jnp.where(focus, 0, stages.role[:, :, None] - 1)
-    enabled = group.present & group.allowed[:, None, None]
+    enabled = group.present & _first(group.allowed)[:, None, None]
     member = enabled & ((votes.names[:, :, None] & _bit(hand.positions)) != 0)
     first = enabled & ((votes.ready[:, :, None] & _bit(hand.positions)) != 0)
     names = jnp.where(member, stages.mask[:, :, None], 0)
@@ -577,7 +609,7 @@ def _roles(frame, row, hand, group, stages, votes, previous):
     # A current Play names the original focus, and a Save its own class.
     active = group.possible & ~group.retired
     original = jnp.where(active[:, None] & focus, group.identity[:, None], 0)
-    now = group.play & (stages.current == 4)
+    now = group.play & (_extend(stages.current, 4) == 4)
     immediate = jnp.where(now[:, None], original, 0)
     possible = group.possible & group.accepted
     only = jnp.where(possible[:, None], group.domains, 0)
@@ -593,14 +625,13 @@ def _roles(frame, row, hand, group, stages, votes, previous):
     ready |= previous.ready & ~jnp.where((jnp.arange(4) == 1) | (jnp.arange(4) == 2), clear, 0)
     return roles, ready, plays
 
-def _meaning(frame, row, group, stages):
+def _meaning(frame, row, group):
     """Collect original receiver words, roles and common side reservations.
 
     Args:
         frame: Publicly dead identities.
         row: Current numerical owner.
         group: Surviving original meanings.
-        stages: All original roles, including retired stages.
 
     Returns:
         Surviving domain, four focus roles and one common reservation.
@@ -616,7 +647,7 @@ def _meaning(frame, row, group, stages):
     # Prefix reservations span exactly the same color through the focus.
     ordinal = jax.lax.population_count((group.identity - jnp.uint32(1)).astype(jnp.int32))
     prefix = (group.identity << jnp.uint32(1)) - _bit(5 * (ordinal // 5))
-    accounted = jnp.where(_any(stages.role != 0, 1), prefix, group.identity)
+    accounted = jnp.where(group.historical, prefix, group.identity)
     accounted = jnp.where(group.allowed, accounted, 0)
     surviving = group.alive & group.possible
     full = jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
@@ -656,7 +687,7 @@ def _sides(ledger, hand, key, reservation):
     return added, positive & reserved, positive & ~reserved
 
 
-def _merge(frame, ledger, row, hand, group, stages, previous, laws):
+def _merge(frame, ledger, row, hand, group, previous, laws):
     """Keep factual and rejected readings separate in chronological order.
 
     Args:
@@ -665,7 +696,6 @@ def _merge(frame, ledger, row, hand, group, stages, previous, laws):
         row: Numerical owner.
         hand: Requested positions.
         group: Current clue and possible alternatives.
-        stages: Original stage roles.
         previous: Earlier owner results.
         laws: Current updated roles, conditions, proof and focus plays.
 
@@ -673,7 +703,7 @@ def _merge(frame, ledger, row, hand, group, stages, previous, laws):
         Accumulated owner facts after this group.
     """
     # A conflicting intersection permanently withdraws a receiver meaning.
-    words, meanings, reservation = _meaning(frame, row, group, stages)
+    words, meanings, reservation = _meaning(frame, row, group)
     live = ledger.interpreted[group.index] & ~group.accepted & ~ledger.retired[group.index]
     here = live & hand.owned & (hand.cards == group.focus) & (words != 0)
     before = previous.domains
@@ -826,7 +856,7 @@ def _store(row, result, outputs):
         output[row, slots] = value
 
 
-def _direct_laws(frame, row, hand, group, previous, evidence):
+def _direct_laws(frame, ledger, row, hand, group, previous):
     """Resolve the focus when no possible interpretation has an open stage."""
     # Only the focus can gain a new role. Other positions still retain every
     # bit unsupported by any sibling, just as in the general intersection.
@@ -862,33 +892,46 @@ def _direct_laws(frame, row, hand, group, previous, evidence):
     allowed = ~group.retired & group.present & group.allowed
     claims = jnp.where(allowed, group.identity & ~frame.dead[row], 0)
     common = ~union(jnp.where(group.possible, ~claims, 0), 0)
-    claim = jnp.where(evidence.hidden & _any(possible, 0), common, 0)
-    certificate = _merge_claim(previous.certificate, claim, evidence)
+    def certify():
+        """Retain the cheapest certificate for the shared focus identity."""
+        # Only a shared, still-useful identity can consume a transitive proof.
+        evidence = _proof(frame, ledger, row, group.index)
+        claim = jnp.where(evidence.hidden, common, 0)
+        return _merge_claim(previous.certificate, claim, evidence)
+
+    shared = _any(possible, 0) & (common != 0)
+    certificate = jax.lax.cond(shared, certify, lambda: previous.certificate)
     return roles, ready, previous.conditions, certificate, plays
 
 
-def _laws(frame, ledger, row, hand, group, stages, previous, evidence):
-    """Test only stages which can affect a surviving interpretation."""
-    # A completed or dismissed stage can no longer name a supplier.
-    required = stages.pending & ((stages.role != 0) | stages.conditional)
-    required &= group.possible[:, None]
+def _laws(frame, ledger, row, hand, group, previous):
+    """Read candidate evidence only for surviving Play stages."""
+    # Every current role is already indexed in the high four schedule bits.
+    required = union(group.pending, 0) != 0
 
     def direct():
         """Combine the focus and reservations without a candidate table."""
         # No pending supplier can admit a Prompt or Finesse reply.
-        return _direct_laws(frame, row, hand, group, previous, evidence)
+        return _direct_laws(frame, ledger, row, hand, group, previous)
 
     def connected():
         """Evaluate each original commitment against all of its siblings."""
         # Conditional replies and obligations still need every retained lane.
+        evidence = _proof(frame, ledger, row, group.index)
+        stages = _stages(ledger, group)
         votes = _votes(frame, ledger, row, group, stages, evidence)
-        conditions = _conditions(frame, row, hand, group, stages, votes)
+        paired = stages.conditional & stages.pending & (votes.blocker >= 0)
+        paired &= _first(group.possible & group.allowed)[:, None]
+        needed = group.present & group.accepted & _any(_any(paired, 1), 0)
+        conditions = jax.lax.cond(
+            needed, lambda: _conditions(frame, row, hand, group, stages, votes),
+            lambda: jnp.zeros((4,), jnp.bool_))
         claim = _claims(frame, row, group, stages, votes, evidence)
         certificate = _merge_claim(previous.certificate, claim, evidence)
         roles, ready, plays = _roles(frame, row, hand, group, stages, votes, previous)
         return roles, ready, conditions, certificate, plays
 
-    return jax.lax.cond(_any(_any(required, 1), 0), connected, direct)
+    return jax.lax.cond(required, connected, direct)
 
 
 def _kernel(frame, ledger, queue, side, *outputs):
@@ -920,10 +963,8 @@ def _kernel(frame, ledger, queue, side, *outputs):
         offset = jax.lax.population_count((lowest - jnp.uint32(1)).astype(jnp.int32))
         slot = offset | (upper.astype(jnp.int32) << 5)
         group = _group(frame, ledger, queue, row, hand, slot)
-        evidence = _proof(frame, ledger, row, group.index)
-        stages = _stages(ledger, group)
-        laws = _laws(frame, ledger, row, hand, group, stages, previous, evidence)
-        current = _merge(frame, ledger, row, hand, group, stages, previous, laws)
+        laws = _laws(frame, ledger, row, hand, group, previous)
+        current = _merge(frame, ledger, row, hand, group, previous, laws)
         following = remaining ^ lowest
         return jnp.where(upper, low, following), jnp.where(upper, following, high), current
 
