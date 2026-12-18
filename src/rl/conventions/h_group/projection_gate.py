@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates, lane_closure, provenance, record_geometry, role_projection, round_kernel
+from . import duplicates, provenance, record_geometry, role_projection, round_kernel
 from .matching_kernel import copy_limits, union
 
 
@@ -175,7 +175,8 @@ def _limits(owners, row, capacity):
         capacity: Identity masks with zero, one, two and three copies.
 
     Returns:
-        Whether the original hand is settled and three direct-pin bounds.
+        Whether the hand is settled, three direct-pin bounds, and whether
+        visible promises leave direct pins available.
     """
     # Keep each physical card in its own lane. A known concealed card
     # consumes a copy whether or not a clue also makes the card useful.
@@ -205,122 +206,111 @@ def _limits(owners, row, capacity):
     # slot. These two masks let every later focus exclude its own pair.
     pair = jax.lax.population_count(words.astype(jnp.int32)) == 2
     any_pair, shared = copy_limits(jnp.where(hidden & pair, words, 0))
-    return settled, (any_pair, shared, last)
+
+    # A duplicate visible promise bars a direct pin even when settled.
+    _, external = copy_limits(jnp.where(hidden, 0, promised))
+    return settled, (any_pair, shared, last), external == 0
 
 
-def _qualify(owners, suppliers, row, targets, original):
-    """Apply the shared supplier laws in the same physical card registers.
+def _qualify(frame, row, position):
+    """Qualify just one proof or one pending attempt in the original order.
 
     Args:
-        owners: Immutable evidence of all observers and modeled owners.
-        suppliers: Established ordinary and permitted visible sources.
-        row: Current numerical owner.
-        targets: Output qualifications and original reader words.
-        original: Output independent cards for conditional attempts.
+        frame: Immutable owner facts, masks and visible sources.
+        row: Numerical owner consuming the evidence.
+        position: Supplier positions in original response order.
+
+    Returns:
+        Local source permissions and original words for conditional attempts.
     """
-    # Use the same four fields that qualify a supplier in a diagnostic scope.
-    offsets = jnp.arange(32)
-    slots = jnp.minimum(offsets, 19)
+    # A direct group usually needs neither proof nor attempted response.
+    # Dynamic positions stay in registers throughout an actual lookup.
+    scope, suppliers = frame.qualified
+    slots = position.reshape((-1,))
     keys = row, slots[:, None], jnp.arange(2)[None, :]
 
     def read(field):
-        """Read a card word or both halves of its transitive proof."""
-        # Padded lanes use the last real position and are never published.
+        """Read the requested supplier or both halves of its evidence."""
+        # Source references keep their complete original card layout.
         return field[keys] if field.ndim == 3 else field[row, slots]
 
     sources, visible = jax.tree.map(read, suppliers)
-    scope = owners.scope
     facts = SimpleNamespace(
         raw=read(scope.raw), ground=read(scope.ground), positive=read(scope.positive),
         strong=read(scope.strong), hidden=read(scope.hidden), owned=read(scope.owned),
         dead=scope.dead[row], playable=scope.playable[row], bits=read(scope.bits),
         original_dependencies=read(scope.original_dependencies))
-    # A hidden donor can use an independent certificate only when none of
-    # its readers belongs to the modeled owner's hand.
+
+    # Each owner has four requested positions. A source that read any
+    # of those original cards cannot constrain an outer hidden attempt.
     involved = jnp.zeros_like(slots, dtype=jnp.uint32)
+    own = frame.targets[row, jnp.arange(4)]
     for half in (0, 1):
-        bits = scope.bits[row, slots, half]
-        held = union(jnp.where(facts.owned, bits, 0), 0)
+        held = union(scope.bits[row, own, half], 0)
         involved |= suppliers[0].readers[row, slots, half] & held
     independent = sources.established & (involved == 0)
     external = facts.raw & facts.ground
     external &= jnp.where(independent, sources.masks, jnp.uint32((1 << 25) - 1))
-    words = jnp.where(facts.hidden & ~facts.owned, external, read(owners.support))
-    pl.store(original, (row, offsets), words, mask=offsets < 20)
+    words = jnp.where(facts.hidden & ~facts.owned, external, read(frame.support))
 
-    result = role_projection._group_supplier_inputs(
-        read(owners.proof), sources, facts, visible)
-    for value, target in zip(result, targets, strict=True):
-        if value.ndim == 1:
-            pl.store(target, (row, offsets), value, mask=offsets < 20)
-        else:
-            key = row, offsets[:, None], jnp.arange(2)[None, :]
-            live = jnp.broadcast_to(offsets[:, None] < 20, value.shape)
-            pl.store(target, key, value, mask=live)
+    # Only the visible-copy test may consult the extra observed sources.
+    values = role_projection._group_supplier_inputs(
+        read(frame.proof), sources, facts, visible)
+    shaped = tuple(value.reshape(position.shape + value.shape[1:]) for value in values)
+    return shaped, words.reshape(position.shape)
 
 
-def _retain(owners, closure, row, target):
-    """Publish the same two concealed hands used for all four original rounds.
+def lookup(frame, row, position):
+    """Qualify only the cards requested by this particular supplier test.
 
     Args:
-        owners: Independent final owner evidence.
-        closure: Physical limits in this warp's registers.
-        row: Corresponding numerical owner.
-        target: Unpadded limits for this owner's chronological consequences.
+        frame: Current owner evidence and immutable source facts.
+        row: Numerical owner position.
+        position: Card slots from the original response or proof program.
+
+    Returns:
+        Permissions for those specific cards and their unconditioned words.
     """
-    # Occupied concealed slots alone can change under an owner interpretation.
-    for index in range(8):
-        key = row, index
-        target.indices[key] = closure.indices[key]
-        target.valid[key] = closure.valid[key]
-        target.strong[key] = closure.strong[key]
-    for index in range(4):
-        target.capacity_words[row, index] = closure.capacity_words[row, index]
-    target.external_once[row] = closure.external_once[row]
-    target.external_twice[row] = closure.external_twice[row]
+    # A compact projection receives the source facts directly. Generic
+    # callers can supply the already expanded permissions for every card.
+    if frame.original is None:
+        return _qualify(frame, row, position)
 
-    # The remaining occupied cards have a fixed visible assignment.
-    offsets = jnp.arange(32)
-    slots = jnp.minimum(offsets, 19)
-    scope = owners.scope
-    visible = (scope.cards[row, slots] >= 0) & ~scope.hidden[row, slots]
-    pl.store(target.external, (row, offsets), visible, mask=offsets < 20)
+    def select(field):
+        """Project the existing fallback qualifications into card order."""
+        # Dependencies and masks use the same original coordinate.
+        if field.ndim == 2:
+            return field[row, position]
+        return field[row, position[..., None], jnp.arange(2)]
+
+    return tuple(select(field) for field in frame.qualified), frame.original[row, position]
 
 
-def _kernel(owners, suppliers, ledger, queue, laws, reserve, touches,
-            counts, closure, qualified, original, stable, pins):
-    """Prepare the complete scheduling and supplier premises in one warp.
+def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins):
+    """Prepare chronological orders and shared direct-pin checks in one warp.
 
     Args:
         owners: Existing final scopes with ordinary support and proofs.
-        suppliers: Independently permitted sources for these scopes.
         ledger: Physical records for all five observers.
         queue: Owner-to-observer and hand coordinates.
         laws: Chronological role schedule for each owner.
         reserve: Independent reservation order.
         touches: Independent touch order.
         counts: Number of required chronological visits.
-        closure: Shared copy limits for each alternative of this owner.
-        qualified: Final useful-supplier and visible-copy permissions.
-        original: Conditional observer permissions before local conditioning.
-        stable: Whether ordinary closure has already settled.
+        stable: Whether a settled hand permits direct local pins.
         pins: Copy limits that every direct alternative can reuse.
     """
     # Use one actual hand and its current evidence for every original group.
     row = pl.program_id(0)
     scope = owners.scope
     capacity = round_kernel._capacities(scope, row)
-    limits = round_kernel._closure(owners, row, capacity)
-    _retain(owners, limits, row, closure)
-    _qualify(owners, suppliers, row, qualified, original)
     frame = SimpleNamespace(cards=scope.cards, hidden=scope.hidden, bits=scope.bits,
-                            owned=scope.owned, dead=scope.dead, support=owners.support,
-                            closure=limits)
+                            owned=scope.owned, dead=scope.dead, support=owners.support)
     owned = scope.owned[row, queue.targets[row, jnp.arange(4)]]
-    settled, bounds = _limits(owners, row, capacity)
+    settled, bounds, direct = _limits(owners, row, capacity)
     for output, word in zip(pins, bounds, strict=True):
         output[row] = word
-    stable[row] = settled
+    stable[row] = settled & direct
     law, side = _schedule(frame, ledger, queue, row, owned, settled)
     for dest, values in zip((laws, reserve, touches), (law, *side), strict=True):
         dest[row, 0], dest[row, 1] = values
@@ -329,26 +319,19 @@ def _kernel(owners, suppliers, ledger, queue, laws, reserve, touches,
 
 
 def _shapes(rows):
-    """Use the existing card, proof and concealed-hand dimensions for output."""
-    # Each scheduled owner needs the same four-card hand and eight slots.
+    """Reserve only the three group orders and their shared hand checks."""
+    # The original sources stay in place until a reading asks for them.
     def field(*axes, dtype=jnp.uint32):
         """Describe an owner operand in its unpadded output layout."""
         # A scalar is also a separate slot for each owner.
         return jax.ShapeDtypeStruct((rows, *axes), dtype)
 
-    closure = lane_closure.Geometry(
-        field(8, dtype=jnp.int32), field(8, dtype=bool), None, field(8, dtype=bool),
-        field(4), field(), field(), field(20, dtype=bool), None)
-    words = field(20)
-    flags = field(20, dtype=bool)
-    proof = field(20, 2)
-    qualified = words, flags, flags, proof, words, proof, words, proof
-    fields = field(dtype=jnp.int32), closure, qualified, words, field(dtype=bool)
+    fields = field(dtype=jnp.int32), field(dtype=bool)
     return (field(2),) * 3 + fields + ((field(),) * 3,)
 
 
 def plan(bank, geometry, owners, suppliers):
-    """Prepare all three orders beside the owner-specific proof fields.
+    """Plan the original groups while retaining the shared source evidence.
 
     Args:
         bank: Shared original ledger.
@@ -369,9 +352,6 @@ def plan(bank, geometry, owners, suppliers):
     run = pl.pallas_call(
         _kernel, out_shape=_shapes(rows), grid=(rows,), name="hsm_owner_plan",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
-    keep, reserve, touched, counts, limits, qualified, original, stable, pins = run(
-        owners, suppliers, ledger, queue)
-    limits = limits._replace(hidden=limits.valid, dead=owners.scope.dead)
-    final = owners._replace(closure=limits, qualified=qualified, original=original,
-                            settled=stable)
+    keep, reserve, touched, counts, stable, pins = run(owners, ledger, queue)
+    final = owners._replace(qualified=(owners.scope, suppliers), settled=stable)
     return final, keep, (reserve, touched, pins), counts

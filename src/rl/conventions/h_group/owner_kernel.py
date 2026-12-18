@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates, hsm_types, owner_stage, record_geometry, round_kernel
+from . import duplicates, hsm_types, owner_stage, projection_gate, record_geometry, round_kernel
 from .matching_kernel import union
 
 
@@ -22,7 +22,7 @@ class _Frame(NamedTuple):
     owned: jax.Array
     hidden: jax.Array
     ground: jax.Array
-    original: jax.Array
+    original: jax.Array | None
     dead: jax.Array
     playable: jax.Array
     qualified: tuple
@@ -31,7 +31,6 @@ class _Frame(NamedTuple):
     proof: jax.Array
     closure: object
     slots: jax.Array
-    occupied: jax.Array
     strong: jax.Array
 
 
@@ -248,7 +247,7 @@ def _group(frame, ledger, queue, row, hand, slot):
         return group, jnp.bool_(False)
     _, prefix, _ = record_geometry.lane_schedule(ledger.geometry, key, original)
     stage = possible & play & ((prefix > 0) | (pending != 0))
-    stable = queue.settled[row] & (frame.closure.external_twice[row] == 0)
+    stable = queue.settled[row]
     # Exclude the focus itself when it is the only two-choice card with
     # these faces. A different pair could start a further mandatory move.
     pair = jax.lax.population_count(word.astype(jnp.int32)) == 2
@@ -320,9 +319,9 @@ def _proof(frame, ledger, row, key):
     first = frame.bits[row, position, 0]
     second = frame.bits[row, position, 1]
     member = (slots < 20) & (((first & low) | (second & high)) != 0)
-    readers = frame.qualified[3]
-    low |= union(jnp.where(member, readers[row, position, 0], 0), 0)
-    high |= union(jnp.where(member, readers[row, position, 1], 0), 0)
+    readers = projection_gate.lookup(frame, row, position)[0][3]
+    low |= union(jnp.where(member, _half(readers, 0), 0), 0)
+    high |= union(jnp.where(member, _half(readers, 1), 0), 0)
 
     # A transitive visible reader also disqualifies hidden-copy guarantees.
     involved = ((first & low) | (second & high)) != 0
@@ -346,34 +345,38 @@ def _stages(ledger, group):
                    pending, current, flags, cursor)
 
 
-def _qualified(frame, row, group, stages, evidence, position):
+def _half(words, index):
+    """Select one of the two evidence words already held in registers."""
+    # Select the requested reader word without slicing a register array.
+    return union(jnp.where(jnp.arange(2) == index, words, 0), words.ndim - 1)
+
+
+def _qualified(group, stages, evidence, facts):
     """Test the independent supplier and visible-copy rules for an attempt.
 
     Args:
-        frame: Immutable known, promised and already visible identities.
-        row: Current owner index.
         group: This clue's original focus.
         stages: Original requirements.
         evidence: Dependencies of this group's proposed useful guarantee.
-        position: Candidate's present position for each stage.
+        facts: Qualified supplier and visible copy evidence for the attempt.
 
     Returns:
         Qualification for hidden supply and coverage by a visible copy.
     """
     # A lane's own focus-dependent Finesse pin cannot supply its prerequisite.
-    known, promised, playable, _, pooled, footprint, visible, dependencies = frame.qualified
-    low = footprint[row, position, 0]
-    high = footprint[row, position, 1]
+    known, promised, playable, _, pooled, footprint, visible, dependencies = facts
+    low = _half(footprint, 0)
+    high = _half(footprint, 1)
     dependent = jnp.where(group.focus < 32, low, high) & _bit(group.focus)
     independent = (group.focus < 0) | (dependent == 0)
-    certain = known[row, position] | jnp.where(independent, pooled[row, position], 0)
-    qualified = ((certain & stages.mask) != 0) | promised[row, position]
-    qualified |= ((stages.role == 1) & playable[row, position]) | (stages.role == 2)
+    certain = known | jnp.where(independent, pooled, 0)
+    qualified = ((certain & stages.mask) != 0) | promised
+    qualified |= ((stages.role == 1) & playable) | (stages.role == 2)
 
     # A copy credited to an outside target cannot be charged twice.
-    outside = dependencies[row, position, 0] & ~evidence.low
-    outside |= dependencies[row, position, 1] & ~evidence.high
-    return qualified, (outside == 0) & ((visible[row, position] & stages.mask) != 0)
+    outside = _half(dependencies, 0) & ~evidence.low
+    outside |= _half(dependencies, 1) & ~evidence.high
+    return qualified, (outside == 0) & ((visible & stages.mask) != 0)
 
 
 def _first(words):
@@ -414,8 +417,21 @@ def _votes(frame, ledger, row, group, stages, evidence):
     names = ready = jnp.zeros_like(stages.mask)
     last = previous = jnp.full_like(stages.role, -1)
     invalid = covered = jnp.zeros_like(stages.pending)
-    for attempt in range(4):
+
+    # A gap in the window never renumbers a later attempt. Keep passed
+    # attempts too, since they can still cover a visible copy.
+    needed = stages.pending & ((stages.role != 0) | stages.conditional)
+    needed &= _first(group.possible)[:, None]
+    members = union(union(jnp.where(needed, stages.flags & 15, 0), 1), 0)
+
+    def cast(_, ballots):
+        """Vote once for the next original position in every live window."""
+        # Reuse each supplier's proof and readiness before moving forward.
+        remaining, names, ready, last, previous, invalid, covered = ballots
+        bit = remaining & (jnp.uint32(0) - remaining)
+        attempt = jax.lax.population_count((bit - jnp.uint32(1)).astype(jnp.int32))
         position = ledger.geometry.routes.positions[(*key, attempt)].astype(jnp.int32)
+
         # A Save has no active supplier. Only the five Plays can ask for
         # candidate evidence, and their visible domains have no focus pin.
         slot = frame.slots[row, position]
@@ -425,10 +441,11 @@ def _votes(frame, ledger, row, group, stages, evidence):
             domain = jnp.where(slot == index, words[:, None], domain)
         outer = frame.hidden[row, position] & ~frame.owned[row, position]
         outer &= frame.cards[row, position] != group.focus
-        original = jnp.where(outer & stages.conditional, frame.original[row, position], domain)
-        member = (stages.flags & (1 << attempt)) != 0
+        facts, prior = projection_gate.lookup(frame, row, position)
+        original = jnp.where(outer & stages.conditional, prior, domain)
+        member = (stages.flags & bit) != 0
         matches = member & ((original & stages.mask) != 0)
-        qualified, visible = _qualified(frame, row, group, stages, evidence, position)
+        qualified, visible = _qualified(group, stages, evidence, facts)
         covered |= matches & visible
 
         # A passed original still counts toward an already covered copy.
@@ -440,6 +457,11 @@ def _votes(frame, ledger, row, group, stages, evidence):
         ready |= jnp.where(responding & (last < 0) & safe, _bit(position), 0)
         previous = jnp.where(responding, last, previous)
         last = jnp.where(responding, position, last)
+        return remaining ^ bit, names, ready, last, previous, invalid, covered
+
+    count = jax.lax.population_count(members.astype(jnp.int32))
+    initial = members, names, ready, last, previous, invalid, covered
+    _, names, ready, last, previous, invalid, covered = jax.lax.fori_loop(0, count, cast, initial)
 
     # An open conditional window still contributes its ordered blocker pair.
     active = stages.pending & (stages.role != 0)
@@ -1122,11 +1144,10 @@ def project(bank, geometry, owners, initial, keep, counts, feasible):
     # The original seats already determine both halves of the adjustable
     # hand. Apply the same inverse used by all four chronological rounds.
     slots = round_kernel._Slots(scope)[:, jnp.arange(20)]
-    occupied = closure.valid
     frame = _Frame(owners.targets, owners.support, scope.cards, scope.bits, scope.owned,
                    scope.hidden, scope.ground, owners.original, scope.dead,
                    scope.playable, owners.qualified, scope.raw, scope.original_dependencies,
-                   owners.proof, closure, slots, occupied, scope.strong)
+                   owners.proof, closure, slots, scope.strong)
     ledger = _Ledger(bank.focus_card_ids, bank.accepted, bank.interpreted,
                      bank.belief_retired, bank.play_routes.record_ids, bank.save_routes,
                      geometry, bank.touched_card_ids,
