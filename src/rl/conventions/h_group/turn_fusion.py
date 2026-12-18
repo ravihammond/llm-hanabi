@@ -60,7 +60,7 @@ def _settle(state, predicted, blockers, ready, actors):
         actors: Physical players about to act.
 
     Returns:
-        Corrected alive flags, cursors and games matching the entire prediction.
+        Corrected alive flags, cursors and observers matching the entire prediction.
     """
     # A newly ready obligation can only suppress an already predicted change.
     # Use each observer's actual view of this actor's Finesse priority.
@@ -79,7 +79,7 @@ def _settle(state, predicted, blockers, ready, actors):
     changed = predicted.clues.play_routes
     alive = jnp.where(blocked, original.alive, changed.alive)
     cursor = jnp.where(blocked[..., None], original.cursor, changed.cursor)
-    return alive, cursor, ~blocked.any((1, 2, 3))
+    return alive, cursor, ~blocked.any((2, 3))
 
 
 def passed_response(previous, state, authority, active, topology):

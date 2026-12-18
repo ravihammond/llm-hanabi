@@ -32,7 +32,8 @@ def empty(state):
     # The first decision still takes the standard path for all owners.
     donors = preview_history.empty(*state.hand_card_ids.shape)
     routes = state.clues.play_routes
-    return Boundary(donors.valid, donors, donors, state.ready, donors.valid,
+    uncovered = jnp.zeros(state.hand_card_ids.shape[:2], bool)
+    return Boundary(donors.valid, donors, donors, state.ready, uncovered,
                     routes.alive, routes.cursor)
 
 
@@ -57,9 +58,12 @@ def split(combined, extra, *, active_size):
     source = jnp.arange(batch).at[indices].set(addresses, mode="drop")
     actual, original = jax.tree.map(lambda field: field[:batch], combined)
     alternative, preview = jax.tree.map(lambda field: field[source], combined)
-    covered = source >= batch
-    covered &= ~actual.ready.simplified.any((1, 2))
-    covered &= ~actual.unresolved & ~alternative.unresolved
+    # Cohorts are independent by owner. A pass that already withdrew every
+    # original simplification meets the same assumptions before publishing
+    # observed sources and roles. A sibling observer cannot change this proof.
+    restored = actual.ready.simplified & ~alternative.ready.simplified
+    paired = (source >= batch) & ~actual.unresolved & ~alternative.unresolved
+    covered = paired[:, None] & ~restored.any(-1)
     return actual, Boundary(original.valid, original, preview, alternative.ready,
                             covered, alive, cursor)
 
@@ -77,15 +81,21 @@ def resolve(previous, passed, changed, authority, original):
     Returns:
         Chosen donor inputs, remaining refresh mask and passed permissions.
     """
-    # The exact response may contain only a subset of the predicted changes.
-    # Such a game takes the normal complete refresh with its true registry.
+    # A blocked response can change one observer independently of every
+    # other seat. Require every alive bit and every cursor of this reader.
     routes = passed.clues.play_routes
-    match = jnp.all(routes.alive == previous.alive, (1, 2, 3))
-    match &= jnp.all(routes.cursor == previous.cursor, (1, 2, 3, 4))
-    match &= previous.valid & previous.covered & ~passed.unresolved
-    match &= previous.committed.giver == jnp.argmax(authority.cur_player_idx, -1)
-    take = changed & match[:, None]
+    match = jnp.all(routes.alive == previous.alive, (2, 3))
+    match &= jnp.all(routes.cursor == previous.cursor, (2, 3, 4))
+    paired = previous.committed.giver == jnp.argmax(authority.cur_player_idx, -1)
+    valid = previous.valid & ~passed.unresolved & paired
+    take = changed & match & previous.covered & valid[:, None]
     ready = workers.select_lanes(take, previous.ready, original)
-    donors = workers.select_lanes(
-        take.any(-1), previous.passed, previous.committed)
-    return donors._replace(valid=previous.valid), changed & ~take, ready
+
+    # Giver and physical validity refer to the game. Every other donor field
+    # has the same observer axis, including all four frozen SELF rounds.
+    saved = previous.committed
+    passed_rows = previous.passed._replace(valid=None, giver=None)
+    original_rows = saved._replace(valid=None, giver=None)
+    selected = workers.select_lanes(take, passed_rows, original_rows)
+    donors = selected._replace(valid=previous.valid, giver=saved.giver)
+    return donors, changed & ~take, ready

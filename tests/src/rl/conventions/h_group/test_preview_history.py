@@ -147,6 +147,36 @@ def test_response_preview_requires_the_same_cursor_and_a_covered_game():
     np.testing.assert_array_equal(ready.support_masks, expected)
 
 
+def test_response_preview_keeps_independent_observers_and_prior_withdrawals():
+    """A sibling cursor mismatch must not discard a valid observer prediction."""
+    # The first game keeps both simplifications. The second loses an earlier
+    # withdrawal, so its first observer must recover with the correct premise.
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
+    physical = jax.tree.map(lambda value: jnp.repeat(value, 2, axis=0), _deal(4))
+    state = runtime.initialize(physical)
+    routes = state.clues.play_routes
+    facts = jax.tree.map(lambda value: value[jnp.arange(4) % 2], state.ready)
+    facts = facts.replace(simplified=facts.simplified.at[:3, 0, 1].set(True))
+    readings = knowledge.KnowledgeResult(facts, jnp.zeros(4, bool))
+    donors = preview_history.empty(4, 2, 5)
+    donors = donors._replace(
+        valid=jnp.ones(4, bool), giver=jnp.zeros(4, jnp.int32),
+        support=donors.support.at[2:].set(15),
+        stages=donors.stages._replace(support=donors.stages.support.at[2:].set(19)),
+    )
+    predicted = routes.cursor.at[0, 1, 0, 0, 0].set(1)
+    extra = jnp.array([0, 1]), routes.alive, predicted
+    actual, history = response_preview.split((readings, donors), extra, active_size=2)
+    selected, stale, _ = response_preview.resolve(
+        history, state, jnp.ones((2, 2), bool), physical, actual.ready)
+
+    np.testing.assert_array_equal(stale, [[False, True], [True, False]])
+    np.testing.assert_array_equal(selected.support[..., 0, 0], [[15, 0], [0, 15]])
+    for stage in range(4):
+        np.testing.assert_array_equal(
+            selected.stages.support[:, :, stage, 0], [[19, 0], [0, 19]])
+
+
 def test_adapter_retains_original_positional_selected_call():
     """Use the same six arguments for an adapter without a training history."""
     # A compatible runtime may use its own tracker type and know nothing
