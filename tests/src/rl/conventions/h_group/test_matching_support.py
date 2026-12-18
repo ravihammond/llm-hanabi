@@ -21,6 +21,21 @@ EVALUATE_REQUIRED_BATCH = jax.jit(jax.vmap(matching.required))
 EVALUATE_GRID = jax.jit(jax.vmap(jax.vmap(matching.support)))
 
 
+@pytest.mark.jax
+@pytest.mark.parametrize("copies, expected", [(0, False), (7, False), (8, False), (9, True)])
+def test_spare_copy_prefix_keeps_all_eight_slots(copies, expected):
+    """Check the strict spare-copy test on either side of a full eight-card pair."""
+    # All positions could use any of the same three identities. Exactly eight
+    # copies admit a matching, but only the ninth makes every edge safe here
+    # by the strict surplus criterion used to skip a matching calculation.
+    domains = jnp.full(8, 7, jnp.uint32)
+    valid = jnp.ones(8, jnp.bool_)
+    stock = jnp.clip(copies - 3 * jnp.arange(25), 0, 3)
+    identities = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+    spare, _, _ = matching._spare_copies(domains, valid, stock, identities)
+    assert bool(spare) is expected
+
+
 def _original_redundancy_physical_frames():
     """Place the shared original Random83 physical records on their source axes.
 

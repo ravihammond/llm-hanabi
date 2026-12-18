@@ -353,7 +353,16 @@ def _spare_copies(allowed, valid, capacity, bits):
     # counts at least all cards in that subset. Strictly more supply leaves
     # every subset feasible after losing any one copy. This lets us force
     # each flexible edge independently without enumerating subsets.
-    demand = jnp.sum(flexible[None, :] & (supply[None, :] <= supply[:, None]), axis=1)
+    if allowed.size <= 8:
+        # Eight four-bit counters fit in one word. Multiplication by eight
+        # ones in base 16 forms every inclusive prefix at once. No counter
+        # can carry, and a ninth copy already exceeds all possible demands.
+        shift = (4 * jnp.clip(supply - 1, 0, 7)).astype(jnp.uint32)
+        entries = jnp.where(flexible & (supply <= 8), jnp.uint32(1) << shift, 0)
+        prefix = jnp.sum(entries, dtype=jnp.uint32) * jnp.uint32(0x11111111)
+        demand = ((prefix >> shift) & jnp.uint32(15)).astype(jnp.int32)
+    else:
+        demand = jnp.sum(flexible[None, :] & (supply[None, :] <= supply[:, None]), 1)
     tight = flexible & (supply <= demand)
     free = (jnp.min(left) >= 0) & (jnp.max(tight.astype(jnp.int32)) == 0)
     return free, chosen, _available_bits(left, bits)
