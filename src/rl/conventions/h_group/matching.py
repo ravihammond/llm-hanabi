@@ -247,7 +247,7 @@ def _assignment(domains, valid, capacity, bits, cards=None):
     return jax.lax.fori_loop(0, cards, insert, initial)
 
 
-def _residual_reach(domains, assignment, bits, cards):
+def _residual_reach(domains, assignment, bits, cards, *, per_card=False):
     """Prepare shared identity transfers for every supported-edge question.
 
     Args:
@@ -255,9 +255,10 @@ def _residual_reach(domains, assignment, bits, cards):
         assignment: One chosen identity bit per card, or zero for an empty slot.
         bits: One bit for each of the 25 identities.
         cards: Number of original card slots before any register padding.
+        per_card: Keep the original slot order for physical matching.
 
     Returns:
-        One word of reachable identities per starting identity.
+        Reachable identities per occupied slot or per starting identity.
     """
     # Only an assigned card can pass an identity on. Use one pivot per slot
     # and carry one word per card through the closure.
@@ -276,6 +277,9 @@ def _residual_reach(domains, assignment, bits, cards):
         return reach | jnp.where(connected, _card(reach, card), 0)
 
     reach = _card_steps(0, cards, allow_pivot, domains)
+
+    if per_card:
+        return reach
 
     # An identity can stay put or move through any of its occupied copies.
     owners = assignment[:, None] == bits[None, :]
@@ -413,7 +417,7 @@ def _spare_copies(allowed, valid, capacity, bits):
     return free, chosen, _available_bits(left, bits)
 
 
-def _graph(domains, valid, capacity, cards):
+def _graph(domains, valid, capacity, cards, *, per_card=False):
     """Prepare one matching and residual graph for either shared projection.
 
     Args:
@@ -421,6 +425,7 @@ def _graph(domains, valid, capacity, cards):
         valid: Flags for occupied card slots.
         capacity: Available copies per identity.
         cards: Number of original card slots before any register padding.
+        per_card: Return transfer choices per slot for a packed physical hand.
 
     Returns:
         Identity bits, permitted domains, assigned identities, spare copies,
@@ -440,14 +445,15 @@ def _graph(domains, valid, capacity, cards):
         else:
             assigned, left, feasible = _assignment(allowed, valid, capacity, bits, cards)
             spare = _available_bits(left, bits)
-        reach = _residual_reach(allowed, assigned, bits, cards)
+        reach = _residual_reach(allowed, assigned, bits, cards, per_card=per_card)
         return assigned, spare, reach, feasible
 
     if bits.size == 32:
         # On the padded GPU path only forced cards can own a mandatory
         # identity when every other slot has an independent spare.
         free, fixed, unused = _spare_copies(allowed, valid, capacity, bits)
-        answer = jax.lax.cond(free, lambda _: (fixed, unused, bits, free), resolve, None)
+        initial = fixed if per_card else bits
+        answer = jax.lax.cond(free, lambda _: (fixed, unused, initial, free), resolve, None)
     else:
         answer = resolve(None)
     return bits, allowed, *answer
@@ -472,9 +478,17 @@ def support(domains, valid, capacity, *, inline=False):
     def supported_edges(words, occupied, copies):
         """Mark edges supported by an alternating cycle or a path to a spare."""
         # The same assignment supplies every card's supported identities.
-        bits, allowed, assigned, spare, reach, feasible = _graph(words, occupied, copies, cards)
-        supported = (reach[None, :] & (assigned[:, None] | spare)) != 0
-        masks = _reduction(bits.size)(jnp.where(supported, bits[None, :], 0), axis=1)
+        packed = copies.size > IDENTITIES
+        bits, allowed, assigned, spare, reach, feasible = _graph(
+            words, occupied, copies, cards, per_card=packed)
+        # Every spare and the card's own copy are already available. Only
+        # the other occupied slots can offer a further route to either.
+        direct = assigned | spare
+        useful = (reach[None, :] & direct[:, None]) != 0
+        labels = assigned if packed else bits
+        masks = _reduction(bits.size)(jnp.where(useful, labels[None, :], 0), axis=1)
+        if packed:
+            masks |= direct
         return SupportResult(jnp.where(feasible, allowed & masks, 0), feasible)
 
     if not inline and workers.parallel_tiles() and cards in (4, 8):

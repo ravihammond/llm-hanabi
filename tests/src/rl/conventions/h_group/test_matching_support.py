@@ -55,6 +55,34 @@ def test_transfer_loop_preserves_exact_card_choices(monkeypatch, width):
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("width", [4, 8])
+def test_slot_labels_keep_every_supported_edge(monkeypatch, width):
+    """Check the packed slot labels against the ordinary identity graph."""
+    # Cover saturated hands, forced transfers, extra copies and empty slots.
+    rng = random.Random(711)
+    hands = [[rng.randrange(1 << width) for _ in range(width)] for _ in range(256)]
+    hands.extend([[1] * width, [3, 1] + [0] * (width - 2), [7] * width])
+    words = jnp.array(hands, jnp.uint32)
+    valid = words != 0
+    copies = jnp.ones((words.shape[0], 25), jnp.int32)
+    copies = copies.at[::3, :3].set(3).at[1::3, 0].set(0)
+    expected = EVALUATE_BATCH(words, valid, copies)
+
+    # Use the same OR on CPU while exercising the padded GPU representation.
+    monkeypatch.setattr(matching, "_reduction", lambda _: provenance.union)
+    padded = jnp.pad(copies, ((0, 0), (0, 7)))
+
+    def evaluate(hand, occupied, stock):
+        """Apply the inline calculation used inside each packed hand."""
+        # Each hand has its own independent supply and concealed slots.
+        return matching.support(hand, occupied, stock, inline=True)
+
+    actual = jax.jit(jax.vmap(evaluate))(words, valid, padded)
+    for original, packed in zip(expected, actual, strict=True):
+        assert jnp.array_equal(original, packed)
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize("copies, expected", [(0, False), (7, False), (8, False), (9, True)])
 def test_spare_copy_prefix_keeps_all_eight_slots(copies, expected):
     """Check the strict spare-copy test on either side of a full eight-card pair."""

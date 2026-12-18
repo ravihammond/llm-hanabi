@@ -22,6 +22,24 @@ from tests.src.rl.conventions.h_group import scenario_support
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("live", [0, 3, 8])
+def test_inactive_games_retain_all_original_fields(monkeypatch, live):
+    """Keep every field in the correct row across live and finished games."""
+    # Interleave active games so copying a contiguous prefix would be visible.
+    monkeypatch.setattr(pl, "pallas_call", partial(pl.pallas_call, interpret=True))
+    active = (jnp.arange(8) * 3) % 8 < live
+    hands = jnp.arange(8 * 5 * 4, dtype=jnp.int8).reshape(8, 5, 4)
+    current = (hands, (jnp.arange(8, dtype=jnp.uint32), active))
+    previous = jax.tree.map(jnp.bitwise_not, current)
+
+    # The ordinary elementwise choice is independent of the aliased kernel.
+    expected = workers.select_lanes(active, current, previous)
+    result = workers._restore_games(active, current, previous)
+    for original, updated in zip(jax.tree.leaves(expected), jax.tree.leaves(result), strict=True):
+        np.testing.assert_array_equal(original, updated)
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize("count", [0, 1, 4, 5, 8])
 def test_response_rows_never_overwrite_a_previous_game(monkeypatch, count):
     """Exercise empty, sparse and dense responses with interleaved idle games."""

@@ -17,6 +17,54 @@ def parallel_tiles():
     return jax.default_backend() == "gpu"
 
 
+def _restore_games(active, current, previous):
+    """Keep the completed tracker in place and restore only inactive rows.
+
+    Args:
+        active: One selection flag per game.
+        current: Newly computed packed tracker or decision fields.
+        previous: Prior fields in exactly the same physical order.
+
+    Returns:
+        The same record tree with inactive games copied from the previous turn.
+    """
+    from jax.experimental import pallas as pl
+
+    # Reuse each new field as its own result. The previous tracker remains
+    # immutable, so an inactive game can still restore its complete record.
+    batch = active.size
+    fields, tree = jax.tree.flatten(current)
+    rows = tuple(x.reshape(batch, -1) for x in fields)
+    saved = tuple(x.reshape(batch, -1) for x in tree.flatten_up_to(previous))
+    outputs = tuple(jax.ShapeDtypeStruct(x.shape, x.dtype) for x in rows)
+    aliases = {i + 1: i for i in range(len(rows))}
+
+    def kernel(flags, new, old, *targets):
+        """Copy each inactive hand with a single independent program."""
+        # The new rows already contain the selected result for every live game.
+        del new
+        game = pl.program_id(0)
+
+        @pl.when(~flags[game])
+        def restore():
+            """Fill the old row only for a game that did not advance."""
+            # Each field starts at this game's fixed row offset.
+            for source, target in zip(old, targets, strict=True):
+                width = source.shape[1]
+                columns = jnp.arange(pl.next_power_of_2(width))
+                keep = columns < width
+                value = pl.load(source, (game, columns), mask=keep)
+                pl.store(target, (game, columns), value, mask=keep)
+
+    run = pl.pallas_call(
+        kernel, out_shape=outputs, grid=(batch,), name="hsm_inactive_games",
+        input_output_aliases=aliases,
+        compiler_params={"triton": {"num_warps": 8, "num_stages": 1}})
+    result = run(active, rows, saved)
+    values = [x.reshape(y.shape) for x, y in zip(result, fields, strict=True)]
+    return jax.tree.unflatten(tree, values)
+
+
 def select_lanes(mask, selected, otherwise):
     """Select complete immutable game records using one shared lane mask.
 
@@ -35,6 +83,16 @@ def select_lanes(mask, selected, otherwise):
         shape = mask.shape + (1,) * (new.ndim - mask.ndim)
         return jnp.where(mask.reshape(shape), new, old)
 
+    if mask.ndim == 1 and mask.size > 128 and parallel_tiles():
+        from .training import _PackedTrainingState
+        if isinstance(selected, _PackedTrainingState):
+            # Physical games use the same field selection as plain training.
+            games = select_lanes(mask, selected.env_state, otherwise.env_state)
+            updated = _restore_games(mask, selected.carry, otherwise.carry)
+            return selected.replace(env_state=games, carry=updated)
+        hands = getattr(selected, "hand_card_ids", None)
+        if hands is not None and hands.shape[1:] == (5, 4) and selected.clues is None:
+            return _restore_games(mask, selected, otherwise)
     return jax.tree.map(choose, selected, otherwise)
 
 
