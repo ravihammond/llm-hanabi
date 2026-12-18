@@ -556,3 +556,41 @@ raised the extra work to 196,610 visible operations and 15.441 ms.
 [CUDA column writes](l40nativecolumns.csv) reduced local spill loads from
 272 to 80 bytes per thread, but the turn 40 ledger grew from 191 to 263 µs
 and the whole turn added 1.038 ms. Reducing spills alone did not save time.
+
+### How much of each deduction round actually ran?
+
+[Job 9583280](l39census.csv) replayed 57 committed boundaries after profiling.
+The [per-turn counts](l39census-rounds.csv) cover the 1,024 actual games
+including frozen lanes. They exclude extra hypothetical responses. Stage 0
+is the initial SELF update. Stages 1 through 4 import that stage's snapshot
+and overlap remaining SELF work with the foreign owners.
+
+| Maximum per stage across 57 turns | 0 | 1 | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|---:|
+| Active readers | 5,120 | 20,554 | 906 | 8 | 0 |
+| Selected for additional work | 654 | 3,318 | 594 | 8 | 0 |
+| Potential proof groups | 617 | 2,603 | 552 | 12 | 0 |
+| Readers narrowed after the count | 74 | 770 | 4 | 0 | 0 |
+
+At most three groups per reader needed a proof on these deals. A new queue
+can use these counts to choose its initial allocation. Any excess still
+requires the complete path, including later stages when needed. The replay
+added 15.296 ms per turn. Its [source-equivalent repeat](l39moved.csv)
+added 15.725 ms, with recovery code visible on 13 turns. The earlier
+[l39shift](l39shift.csv) result had that marker on six turns.
+
+[Validating responses per observer](l40carryscope.csv) removed later
+recovery markers on this draw. Mean and peak were 14.794 and 16.558 ms.
+[Skipping opening work](l40carryseed.csv) retained the low peak at 16.431 ms
+but averaged 14.823 ms. [Deferring certificate offers](l40dedoffers.csv)
+took 15.946 ms, with mean extra device time rising from 11.773 to 12.443 ms.
+
+[Job 9582112](l39shiftcount.csv) repeated the moving-position implementation
+at 14.807 ms overall and 15.180 ms fully active. Both Nsight samples matched
+the independent replay through turn 40. The 52 plain graphs and 12 direct
+launches used 153,627,724 warp and 4,575,733,700 thread instructions.
+The tracked 131 graphs and 102 direct launches used 3,193,845,932 and
+88,615,090,075 respectively. Across 1,024 active games the net was
+3,040,218,208 warp and 84,039,356,375 thread instructions for a separate
+15.445 ms wall sample. At that mix 1 ms corresponds to 196,841,478 warp
+or 5,441,198,630 thread instructions. This is one turn on the earlier build.
