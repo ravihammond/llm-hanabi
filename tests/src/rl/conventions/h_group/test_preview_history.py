@@ -14,6 +14,7 @@ import pytest
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import knowledge, preview_history, prompt_waits, records
 from rl.conventions.h_group import prospective, storage, workers
+from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -177,6 +178,28 @@ def test_every_predecessor_round_trips_in_the_private_layout():
         direct = prompt_waits.attempt(*arguments, words, sources)
         restored = prompt_waits.attempt(*arguments, packed, sources)
         jax.tree.map(np.testing.assert_array_equal, restored, direct)
+
+
+@pytest.mark.jax
+def test_grouped_training_rows_keep_permissions_and_evidence_together():
+    """Select a new game without changing any field belonging to its neighbor."""
+    # Give the two boards different hands and distinguish their histories too.
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
+    games = jax.tree.map(lambda a, b: jnp.concatenate((a, b)), _deal(4), _deal(3))
+    initial = runtime.initialize(games)
+    history = preview_history.empty(2, 2, 5)
+    previous = initial, history
+    updated = (initial.replace(unresolved=jnp.ones_like(initial.unresolved)),
+               history._replace(giver=jnp.array([0, 1]), valid=jnp.ones(2, bool)))
+    keep = jnp.array([True, False])
+
+    def select(old, new):
+        """Apply the training mask to grouped rows before reading the next turn."""
+        # The same mask must govern small flags, large records and donor proofs.
+        return workers.select_lanes(keep, Carry.pack(*new), Carry.pack(*old)).unpack()
+
+    expected = workers.select_lanes(keep, updated, previous)
+    jax.tree.map(np.testing.assert_array_equal, jax.jit(select)(previous, updated), expected)
 
 
 @pytest.mark.jax

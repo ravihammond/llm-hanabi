@@ -14,6 +14,7 @@ import jax.numpy as jnp
 
 from . import game_topology, hsm_types, jobs, preview_history, semantic_model
 from . import storage
+from .turn_carry import Carry
 
 
 @struct.dataclass
@@ -54,7 +55,7 @@ class HGroupTrainingState:
                 # Only standard games obey the bound on the private clue ledger.
                 if players == 5 and authority.info_tokens.shape[-1] <= 8:
                     tracker = storage.trim(tracker)
-                    return _PackedTrainingState(authority, tracker, history)
+                    return _PackedTrainingState(authority, Carry.pack(tracker, history))
         return cls(authority, tracker, history)
 
     def advance(self, runtime, after, actions, legal, resets):
@@ -87,14 +88,13 @@ class _PackedTrainingState:
     """Keep the compact ledger private to five-player GPU training."""
 
     env_state: Any
-    tracker: hsm_types.HSMState
-    history: preview_history.PreviewHistory
+    carry: Carry
 
     @property
     def hsm_state(self):
         """Present every clue in the public tracker layout for inspection."""
         # Training only reads verdicts, so the compiler can skip this expansion.
-        return storage.publish(self.tracker)
+        return storage.publish(self.carry.unpack()[0])
 
     def advance(self, runtime, after, actions, legal, resets):
         """Reuse the ordinary transition and publish the full tracker on demand.
@@ -110,9 +110,9 @@ class _PackedTrainingState:
             A private training carry and the public update with the same verdict.
         """
         # The history stays paired with the same private group coordinates.
-        before = HGroupTrainingState(self.env_state, self.tracker, self.history)
+        before = HGroupTrainingState(self.env_state, *self.carry.unpack())
         result, update = before.advance(runtime, after, actions, legal, resets)
-        current = _PackedTrainingState(after, result.hsm_state, result.history)
+        current = _PackedTrainingState(after, Carry.pack(result.hsm_state, result.history))
         return current, update.replace(next_state=current.hsm_state)
 
 

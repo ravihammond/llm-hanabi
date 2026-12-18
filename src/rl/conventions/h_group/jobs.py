@@ -338,8 +338,16 @@ def _pack_alternatives(pending):
 
     # Keep the ordinary batch width. Padding reads a valid row and publishes
     # nothing even when that game has a real question elsewhere in the wave.
-    games, codes = jnp.nonzero(chosen, size=batch, fill_value=0)
-    enabled = jnp.arange(batch) < chosen.sum()
+    # Each game has already numbered its candidates. One offset per game
+    # now gives them disjoint destinations without a global candidate scan.
+    sizes = chosen.sum(-1)
+    ends = jnp.cumsum(sizes)
+    starts = ends - sizes
+    position = jnp.where(chosen, starts[:, None] + rank - 1, batch)
+    labels = jnp.arange(chosen.size).reshape(chosen.shape)
+    rows = jnp.zeros(batch, jnp.int32).at[position].set(labels, mode="drop")
+    games, codes = rows // chosen.shape[1], rows % chosen.shape[1]
+    enabled = jnp.arange(batch) < ends[-1]
     return chosen, games, codes, enabled
 
 
