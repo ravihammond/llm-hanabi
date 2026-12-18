@@ -358,3 +358,36 @@ On the earlier fixed-slot schedule, [one preview](l39ledsingle.csv) and
 twenty-five-identity expansion from that calculation. Combining these
 changes requires another fresh replay. [Forced assignments in CUDA](l39physcudaunits.csv)
 took 0.974 ms overall and 0.996 ms fully active with 43 extra kernels.
+
+## Following the remaining work across rounds
+
+[Count closure](l39settle.csv) on the shared fixed-slot source averaged
+16.459 ms and 16.616 ms on 36 full turns. When the count pass had settled
+and the ordered walk changed neither words nor proof, the next local pass
+could offer only the same evidence. Foreign hands still received the
+appropriate observer snapshot. The mean and peak added event counts were
+3,502 and 4,751, with a mean of 180,015 mapped operations. On that same
+cost mix 1 ms corresponds to about 213 events or 10,937 operations.
+
+[Shared permission votes with fixed slots](l39votes.csv) took 16.936 ms
+overall and 17.329 ms over 48 full turns. This combination saved launches
+but did not improve the shared fixed-slot mean. Two changes to that source
+warrant further study on independent deals.
+
+| Change | Added ms | Fully active ms | Full turns | Extra events | Mapped array ops |
+|---|---:|---:|---:|---:|---:|
+| [Keep positions when an original card moves](l39ledanchor.csv) | 16.216 | 16.516 | 35 | 3,385 | 178,307 |
+| [Read long owner histories at fixed strides](l39projfold2.csv) | 16.222 | 16.448 | 23 | 3,387 | 180,016 |
+| [Pack geometry flags](l39ledpolicy.csv) | 16.566 | 16.969 | 49 | 3,408 | 181,035 |
+| [Reserve copies by current position](l39physclaims.csv) | 16.768 | 17.184 | 29 | 3,544 | 191,481 |
+
+The position cache adds 16,384,000 bytes of private carry. The fixed-stride
+reduction publishes one summary for each owner, retaining the original
+chronological winner. Its tracked projection events fell from 258 to 225
+per turn. Both changes require fresh combined measurements.
+
+On separate draws, [response packets](l39ledpacket.csv) cost 17.319 ms,
+[direct hand projection](l39projhand.csv) 17.386 ms and [reversed proof
+membership](l39physveto.csv) 17.001 ms. [Eight concealed slots](l39physhidden.csv)
+cut mapped results to 32.45 billion per turn but took 17.126 ms. All ten
+runs matched the original decisions, inactive rows and tracker digests.
