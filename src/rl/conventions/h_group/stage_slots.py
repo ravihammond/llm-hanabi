@@ -73,7 +73,7 @@ def _read(record, words, spent):
     return Attempt(address, domain, valid)
 
 
-def _respond(attempts, mask, prompt, playable, waits, sources):
+def _respond(attempts, mask, prompt, playable, granted, blocked):
     """Check each original Prompt up to and including the first supplier.
 
     Args:
@@ -81,8 +81,8 @@ def _respond(attempts, mask, prompt, playable, waits, sources):
         mask: Identity required at this stage.
         prompt: Whether ordered safe answers are required.
         playable: Playable identities after earlier stages.
-        waits: Original outside predecessor identities in response order.
-        sources: Outside predecessors still established for this reader.
+        granted: Future replies justified by a retained outside source.
+        blocked: Recorded replies that have lost their independent source.
 
     Returns:
         Final restrictions in response order, suppliers, frontier and safety.
@@ -102,8 +102,8 @@ def _respond(attempts, mask, prompt, playable, waits, sources):
         label = jnp.uint32(1 << index)
         prefix = (suppliers & (label - jnp.uint32(1))) == 0
         visit = prompt & item.valid & prefix
-        wait = jnp.uint32(0) if waits is None else waits[index]
-        safe, future, valid = prompt_waits.attempt(words[index], mask, playable, wait, sources)
+        safe, future, valid = prompt_waits.respond(
+            words[index], mask, playable, granted[index], blocked[index])
         advanced = support_lanes.advance_prefix_ranks(future, safe)
         playable = jnp.where(visit & (suppliers != label), advanced, playable)
         compatible &= ~visit | valid
@@ -160,6 +160,13 @@ def run(route, support, geometry, candidates, initial):
     # All physical lookups precede the dependent stages. Static slot reads
     # and writes leave no candidate reduction inside their chronological loop.
     windows = _prepare(route, support, geometry, candidates)
+    recorded = candidates.wait_masks
+    if recorded is None:
+        recorded, sources = jnp.zeros_like(windows), jnp.uint32(0)
+    else:
+        sources = candidates.wait_sources
+    granted, blocked = prompt_waits.permissions(
+        route.stage_identity_masks[:, None], recorded, sources)
     slots = range(geometry.indices.size)
     state = (tuple(initial[0][slot] for slot in slots), *initial[1:])
 
@@ -173,7 +180,7 @@ def run(route, support, geometry, candidates, initial):
         window = windows[stage]
         attempts = tuple(_read(window[i], words, spent) for i in range(window.size))
         replies, suppliers, playable, valid = _respond(
-            attempts, mask, prompt, playable, *prompt_waits.stage(candidates, stage))
+            attempts, mask, prompt, playable, granted[stage], blocked[stage])
         discharged = (candidates.flags[stage] & 64) != 0
         certain = duplicates.singleton(suppliers) & ~route.conditional[stage]
         words, used = _publish(words, attempts, replies, suppliers, mask,

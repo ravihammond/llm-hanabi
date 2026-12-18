@@ -84,65 +84,40 @@ def _ordinary(route, geometry, original, domains, proof, dependency, reader, act
     return jnp.where(unique, selected, -1), packets
 
 
-def _attempts(positions, valid, words, mask, available, prompt, waits, outside):
-    """Advance only the rank frontier and mark the positions actually visited.
-
-    Args:
-        positions: Current hand positions in the original response order.
-        valid: Eligible originals after earlier successful suppliers.
-        words: Frozen original domains for these candidates.
-        mask: The required stage identity.
-        available: Current hypothetical stack frontier.
-        prompt: Whether this stage has a live Prompt.
-        waits: Original outside predecessors for each candidate, if any.
-        outside: Currently valid outside evidence.
-
-    Returns:
-        Certified slot, visited positions, incidental replies and next ranks.
-    """
-    # The last possible supplier determines whether finding a matching reply
-    # can still advance this stage's hypothetical frontier.
+def _attempts(positions, valid, words, mask, available, prompt, permissions):
+    """Stop at the first matching original or the first failed attempt."""
+    # Before a successful match every visited original must be incidental.
+    # The matching one has a later alternative exactly when two could match.
     order = jnp.arange(positions.size)
     compatible = valid & ((words & mask) != 0)
-    last = jnp.max(jnp.where(compatible, order, -1))
-    pending = prompt
-    selected = jnp.int32(-1)
-    visited = jnp.uint32(0)
-    incidental = jnp.uint32(0)
+    multiple = compatible.sum() > 1
+    grants, blocked = permissions
 
-    def attempt(index, state):
-        """Keep the earlier visited positions and the ranks they unlocked."""
-        # Only a legal incidental response can pass the turn to another card.
-        pending, selected, visited, incidental, available = state
-        trying = pending & valid[index]
-        wait = jnp.uint32(0) if waits is None else waits[index]
-        safe, future, allowed = prompt_waits.attempt(
-            words[index], mask, available, wait, outside)
+    def advance(index, state):
+        """Keep the last reachable boundary and its provisional frontier."""
+        # A missing original outside certificate still matters until that
+        # card becomes playable through an earlier hypothetical response.
+        end, certain, frontier = state
+        trying = valid[index] & (index < end)
+        safe, future, allowed = prompt_waits.respond(
+            words[index], mask, frontier, grants[index], blocked[index])
         safe = jnp.where(allowed, safe, 0)
-        found = (safe & mask) != 0
-        certain = trying & found & duplicates.singleton(safe) & (safe == mask)
-        selected = jnp.where(certain, positions[index], selected)
-
-        # Attempt order matters for ranks. Proofs are unions, so they can be
-        # read once after the position labels are known.
-        visited |= trying.astype(jnp.uint32) << jnp.uint32(index)
-        passed = trying & (safe != 0) & ~found
-        incidental |= passed.astype(jnp.uint32) << jnp.uint32(index)
+        found = allowed & compatible[index]
+        certain |= trying & found & (safe == mask)
+        end = jnp.where(trying & ((safe == 0) | found), index, end)
         advanced = support_lanes.advance_prefix_ranks(future, safe)
-        available = jnp.where(trying & (~found | (last > index)), advanced, available)
-        pending &= ~(trying & ((safe == 0) | found))
+        frontier = jnp.where(trying & (~found | multiple), advanced, frontier)
+        return end, certain, frontier
 
-        return pending, selected, visited, incidental, available
-
-    state = pending, selected, visited, incidental, available
+    state = jnp.where(prompt, positions.size, -1), jnp.bool_(False), available
     if workers.parallel_tiles():
         for index in range(positions.size):
-            state = attempt(index, state)
+            state = advance(index, state)
     else:
-        state = jax.lax.fori_loop(0, positions.size, attempt, state)
-    _, selected, visited, incidental, available = state
-    flags = jnp.uint32(1) << order.astype(jnp.uint32)
-    return selected, (visited & flags) != 0, (incidental & flags) != 0, available
+        state = jax.lax.fori_loop(0, positions.size, advance, state)
+    end, certain, available = state
+    chosen = jnp.where(certain & duplicates.singleton(mask), positions[jnp.clip(end, 0, positions.size - 1)], -1)
+    return chosen, valid & (order <= end), valid & (order < end), available
 
 
 def _prompts(route, geometry, original, literal, proof, dependency, reader, playable):
@@ -166,6 +141,11 @@ def _prompts(route, geometry, original, literal, proof, dependency, reader, play
     positions = original.positions
     labels = jnp.uint32(1) << positions.astype(jnp.uint32)
     words, dependencies = literal[positions], proof[positions]
+    waits = geometry.wait_masks
+    outside = geometry.wait_sources if waits is not None else jnp.uint32(0)
+    recorded = jnp.zeros_like(words) if waits is None else waits
+    grants = prompt_waits.permissions(
+        route.stage_identity_masks[:, None], recorded, outside)
     consumed = jnp.uint32(0)
     active = (route.stage_roles != 0) & ~route.done & ~route.stage_retired
 
@@ -178,7 +158,7 @@ def _prompts(route, geometry, original, literal, proof, dependency, reader, play
         prompt = active[stage] & (route.stage_roles[stage] == 2)
         card, visited, incidental, playable = _attempts(
             positions[stage], valid, words[stage], mask, playable, prompt,
-            *prompt_waits.stage(geometry, stage))
+            tuple(field[stage] for field in grants))
 
         # A packet is selected only at a certain final reply. Its evidence
         # includes the whole prefix through that reply, in its own reader.

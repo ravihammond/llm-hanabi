@@ -272,6 +272,53 @@ def admit(words, required, available, sources):
     return safe, future, waits
 
 
+def _wait_replies(required, recorded):
+    """Expand sixteen stored predecessor bits directly into twenty-five replies."""
+    # The compact ledger stores four ranks of the other four colours. First
+    # space the rank fields, then insert the stage's own absent colour.
+    words = recorded.astype(jnp.uint32)
+    words = (words & 0xFF) | ((words & 0xFF00) << 2)
+    words = (words & 0x3C0F) | ((words & 0x3C0F0) << 1)
+    words <<= jnp.uint32(1)
+    identity = 31 - jax.lax.clz(jnp.maximum(required, jnp.uint32(1)))
+    below = (jnp.uint32(1) << ((identity // 5) * 5)) - 1
+    return (words & below) | ((words & ~below) << 5)
+
+
+def permissions(required, recorded, sources):
+    """Resolve all retained predecessor grants before ordered replies begin."""
+    # A wait in the supplier's own colour cannot repair that response.
+    # A Five has no successor. Defer playability and the candidate's domain
+    # until its actual attempt, after earlier attempts have narrowed aliases.
+    colors = (completed_prefix(required) & jnp.uint32(ONES)) * jnp.uint32(31)
+    if recorded.dtype == jnp.uint16:
+        replies = _wait_replies(required, recorded)
+    else:
+        replies = (recorded & ~jnp.uint32(FIVES)) << jnp.uint32(1)
+    replies &= ~colors
+    allowed = sources << jnp.uint32(1)
+    return replies & allowed, replies & ~allowed
+
+
+def respond(words, required, available, granted, blocked):
+    """Apply prepared permissions to this exact ordered attempt."""
+    # A blocked reply is harmless once an earlier attempt made it playable.
+    # Offers outside the surviving domain cannot extend a hypothetical rank.
+    valid = (words & blocked & ~available) == 0
+    usable = words & granted
+    safe = words & (available | required | usable)
+    certain = (safe & (safe - jnp.uint32(1))) == 0
+    consume = certain & ((usable & ~available) != 0)
+
+    # For a single rank, multiplying by 31 fills five consecutive bits.
+    # The sole Five among them identifies the start of this rank's colour.
+    # Subtracting its One fills exactly the lower ranks, excluding the reply.
+    top = (safe * jnp.uint32(31)) & jnp.uint32(FIVES)
+    spent = safe - (top >> jnp.uint32(4))
+    future = (available & ~jnp.where(consume, spent, 0)) | usable
+    return safe, future, valid & (safe != 0)
+
+
 def attempt(words, required, available, recorded_mask, sources):
     """Recheck one original wait without manufacturing a narrower safe identity.
 
@@ -285,11 +332,10 @@ def attempt(words, required, available, recorded_mask, sources):
     Returns:
         Preserved words, hypothetical frontier and original-wait validity.
     """
-    # A lost Yellow One cannot turn an ambiguous Yellow/Green Two into Green Two.
-    needed = _outside_predecessors(words, required, available) & recorded_mask
-    valid = (needed & ~sources) == 0
-    safe, future = _safe_words(words, required, available, needed & sources)
-    return safe, future, valid & (safe != 0)
+    # Standalone attempts use the same grants as the shared stage readers.
+    recorded = jnp.asarray(recorded_mask, jnp.uint32)
+    granted, blocked = permissions(required, recorded, sources)
+    return respond(words, required, available, granted, blocked)
 
 
 def stage(geometry, index):
