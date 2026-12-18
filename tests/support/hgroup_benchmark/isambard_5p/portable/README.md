@@ -274,3 +274,29 @@ passed independent checks of the complete timed replays. Both subsequent
 Nsight Compute samples failed during the plain step with a driver launch
 error. No hardware instruction difference can be inferred from those partial
 samples. The status in the summary describes the replay.
+
+## Sharing connection permissions
+
+[Job 9570860](calls53run.csv) calculated permission votes once at each
+original position for both possible frontiers. It added 16.963 ms per
+turn and 17.252 ms over 48 fully active turns. All 54,305 live decisions,
+padding and 67 tracker leaves agreed. The 0.015 ms full-turn gap to
+[fixed slots](slots50mix.csv) is too small to rank these changes on separate
+draws. [Its profile](calls53run-work.csv) averaged 3,658 additional events,
+5,033 at peak, with 3,399 mapped executions per turn. Each mapped execution
+averaged 51.6 array operations. At the same mix, a millisecond buys about
+216 events or 10,344 mapped operations. The current mean is 175,458.
+
+The [response filter](width52run.csv) and [narrow Prompt waits](delays53run.csv)
+averaged 17.302 and 17.387 ms. [Restricted readers](read53.csv) cost 17.515 ms,
+[combined conditioning](owners53.csv) 17.766 ms, [packed targets](packed52.csv)
+17.592 ms, [chronological ordering](order53.csv) 17.428 ms and
+[shared supplier geometry](cert53run.csv) 17.936 ms. The [JAX sample](jax52inst.csv)
+matched the reference before the same Nsight launch error as the other two
+backends. The event and HLO tables exclude the hardware sample.
+
+[CUDA job 9571072](native58belief.csv) averaged 0.963 ms, with 0.993 ms over
+48 fully active turns. [Job 9571211](native59ground.csv) took 0.972 and
+0.996 ms over 44 fully active turns. Both added 43 kernels. Their summed
+device durations were 910 and 903 microseconds. The fresh draws and different
+padding make the small difference in wall time inconclusive.

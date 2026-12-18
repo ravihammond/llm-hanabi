@@ -8,8 +8,8 @@ the corresponding plain call. There is no division by the number of games.
 
 Updated 18 December 2026. The fastest portable JAX trial added
 **16.866 ms** per synchronized turn. The target remains below 1 ms.
-CUDA averaged 0.966 ms over the game and 0.910 ms on the 21 fully active turns.
-24 of its 58 turn means fell below 1 ms. CUDA and Pallas use custom GPU
+CUDA averaged 0.963 ms over the game and 0.993 ms on the 48 fully active turns.
+27 of its 58 turn means fell below 1 ms. CUDA and Pallas use custom GPU
 kernels and are tracked separately.
 
 Each row uses a different reserved block of 1,024 games on one GH200.
@@ -22,7 +22,7 @@ Differences between jobs also reflect the deals and sampling keys.
 | Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
 |---|---:|---:|---:|---:|---:|---:|
 | [Pure JAX](portable/slots50mix.csv) | 9569928 | 1.891 | 18.757 | **16.866** | 17.267 | 20.873 |
-| [CUDA](portable/native54sources.csv) | 9570470 | 1.877 | 2.843 | **0.966** | 0.910 | 1.141 |
+| [CUDA](portable/native58belief.csv) | 9571072 | 1.869 | 2.832 | **0.963** | 0.993 | 1.089 |
 | [Pallas](rcompact45.csv) | 9557491 | 1.863 | 4.078 | **2.215** | 2.249 | 2.518 |
 
 The added mean uses every turn until the last game finishes. Fully active
@@ -34,7 +34,7 @@ recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
 | Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Pure JAX | 57 | 48 | 54,260 | 0.107801 | 1.069172 | 0.961371 | 16.840–16.884 |
-| CUDA | 58 | 21 | 54,273 | 0.108852 | 0.164904 | 0.056052 | 0.940–0.993 |
+| CUDA | 58 | 48 | 54,318 | 0.108388 | 0.164241 | 0.055853 | 0.947–0.974 |
 | Pallas | 57 | 39 | 54,250 | 0.106199 | 0.232449 | 0.126250 | 2.199–2.236 |
 
 Two historical measurements used the same fixed set of 58 turns.
@@ -45,7 +45,7 @@ tracker digests agree on all 58 turns. Historical CSVs marked JAX include
 Pallas experiments. Only ordinary CPU-compatible JAX counts toward the goal.
 
 The [portable results](portable/README.md) detail the changes, failed
-experiments and event budgets. The [CUDA trace](portable/native54sources-events.csv)
+experiments and event budgets. The [CUDA trace](portable/native58belief-events.csv)
 adds 43 GPU events per turn. Timings come from the unprofiled paired runs.
 The [matched profiles](portable/README.md#measured-events-and-work-inside-jax-kernels)
 include the exact shared JAX implementation and a fresh Pallas repeat.
