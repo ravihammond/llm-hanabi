@@ -8,8 +8,8 @@ import jax.numpy as jnp
 from . import hsm_types, lifecycle, preview_history, storage, workers
 
 
-class WaitRows(NamedTuple):
-    """Map prospective readers to their unchanged original Prompt witnesses.
+class OriginalRows(NamedTuple):
+    """Map each reader to its original stages and outside Prompt witnesses.
 
     Attributes:
         rows: Physical game index of each committed or hypothetical reader.
@@ -91,7 +91,7 @@ def _expand(real, passed, indices):
 
 
 def _records(state, passed, source):
-    """Share immutable outside suppliers across all prospective readers.
+    """Share original Play stages and outside suppliers across prospective readers.
 
     Args:
         state: Committed public state immediately after the selected action.
@@ -106,14 +106,24 @@ def _records(state, passed, source):
     if batch <= 128 or not storage.packed(state.clues):
         return _expand(state, passed, source)
 
-    # Passing a response cannot change any clue's original outside suppliers.
-    # Keep stage and candidate arrays in reader order for SELF observations.
+    # Silence may close a reading or advance its cursor. The original
+    # attempts, requirements and recorded answers all keep their physical row.
+    frozen = ("stage_identity_masks", "stage_roles", "candidate_ids", "candidate_enabled",
+              "done", "conditional", "stage_retired", "fulfilled_by")
+
+    def reader_fields(current):
+        """Expand only fields that use the numerical reader axis."""
+        # Reattach all physical fields after the new readers are appended.
+        routes = current.clues.play_routes.replace(**dict.fromkeys(frozen))
+        return current.replace(clues=current.clues.replace(
+            play_routes=routes, prompt_waits=None))
+
+    records = _expand(reader_fields(state), reader_fields(passed), source)
+    original = state.clues.play_routes
+    routes = records.clues.play_routes.replace(**{key: getattr(original, key) for key in frozen})
     rows = jnp.concatenate((jnp.arange(batch), source))
-    waits = WaitRows(rows, state.clues.prompt_waits)
-    real = state.replace(clues=state.clues.replace(prompt_waits=None))
-    preview = passed.replace(clues=passed.clues.replace(prompt_waits=None))
-    records = _expand(real, preview, source)
-    return records.replace(clues=records.clues.replace(prompt_waits=waits))
+    waits = OriginalRows(rows, state.clues.prompt_waits)
+    return records.replace(clues=records.clues.replace(play_routes=routes, prompt_waits=waits))
 
 
 def expand(state, physical, topology):

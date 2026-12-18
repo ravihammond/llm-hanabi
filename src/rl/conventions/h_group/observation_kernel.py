@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import clue_sources, duplicates, record_geometry, storage
+from . import clue_sources, duplicates, record_geometry, response_preview, storage
 from .matching_kernel import union
 
 
@@ -26,6 +26,7 @@ class _Inputs(NamedTuple):
     count: jax.Array
     accepted: jax.Array
     saves: object
+    original_rows: jax.Array | None
     fifth: jax.Array
     lookup: jax.Array
     geometry: object
@@ -71,7 +72,8 @@ def _candidate(data, key, lane, stage, window, flags, slot):
         return positions.astype(jnp.int32), after & ((flags & (1 << slot)) != 0)
     game, column, group = key
     observer = data.observers[game, column]
-    card = data.fifth[game, observer, group, lane, stage].astype(jnp.int32)
+    physical = game if data.original_rows is None else data.original_rows[game]
+    card = data.fifth[physical, observer, group, lane, stage].astype(jnp.int32)
     place = data.lookup[game, jnp.maximum(card, 0)]
     held = ((window & 16) != 0) & (card >= 0) & (place > 0)
     return jnp.maximum(place - 1, 0), after & held
@@ -335,10 +337,12 @@ def collect(support, proof, scope, bank, observers, geometry):
     # The fifth attempt is part of the original evidence even though the
     # four ordinary stage positions already cover the standard hand.
     lookup = jax.vmap(record_geometry.current_positions)(scope.cards[:, 0])
+    waits = bank.prompt_waits
+    rows = waits.rows if isinstance(waits, response_preview.OriginalRows) else None
     fifth = bank.play_routes.candidate_ids[..., 4]
     data = _Inputs(support, proof, scope.ground, scope.hidden, scope.bits,
                    observers.astype(jnp.int32), bank.count, bank.accepted, bank.save_routes,
-                   fifth, lookup, geometry)
+                   rows, fifth, lookup, geometry)
     word = jax.ShapeDtypeStruct(support.shape, jnp.uint32)
     pair = jax.ShapeDtypeStruct((*support.shape, 2), jnp.uint32)
     run = pl.pallas_call(

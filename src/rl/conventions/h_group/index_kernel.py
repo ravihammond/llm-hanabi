@@ -21,7 +21,7 @@ class Ledger(NamedTuple):
     plays: object
     saves: object
     waits: object
-    wait_rows: jax.Array | None
+    original_rows: jax.Array | None
 
 
 def _bits(card, half):
@@ -88,11 +88,9 @@ def _witnesses(data, row, target, focus, readers, required, result):
     offsets = jnp.arange(32)
     slot = jnp.minimum(offsets, 19)
     live = offsets < 20
-    # The card lookup stays at this reader's own boundary. Its witness
-    # evidence always comes from the original physical game.
+    # The same physical hand supplies both card locations and witnesses.
     game, observer, group = row
-    physical = game if data.wait_rows is None else data.wait_rows[game]
-    source = physical, observer, group, slot
+    source = game, observer, group, slot
     # The compact bank carries the original labels above the 50 reader
     # bits. Remove both labels before merging any provenance into the group.
     low = data.waits.source_proof[(*source, 0)]
@@ -118,17 +116,19 @@ def _witnesses(data, row, target, focus, readers, required, result):
     pl.store(result.waits, (*target, offsets), packed, mask=live)
 
 
-def _program(routes, row, stage):
+def _program(routes, row, original, stage):
     """Read only the original fields needed to classify each code word."""
-    # Pack each representation using the same definition as regular JAX.
+    # Silence only changes compatibility and the cursor. The immutable
+    # prerequisites and original suppliers keep their physical game index.
     lane = (*row, stage // 4)
-    index = (*lane, stage % 4)
+    current = (*lane, stage % 4)
+    index = (*original, stage // 4, stage % 4)
     return record_program.prepare(routes.replace(
         identities=routes.identities[lane], alive=routes.alive[lane],
         retired=routes.retired[lane], evidence_allowed=routes.evidence_allowed[lane],
         stage_roles=routes.stage_roles[index], conditional=routes.conditional[index],
         done=routes.done[index], stage_retired=routes.stage_retired[index],
-        candidate_enabled=routes.candidate_enabled[index], cursor=routes.cursor[index],
+        candidate_enabled=routes.candidate_enabled[index], cursor=routes.cursor[current],
         stage_identity_masks=routes.stage_identity_masks[index]))
 
 
@@ -219,7 +219,10 @@ def _readings(data, row, target, flags, fifth, program, result):
     mask = _combine(jnp.where(active, bit, 0), 0)
     readings = record_geometry.reading_masks(
         groups, mask, stage_any=_stage_any, combine=_combine)
-    for output, value in zip(result.readings, readings, strict=True):
+    active_save = _combine(jnp.where(active & ~data.saves.retired[index], bit, 0), 0)
+    masks = record_geometry.projection_masks(
+        groups, mask, active_save, stage_any=_stage_any, combine=_combine)
+    for output, value in zip(result.readings + result.projections, readings + masks, strict=True):
         output[target] = value
 
 
@@ -228,7 +231,7 @@ def _unused(result, target):
     # No lookup is needed for an absent focus, wait, or candidate.
     result.retained[target] = jnp.bool_(False)
     result.stage_plan[target] = jnp.uint32(0)
-    for mask in result.readings:
+    for mask in result.readings + result.projections:
         mask[target] = jnp.uint32(0)
     result.focus_position[target] = jnp.int8(-1)
     result.focus_public[target] = jnp.uint32(1 << 25)
@@ -274,9 +277,12 @@ def _live(data, result):
 
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
-    program = _program(data.plays, row, stage)
+    # Extra readers refer to the exact same public cards as their source.
+    physical = game if data.original_rows is None else data.original_rows[game]
+    original = physical, row[1], group
+    program = _program(data.plays, row, original, stage)
     flags, readers, fifth = _candidates(
-        data, row, stage, focus, program, result.routes.positions, target)
+        data, original, stage, focus, program, result.routes.positions, target)
     _readings(data, row, target, flags, fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
     pl.store(result.routes.flags, index, flags, mask=offsets < 20)
@@ -284,7 +290,7 @@ def _live(data, result):
     pl.store(result.program.window_words, index, program.window_words, mask=offsets < 20)
     pl.store(result.program.lane_words, (*target, offsets // 4), program.lane_words,
              mask=(offsets < 20) & (offsets % 4 == 0))
-    _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
+    _witnesses(data, original, target, focus, readers, program.stage_roles != 0, result)
 
 
 def prepare(state, seats, cards):
@@ -304,7 +310,7 @@ def prepare(state, seats, cards):
     plays = bank.play_routes
     waits = bank.prompt_waits
     rows = None
-    if isinstance(waits, response_preview.WaitRows):
+    if isinstance(waits, response_preview.OriginalRows):
         rows, waits = waits
     shape = (*seats.shape, bank.accepted.shape[-1])
 
@@ -319,9 +325,10 @@ def prepare(state, seats, cards):
     outside = entry((20,), jnp.uint32)
     routes = record_geometry.RouteGeometry(entry((5, 4, 4), jnp.int8), entry((5, 4), jnp.uint8))
     readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
+    projections = record_geometry.ProjectionMasks(*(entry((), jnp.uint32),) * 4)
     output = record_geometry.GroupGeometry(
         routes, entry((), jnp.int8), entry((), jnp.uint32), pairs, pairs,
-        program, outside, readings, entry((), jnp.bool_), entry((), jnp.uint32))
+        program, outside, readings, entry((), jnp.bool_), entry((), jnp.uint32), projections)
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
                     bank.focus_card_ids, plays, bank.save_routes, waits, rows)
@@ -330,8 +337,8 @@ def prepare(state, seats, cards):
                           name="hsm_index_originals")
     groups, = call(ledger)
     index = jnp.arange(shape[0])[:, None], seats
-    stages = plays.stage_identity_masks[index]
     original = index if rows is None else (rows[:, None], seats)
+    stages = plays.stage_identity_masks[original]
     requirements = waits.required_masks[original][..., :4]
     # Candidates decode a single original attempt only when needed.
     slots = jnp.zeros_like(groups.program.lane_words, dtype=jnp.uint32)

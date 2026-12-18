@@ -1090,31 +1090,22 @@ def _factual_lanes(groups, saves, support, scope, closure):
     Returns:
         Potential compatibility, focus roles, links and nonfocus narrowing.
     """
-    # Even a retired stage needs its original supplier until discharged.
-    # Consumption and local restrictions can only refute more alternatives.
-    routes = groups.program
-    present = record_geometry.responders(groups)
-    discharged = (groups.routes.flags & jnp.uint8(64)) != 0
-    possible = ((routes.stage_roles == 0) | discharged | present).all(-1)
+    # The stage and save premises stay the same for every owner. Applying
+    # the focus last lets each owner inspect four single-word intersections.
+    masks = groups.projections
+    if masks is None:
+        masks = record_geometry.projection_masks(groups, saves.masks, saves.active_masks)
     focus = record_geometry.focus_domain(groups, support)
-    play = possible & routes.alive & ((routes.identity_masks & focus[:, None]) != 0)
-    compatible = play.any(-1) | ((saves.masks & focus) != 0)
-    active = (play & ~routes.retired).any(-1) | ((saves.active_masks & focus) != 0)
-
-    # A possible but unqualified explanation still describes its focus. It
-    # never contributes a response, condition or restriction of another card.
-    qualified = play & routes.evidence_allowed
-    pending = ((routes.stage_roles != 0) | routes.conditional)
-    pending &= ~routes.done & ~routes.stage_retired
-    linked = (qualified & pending.any(-1)).any(-1)
+    compatible = (masks.possible & focus) != 0
+    active = (masks.active & focus) != 0
+    linked = (masks.linked & focus) != 0
 
     # A narrower local domain can change a nonfocus veto even without an
     # active response. Keep every possible source of that change.
     mutable = scope.hidden & ~duplicates.singleton(support)
     readers = provenance.union(jnp.where(mutable[:, None], scope.bits, 0), 0)
-    writers = record_geometry.writer_lanes(groups, present, discharged)
     narrows = provenance.intersects(groups.supplier_bits, readers)
-    narrows &= (qualified & writers).any(-1)
+    narrows &= (masks.writers & focus) != 0
     narrows |= ~duplicates.singleton(focus) | ~_settled(support, closure)
     return compatible, active, linked, narrows
 

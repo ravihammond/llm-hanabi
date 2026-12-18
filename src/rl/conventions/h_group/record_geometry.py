@@ -127,6 +127,50 @@ def reading_masks(groups, saves, *, stage_any=jnp.any, combine=provenance.union)
         combine(jnp.where(simple, alive, 0), -1) | saves)
 
 
+class ProjectionMasks(NamedTuple):
+    """Keep focus eligibility independent of the owner's current support."""
+
+    possible: jax.Array
+    active: jax.Array
+    linked: jax.Array
+    writers: jax.Array
+
+
+def projection_masks(groups, saves, active_saves, *, stage_any=jnp.any,
+                     combine=provenance.union):
+    """Share the factual Play conditions before reading each owner's focus.
+
+    Args:
+        groups: Immutable alternative and supplier records for these readers.
+        saves: Alive Save identities.
+        active_saves: Save identities whose original roles remain current.
+        stage_any: Stage vote used by the ordinary or packed calculation.
+        combine: Identity union in the same backend.
+
+    Returns:
+        Four identity sets covering the independent projection decisions.
+    """
+    # Each live requirement needs either an original answer or a remaining
+    # responder. Failing this test excludes a reading from all five owners.
+    routes = groups.program
+    present = responders(groups)
+    discharged = (groups.routes.flags & jnp.uint8(64)) != 0
+    required = routes.stage_roles != 0
+    missing = stage_any(required & ~discharged & ~present, -1)
+    possible = jnp.where(routes.alive & ~missing, routes.identity_masks, 0)
+    active = jnp.where(~routes.retired, possible, 0)
+
+    # Unqualified readings can still explain a focus. A linked duty or a
+    # narrowing in another hand must come from a qualified reading.
+    qualified = jnp.where(routes.evidence_allowed, possible, 0)
+    pending = (required | routes.conditional) & ~routes.done & ~routes.stage_retired
+    linked = jnp.where(stage_any(pending, -1), qualified, 0)
+    written = writer_lanes(groups, present, discharged, stage_any=stage_any)
+    writers = jnp.where(written, qualified, 0)
+    return ProjectionMasks(combine(possible, -1) | saves, combine(active, -1) | active_saves,
+                           combine(linked, -1), combine(writers, -1))
+
+
 class GroupGeometry(NamedTuple):
     """Keep one original group's public geometry without numerical domains.
 
@@ -141,6 +185,7 @@ class GroupGeometry(NamedTuple):
         readings: Immutable identity tests shared across owners and rounds.
         retained: Optional live supplier relation including every original slot.
         stage_plan: Play lengths, open Prompts and group Finesse eligibility.
+        projections: Identity sets tested against the final owner focus.
     """
 
     routes: RouteGeometry
@@ -153,6 +198,7 @@ class GroupGeometry(NamedTuple):
     readings: ReadingMasks | None = None
     retained: jax.Array | None = None
     stage_plan: jax.Array | None = None
+    projections: ProjectionMasks | None = None
 
 
 def stage_schedule(group, key):
