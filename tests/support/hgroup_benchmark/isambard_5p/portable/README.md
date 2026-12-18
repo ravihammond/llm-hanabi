@@ -408,3 +408,31 @@ mapped operations to 194,628. The mean alone does not justify adoption.
 0.981 ms over 31 full turns. All three jobs passed the independent checks.
 Job 9571455 ran out of its 32-minute allocation compiling the tracked
 matching experiment. It provided no gameplay timing.
+
+### Instructions on one full turn
+
+[Job 9573299](l39graph.csv) repeated the permission votes on 1,024 fresh
+games. Both profiler replays matched through turn 40. Nsight Compute
+measured the complete turn in separate processes with graph profiling,
+natural clocks and no cache flush. The profile caught the same numbers of
+graphs and direct launches as the independent [event trace](l39graph-events.csv).
+
+| Turn 40 | Graphs | Direct launches | Warp instructions | Thread instructions |
+|---|---:|---:|---:|---:|
+| Plain | 52 | 12 | 153,625,472 | 4,575,618,454 |
+| Tracked | 127 | 98 | 3,907,008,655 | 110,630,122,858 |
+| Added | 75 | 86 | 3,753,383,183 | 106,054,504,404 |
+
+Each row sums `smsp__inst_executed.sum` and `smsp__thread_inst_executed.sum`
+over the profiler bracket. The [launch trace](l39graph-work.csv) counted
+3,524 extra events and 190,086 extra mapped HLO operations. The three
+unprofiled pairs averaged 16.821 ms added that turn. At the same rates,
+1 ms allows about 210 events, 11,301 mapped operations, 223 million warp
+instructions or 6.30 billion thread instructions. These budgets apply to
+this turn alone. Hardware counters include work hidden from HLO inspection.
+
+[Separating observer imports from local deductions](l39transfer.csv) left
+3,286 extra events per turn. The trial added 16.084 ms overall and
+16.158 ms for its 24 fully active turns. The unusually early first terminal
+limits the full-turn comparison. [Forced assignments](l39physforced.csv)
+added 16.652 ms overall and 17.108 ms across 41 fully active turns.
