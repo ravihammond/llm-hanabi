@@ -48,7 +48,13 @@ OWNERS = {
         "knowledge.prepare_ready": 1,
         "prospective.prepare": 1,
     },
-    "knowledge.prepare_ready": {"semantic_model._advance_selected": 1},
+    # The boundary, donor-only and ordinary calls are mutually exclusive.
+    # The boundary case appends at most 96 prospective rows to its one batch.
+    "knowledge.prepare_ready": {
+        "semantic_model._advance_selected": 2,
+        "turn_fusion.prepare": 1,
+    },
+    "turn_fusion.prepare": {"semantic_model._advance_selected": 1},
     "conditioning.condition_prepared": {"clue_rules._context": 1},
     "prospective.prepare": {
         "clue_rules.analyze": 1,
@@ -57,10 +63,13 @@ OWNERS = {
     "prospective.prepare_actor": {"jobs._actor_questions": 1},
     "clue_rules._context": {"clue_rules._interpret": 1},
     "clue_rules._interpret": {
-        "clue_rules.analyze": 1,
+        "clue_rules._build_plan": 1,
         "clue_rules.evaluate_prepared": 1,
         "clue_rules.inspect_prepared": 1,
     },
+    # A selected clue either shares the actor frame or takes the direct path.
+    "clue_rules._build_plan": {"clue_rules.analyze": 1, "clue_rules._shared_plan": 1},
+    "clue_rules._shared_plan": {"clue_rules.analyze": 1},
     "clue_rules.analyze": {"jobs.selected_clues": 1},
     "clue_rules.evaluate_prepared": {"jobs._question_wave": 1},
     "clue_rules.inspect_prepared": {"jobs._question_wave": 1},
@@ -92,7 +101,13 @@ GEOMETRY = {
     ("record_geometry.py", "prepare"): (
         "workers.map_batches(jax.vmap(observer), games.reshape(-1), "
         "observer_ids.reshape(-1), width=32)",
-        "jax.lax.map(group, jnp.arange(64), batch_size=4)",
+        "jax.lax.map(group, jnp.arange(state.clues.accepted.shape[-1]), batch_size=4)",
+        "jax.vmap(group)(jnp.arange(state.clues.accepted.shape[-1]))",
+    ),
+    ("turn_fusion.py", "prepare"): (
+        "width = min(96, batch)",
+        "indices = jnp.nonzero(affected, size=width, fill_value=batch)[0]",
+        "result, donors = knowledge.prepare_ready(records, deals, topology, capture=True)",
     ),
 }
 

@@ -256,15 +256,24 @@ def test_each_homogeneous_worker_width_requires_review(
         (
             "record_geometry.py",
             "prepare",
-            "jax.lax.map(group, jnp.arange(64), batch_size=4)",
-            "jax.lax.map(group, jnp.arange(64), batch_size=8)",
+            "jax.lax.map(group, jnp.arange(state.clues.accepted.shape[-1]), batch_size=4)",
+            "jax.lax.map(group, jnp.arange(state.clues.accepted.shape[-1]), batch_size=8)",
         ),
+        (
+            "record_geometry.py",
+            "prepare",
+            "jax.vmap(group)(jnp.arange(state.clues.accepted.shape[-1]))",
+            "jax.vmap(group)(jnp.arange(2 * state.clues.accepted.shape[-1]))",
+        ),
+        ("turn_fusion.py", "prepare", "width = min(96, batch)", "width = min(192, batch)"),
     ),
     ids=(
         "foreign-owners",
         "role-owners",
         "geometry-observers",
         "geometry-groups",
+        "parallel-geometry-groups",
+        "prospective-rows",
     ),
 )
 def test_nested_worker_widths_require_review(
