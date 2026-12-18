@@ -953,3 +953,12 @@ The direct focus trial 9598555 measured 13.571 ms overall and 13.916 on
 and 13.934 over only 17 full turns. Turn 40 projection accounted for
 3.02 and 3.01 billion logical results, respectively. Its effect on the
 rest of each turn needs a fresh measurement with direct preview reads.
+
+### Delayed reads and matching compiler limits
+
+Deferring actor history selection until an actual alternative was requested
+gave 13.961 ms overall and 14.239 on 43 full turns. The sparse observer
+trial and the settled focus trial added 14.060 and 14.025 ms overall.
+Neither beat direct preview selection. Job 9598165 reached its time limit
+during compilation of the tracked step. The smaller isolated graph for
+moving a chain of cards did not yield a measurement in the full program.
