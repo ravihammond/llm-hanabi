@@ -936,3 +936,20 @@ The differences of 308,013,151 warp and 6,704,444,555 thread instructions
 give a single-turn allowance of 294,090,046 and 6,401,383,840 at 1 ms.
 The Pallas transfer averaged 2.181 ms overall. Over the first 31 turns
 it took 2.209 vs 2.199 and 2.168 for the two prior grant measurements.
+
+### Original clue order and direct owners
+
+Job 9598469 indexed each observer's relevant records at width 16 with a
+complete fallback. The overall mean increased from 13.932 to 14.225 ms.
+The shorter plan still produced 18.02 billion mapped results per turn,
+against 17.82 billion for its parent. Combining compact evidence and
+ranked observation addresses in 9598466 reduced projection work but added
+preparation work. Removing duplicate admission checks in 9598504 cut the
+mean event count to 3,147 while the first 39 turns after opening averaged
+14.256 ms against 14.179 for the parent.
+
+The direct focus trial 9598555 measured 13.571 ms overall and 13.916 on
+48 full turns. The sparse side reservation trial 9598436 measured 13.733
+and 13.934 over only 17 full turns. Turn 40 projection accounted for
+3.02 and 3.01 billion logical results, respectively. Its effect on the
+rest of each turn needs a fresh measurement with direct preview reads.
