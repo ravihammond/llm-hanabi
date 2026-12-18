@@ -741,3 +741,32 @@ Job 9585260 exhausted memory in a separate projection diagnostic after
 profiling. The independent replay did not run. Its summary row records the
 failure and omits all timings. The eleven other new jobs passed the
 same-deal replay, every slot and the ordered tracker hashes.
+
+### Counts for packed candidates and shared permissions
+
+Ten more trials passed the independent control, all 67 tracker fields and
+inactive rows. The [compressed forecast repeat](l39bothrep.csv) measured
+14.810 ms overall and 15.079 ms on 50 full turns. Its earlier 14.222 ms
+mean came with only 16 full turns. On turns 2–16, the repeat measured
+14.806 ms against 14.119 ms on the first draw. Both avoided post-opening
+repairs. [Sharing confirmed observer jobs](l40carryobservers.csv) gave
+14.315 ms overall and 14.545 ms on 48 full turns. [Earlier permissions](l40dedpermissions.csv)
+gave 14.306 and 14.426 ms with 31 full turns. Turn 40 supplier work fell
+from 412 events and 1,218 µs to 320 events and 1,027 µs. The
+[projection combination](l40portboardmix.csv) measured 14.287 and
+14.559 ms on 48 full turns at 3,359 extra events per turn.
+
+[Job 9585514](l39boardcount.csv) supplied an independent hardware sample
+of the original packed candidate trial. Both counter runs reproduced turn
+40 with all 1,024 games active. The plain run recorded 52 graphs and 12
+direct launches, 153,625,558 warp instructions and 4,575,630,211 thread
+instructions. The tracked run recorded 141 graphs and 158 direct launches,
+2,834,593,848 warp instructions and 78,741,469,912 thread instructions.
+
+On that turn the paired wall difference was 15.498066 ms and the
+[profile](l39boardcount-work.csv) showed 3,514 extra events. Net hardware
+work was 2,680,968,290 warp instructions and 74,165,839,701 thread
+instructions. At the observed cost per instruction, the corresponding
+1 ms allowances are about 173 million and 4.79 billion respectively.
+This sample describes one turn. The 188,540 mapped array operations on
+the same turn count a different unit.
