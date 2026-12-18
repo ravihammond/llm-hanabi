@@ -19,13 +19,30 @@ OWNERS = {
         "knowledge._semantic_scope": 1,
         "literal_kernel._solve": 1,
         "semantic_kernel._solve": 1,
+        "witness_kernel._first_pair": 1,
     },
     # Each GPU grid replaces one existing stage. Check the entire chain so
     # a second grid cannot borrow the first one's count.
     "literal_kernel._solve": {"literal_kernel._kernel": 1},
     "literal_kernel._kernel": {"literal_kernel.prepare": 1},
     "literal_kernel.prepare": {"literal.prepare": 1, "conditioning._literal_pairs": 1},
-    "semantic_kernel._solve": {"semantic_kernel._match": 1},
+    "semantic_kernel._solve": {"semantic_kernel._match": 1, "witness_kernel._match": 1},
+    # A discard candidate owns one physical pair and one recipient solve.
+    # The packed path must replace both ordinary calls in the same branch.
+    "witness_kernel._first_pair": {"witness_kernel._evaluate": 1},
+    "witness_kernel._match": {"witness_kernel._kernel": 1},
+    "witness_kernel._kernel": {"witness_kernel._evaluate": 1},
+    "witness_kernel._evaluate": {"witness_kernel.evaluate_actor": 1},
+    "witness_kernel.evaluate_actor": {"conditioning._condition_actor": 1},
+    "conditioning._actor_stages": {"conditioning._condition_actor": 1},
+    "conditioning._match_actor": {
+        "conditioning._actor_stages": 1,
+        "conditioning._condition_context": 1,
+    },
+    "conditioning._actor_pair_words": {
+        "conditioning._actor_stages": 1,
+        "conditioning._actor_literal_pair": 1,
+    },
     "semantic_kernel._match": {"semantic_kernel._kernel": 1},
     "semantic_kernel._kernel": {"semantic_kernel._run": 1},
     "semantic_kernel._run": {"semantic_kernel.apply": 2, "semantic_kernel.condition": 2},
@@ -83,6 +100,26 @@ OWNERS = {
 # Keep the complete calls tied to their owner so an unchanged sibling cannot
 # conceal a larger queue in another function.
 GEOMETRY = {
+    ("witness_kernel.py", "evaluate_actor"): (
+        "count = queue.owners.shape[0]",
+        "pl.pallas_call(_evaluate, out_shape=output, grid=(count,), "
+        "name='hsm_actor_witness', "
+        "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
+    ("conditioning.py", "_actor_queue"): (
+        "games = jnp.arange(clue.target.shape[0])[:, None]",
+        "columns = jnp.zeros_like(games)",
+        "return _scope_queue(state, inputs, games, columns, original.observer_ids, "
+        "clue.target[:, None])",
+    ),
+    ("conditioning.py", "_condition_actor"): (
+        """if original.concealed is not None and isinstance(state.clues, storage.History):
+    from . import witness_kernel
+    queue = _actor_queue(state, original, original.inputs, clue)
+    support, feasible, simplified, pair = witness_kernel.evaluate_actor(state, original, clue, queue)
+else:
+    queue, support, feasible, simplified, pair = _actor_stages(state, authority, clue, original)""",
+    ),
     ("literal_kernel.py", "prepare"): (
         "pairs, _ = literal._pair_geometry(5)",
         "pl.pallas_call(_kernel, out_shape=outputs, grid=(15, batch), "

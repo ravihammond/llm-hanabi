@@ -80,6 +80,7 @@ class _Program(NamedTuple):
     imports: _Imports | None
     active: jax.Array | None
     limits: tuple | None = None
+    prior: jax.Array | None = None
 
 
 class _Order:
@@ -342,40 +343,48 @@ def _public_words(capacity, visible, local):
     return jax.lax.cond(jnp.min(capacity) < 0, recount, lambda: local | union(visible, 0))
 
 
-def _permissions(reader, row, grants):
-    """Certify all four foreign imports together with the original SELF hand.
+def _permissions(reader, row, grants, prior):
+    """Certify each changing observer and owner pair during its SELF pass.
 
     Args:
-        reader: Full immutable physical table before the first pass.
+        reader: Immutable physical premises for all changing hands.
         row: Current SELF reader.
-        grants: Four clockwise permission packets shared with final matching.
+        grants: Compact permissions used by deduction and final matching.
+        prior: Pre-clue physical premises of unchanged observers, if present.
     """
     from . import knowledge
 
-    # Five hands share one SELF view. A foreign import can only name an
-    # owner's donor or restrict a card in this observer's four hidden slots.
-    observer = reader.observer[row]
-    owner = (observer + 1 + jnp.arange(4)) % 5
-    other = row * 5 + owner
-    own = row * 5 + observer
-    seats = jnp.where(jnp.arange(8)[None, :] < 4, owner[:, None], observer)
+    # A regular observer reads four owners. A question also asks those same
+    # four observers about the recipient, without changing their own SELF.
+    target = reader.observer[row]
+    offset = jnp.arange(grants.donors.shape[1])
+    partner = (target + 1 + offset % 4) % 5
+    owner = jnp.where(offset < 4, partner, target)
+    observer = jnp.where(offset < 4, target, partner)
+    own = reader.indices[row]
+    other = row * 5 + owner if prior is None else own + 1 + offset
+    seats = jnp.where(jnp.arange(8)[None, :] < 4, owner[:, None], observer[:, None])
     slots = 4 * seats + jnp.arange(8)[None, :] % 4
     scope = reader.scope
     key = other[:, None], slots
+    ground = scope.ground[own, slots]
+    if prior is not None:
+        # The four reverse questions keep their unmodified physical views.
+        frozen = prior[row, observer[:, None], observer[:, None], slots]
+        ground = jnp.where(offset[:, None] < 4, ground, frozen)
     bits = scope.bits[own, slots[:, :, None], jnp.arange(2)[None, None, :]]
     frame = SimpleNamespace(
-        raw=scope.raw[own, slots], ground=scope.ground[key], bits=bits,
-        strong=scope.strong[own, slots], owned=seats == owner[:, None],
+        raw=scope.raw[key], ground=scope.ground[key], bits=bits,
+        strong=scope.strong[key], owned=seats == owner[:, None],
         hidden=scope.hidden[key], dead=scope.dead[own], playable=scope.playable[own])
-    claim = knowledge.prepare_self_import(frame, scope.ground[own, slots], union)
+    claim = knowledge.prepare_self_import(frame, ground, union)
 
-    # The observer half always occupies the last four positions. The
-    # receiver and matching kernels reuse these same compact permissions.
-    keys = row, jnp.arange(4)[:, None], jnp.arange(8)[None, :] % 4
+    # Only the four observer positions can receive an imported exclusion.
+    keys = row, offset[:, None], jnp.arange(8)[None, :] % 4
     outer = jnp.arange(8)[None, :] >= 4
     pl.store(grants.identities, keys, claim.identities, mask=outer)
     pl.store(grants.outer, keys, claim.outer, mask=outer)
-    grants.donors[row, jnp.arange(4)[:, None], jnp.arange(2)[None, :]] = claim.donors
+    grants.donors[row, offset[:, None], jnp.arange(2)[None, :]] = claim.donors
 
 
 def _count_sources(reader, row, output):
@@ -694,6 +703,15 @@ def _read_donor(source, counts, number, donor, owned, withdrawn):
     return source.words[key], source.proof[(*key, 0)], source.proof[(*key, 1)], packet, ordinary
 
 
+def _outer(inputs, row, cards):
+    """Restore the observer's four positions using the original seat."""
+    # An ordinary observer owns all four positions. A changed reader hides
+    # only the occupied ones and uses its original donor seat as its address.
+    if inputs.owned is not None:
+        return inputs.owned[row // 4, cards]
+    return inputs.permissions.outer[row, cards % 4] & (cards // 4 == inputs.donor[row] % 5)
+
+
 def _donor(inputs, row, number):
     """Borrow an affected reader's SELF directly, without rebuilding all donors.
 
@@ -719,8 +737,7 @@ def _donor(inputs, row, number):
         return current, jnp.bool_(False), jnp.bool_(True)
 
     donor = row // _fanout(inputs)
-    owned = (inputs.owned[donor, cards] if inputs.owned is not None
-             else inputs.permissions.outer[row, cards])
+    owned = _outer(inputs, row, cards)
     withdrawn = inputs.stages.simplified[number, donor] != 0
 
     def fresh():
@@ -775,7 +792,7 @@ def _import(inputs, row, number, current):
     depends = (low & rule.donors[row, 0]) | (high & rule.donors[row, 1])
     if rule.outer.shape[-1] == 4:
         # The compact row belongs only to this observer's own four cards.
-        eligible = rule.outer[row, cards % 4] & inputs.owned[row // 4, cards]
+        eligible = rule.outer[row, cards % 4] & _outer(inputs, row, cards)
         identities = rule.identities[row, cards % 4]
     else:
         eligible, identities = rule.outer[row, cards], rule.identities[row, cards]
@@ -974,7 +991,7 @@ def _kernel(program, words, proof, output, counts):
     row = pl.program_id(0)
     cards, _ = _coordinates()
     if output.grants is not None:
-        _permissions(program.reader, row, output.grants)
+        _permissions(program.reader, row, output.grants, program.prior)
     program = program._replace(reader=_located(program.reader, row))
     program = _prepare(program, row)
     reader = program.reader
@@ -1051,7 +1068,17 @@ def _shape(rows, imports):
     return words, pairs, history, counts
 
 
-def _execute(reader, bank, geometry, physical, imports, withdrawn=None, active=None):
+def _program(reader, bank, geometry, physical, imports, withdrawn, active, prior=None):
+    """Bind each physical reader to the exact history and owner evidence."""
+    # Only immutable group coordinates are shared between different readers.
+    agenda = suppliers._Agenda(reader.game, reader.observer, None, None, None,
+                               bank.focus_card_ids, geometry)
+    return _Program(reader, None, None, agenda, bank.accepted, bank.save_routes,
+                    physical, withdrawn, imports, active, prior=prior)
+
+
+def _execute(reader, bank, geometry, physical, imports, withdrawn=None,
+             active=None, prior=None):
     """Run every prepared owner together, keeping the four rounds local.
 
     Args:
@@ -1062,24 +1089,23 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None, active=N
         imports: None for SELF, otherwise four donor stages and exclusions.
         withdrawn: Pre-existing withdrawals when conditioning a clue.
         active: One flag per owner row, or None for an unconditional sweep.
+        prior: Original observer grounds when conditioning a clue.
 
     Returns:
         In-order history for every participating owner.
     """
     # Only concealed positions can change inside a chronological walk. The
     # same hidden slots, visible suppliers and capacities serve every round.
-    game, seat = reader.game, reader.observer
-    agenda = suppliers._Agenda(game, seat, None, None, None, bank.focus_card_ids, geometry)
-    program = _Program(reader, None, None, agenda, bank.accepted,
-                       bank.save_routes, physical, withdrawn, imports, active)
+    program = _program(reader, bank, geometry, physical, imports, withdrawn, active, prior)
     count = reader.game.shape[0]
     output = _shape(count, imports)
-    if imports is None and withdrawn is None:
+    if imports is None:
         from . import knowledge
+        width = 4 if prior is None else 8
         grants = knowledge.SelfImport(
-            jax.ShapeDtypeStruct((count, 4, 4), jnp.bool_),
-            jax.ShapeDtypeStruct((count, 4, 2), jnp.uint32),
-            jax.ShapeDtypeStruct((count, 4, 4), jnp.uint32))
+            jax.ShapeDtypeStruct((count, width, 4), jnp.bool_),
+            jax.ShapeDtypeStruct((count, width, 2), jnp.uint32),
+            jax.ShapeDtypeStruct((count, width, 4), jnp.uint32))
         output = (*output[:2], output[2]._replace(grants=grants), output[3])
     name = "hsm_four_self" if imports is None else "hsm_four_foreign"
     call = pl.pallas_call(
@@ -1239,18 +1265,17 @@ def _changed_readers(queue):
     return _flatten(reader, 2)
 
 
-def condition(original, queue, bank, imports, active=None):
+def condition(original, queue, bank, active=None):
     """Advance the affected scopes using the same two complete GPU passes.
 
     Args:
         original: Pre-clue context including committed simplification.
         queue: Recipient SELF and the eight affected foreign readers.
         bank: Unmodified earlier group histories.
-        imports: Permitted donor imports aligned with the foreign scopes.
         active: Games asking a real question, or None to run every game.
 
     Returns:
-        Changed support, evidence, complete sources and withdrawal decisions.
+        Changed support, proofs, sources, withdrawals and import permissions.
     """
     from . import conditioning
 
@@ -1264,7 +1289,10 @@ def condition(original, queue, bank, imports, active=None):
     own = shared._replace(game=queue.games[:, 0], observer=queue.observers[:, 0],
                           indices=rows[:, 0])
     updated, counts = _execute(
-        own, bank, original.geometry, physical, None, initial[:, 0], active)
+        own, bank, original.geometry, physical, None, initial[:, 0], active,
+        prior=original.inputs.ground)
+    imports = updated.grants
+    updated = updated._replace(grants=None)
     donors = _donors(original, updated, counts, imports, rest)
     readers = shared._replace(game=rest.games.ravel(), observer=rest.observers.ravel(),
                               indices=rows[:, 1:].ravel())
@@ -1276,7 +1304,7 @@ def condition(original, queue, bank, imports, active=None):
     # The existing matching and final recovery still consume the same nine
     # ordered outputs. The four-round scratch rows end inside these kernels.
     complete = _results(foreign, queue.games.shape)
-    return jax.tree.map(lambda value: value[0], complete)
+    return (*jax.tree.map(lambda value: value[0], complete), imports)
 
 
 def actor(original, queue, history, imports, active=None):
@@ -1292,6 +1320,26 @@ def actor(original, queue, history, imports, active=None):
     Returns:
         Final candidate words, evidence, absent sources and withdrawal flags.
     """
+    # Each alternative gets the same four fixed actor stages.
+    rows, physical, donors, start = actor_inputs(original, queue, history, imports)
+    result, _ = _execute(
+        rows, history.original, original.geometry, physical, donors, start, active)
+    words, proof, _, withdrawn = _results(result, queue.games.shape)
+    return words[0], proof[0], None, withdrawn[0]
+
+
+def actor_inputs(original, queue, history, imports=None):
+    """Prepare one immutable actor hand per alternative.
+
+    Args:
+        original: Frozen observer evidence.
+        queue: Changed recipient coordinates.
+        history: Original group bank and game index.
+        imports: Existing permissions if prepared in a separate pass.
+
+    Returns:
+        Numerical readers, physical status, four donor views and withdrawals.
+    """
     # Several questions can read the same original game. Each has its own
     # mutable hand and immutable SELF snapshots in compact candidate order.
     physical = jnp.all(original.physical.feasible, axis=-1)
@@ -1300,7 +1348,4 @@ def actor(original, queue, history, imports, active=None):
     frozen = _History(original.self_support[:, :, 0], original.self_dependencies[:, :, 0],
                       None, None, None)
     donors = _Imports(frozen, None, None, _flatten(imports, 2), None, None)
-    result, _ = _execute(
-        rows, history.original, original.geometry, physical, donors, start, active)
-    words, proof, _, withdrawn = _results(result, queue.games.shape)
-    return words[0], proof[0], None, withdrawn[0]
+    return rows, physical, donors, start

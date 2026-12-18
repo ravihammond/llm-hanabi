@@ -284,6 +284,31 @@ def _receiver_output(state, original, grounded):
     return receiver_projection.condition(receiver, grounded)
 
 
+def _actor_stages(state, authority, clue, original):
+    """Condition a recipient in separate stages for ordinary observer layouts.
+
+    Args:
+        state: Original tracker and clue history.
+        authority: Public physical game before the proposed clue.
+        clue: One clue per actor.
+        original: Original observer support and donor facts.
+
+    Returns:
+        The recipient queue, hand support, feasibility, withdrawals and pair.
+    """
+    # Only the proposed clue's physical pair changes. Use those cards for
+    # all four rounds, then check the narrowed hand before projecting it.
+    pair, literal_feasible, ledger = _actor_pair_words(state, authority, clue, original)
+    queue = _compact_actor_queue(state, clue, original, pair, ledger)
+    imports = _foreign_imports(queue, original.inputs)
+    words, proof, _, simplified = _replay_stages(
+        original, queue, state.clues, imports, support_only=True, active=clue.active)
+    words, _, feasible = _match_actor(original, queue, words, proof, imports)
+    support, feasible, simplified = _actor_owner_output(
+        state, original, queue, words, feasible & ~simplified, literal_feasible)
+    return queue, support, feasible, simplified, pair
+
+
 def _condition_actor(state, authority, clue, original):
     """Replay one changed scope and return only the owner words callers read.
 
@@ -299,17 +324,13 @@ def _condition_actor(state, authority, clue, original):
     """
     # Solve the changed physical pair, replay its four original stages, and
     # keep the final matching and failure gates before projecting the hand.
-    pair, literal_feasible, ledger = _actor_pair_words(
-        state, authority, clue, original
-    )
-    queue = _compact_actor_queue(state, clue, original, pair, ledger)
-    imports = _foreign_imports(queue, original.inputs)
-    words, proof, _, simplified = _replay_stages(
-        original, queue, state.clues, imports, support_only=True, active=clue.active)
-    words, _, feasible = _match_actor(original, queue, words, proof, imports)
-    support, feasible, simplified = _actor_owner_output(
-        state, original, queue, words, feasible & ~simplified, literal_feasible
-    )
+    if original.concealed is not None and isinstance(state.clues, storage.History):
+        from . import witness_kernel
+        queue = _actor_queue(state, original, original.inputs, clue)
+        support, feasible, simplified, pair = witness_kernel.evaluate_actor(state, original, clue, queue)
+    else:
+        queue, support, feasible, simplified, pair = _actor_stages(
+            state, authority, clue, original)
     # The physical pair is already solved. Reuse its recipient half without
     # importing any later factual matching restrictions into receiver beliefs.
     hand = state.hand_card_ids.shape[-1]
@@ -665,13 +686,6 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False, active
         from . import round_kernel
         return round_kernel.actor(original, queue, bank, imports, active)
 
-    # The recipient contributes one new SELF frame and four dependent hands.
-    # Each other observer can keep its frozen SELF and update just one hand.
-    if (full and not support_only and queue.inputs.raw.shape[1:] == (9, 20)
-            and knowledge.packed_rounds(bank, original.geometry)):
-        from . import round_kernel
-        return round_kernel.condition(original, queue, bank, imports, active)
-
     foreign = _slice_queue(queue, slice(1, None)) if full else queue
     words = queue.inputs.raw & queue.inputs.ground
     simplified = original.simplified[queue.games, queue.columns, queue.owners]
@@ -930,6 +944,31 @@ def _changed_support(state, clue, original, queue, physical, words, sources,
         _receiver_output(state, original, physical.grounded_masks), recipient)
 
 
+def _condition_stages(original, queue, bank, inputs, active):
+    """Align each changing reader with its immutable import permissions.
+
+    Args:
+        original: Pre-clue evidence and solved SELF views.
+        queue: Affected observer and owner pairs, recipient SELF first.
+        bank: Original clue histories.
+        inputs: Updated physical and unary evidence.
+        active: Games with a pending clue.
+
+    Returns:
+        Updated support, proofs, sources, withdrawal and donor permissions.
+    """
+    # The packed SELF pass prepares both directions of the four questions.
+    # Other layouts keep the same grants in their full numerical card order.
+    if (queue.inputs.raw.shape[1:] == (9, 20)
+            and knowledge.packed_rounds(bank, original.geometry)):
+        from . import round_kernel
+        return round_kernel.condition(original, queue, bank, active)
+
+    imports = _foreign_imports(_slice_queue(queue, slice(1, None)), inputs)
+    results = _replay_stages(original, queue, bank, imports, active=active)
+    return (*results, imports)
+
+
 def _condition_context(state, authority, clue, original, physical, ledger):
     """Overlay changed support and supplier certificates onto read-only originals.
 
@@ -961,11 +1000,41 @@ def _condition_context(state, authority, clue, original, physical, ledger):
             original, queue, words, evidence, imports)
     else:
         queue = _queue(state, original, inputs, clue)
-        imports = _foreign_imports(_slice_queue(queue, slice(1, None)), inputs)
-        words, evidence, sources, simplified = _replay_stages(
-            original, queue, state.clues, imports, active=clue.active)
+        words, evidence, sources, simplified, imports = _condition_stages(
+            original, queue, state.clues, inputs, clue.active)
         words, evidence, feasible, simplified = _match_final(
             original, queue, words, evidence, simplified, imports)
+        if (original.concealed is not None and state.ready.receiver is not None
+                and knowledge.packed_rounds(state.clues, original.geometry)):
+            from . import conditioned_kernel
+            result = conditioned_kernel.publish(
+                state, clue, original, physical, queue, words, sources, feasible, simplified)
+            grounded = physical.grounded_masks
+            receiver = _receiver_output(state, original, grounded)
+            return ConditionedSupport(*result[:6], grounded, receiver, result[6])
+    answer = words, evidence, sources, feasible, simplified
+    return _complete_answer(state, clue, original, physical, base, inputs, queue, answer)
+
+
+def _complete_answer(state, clue, original, physical, base, inputs, queue, answer):
+    """Restore changed jobs when all owner and supplier columns are materialized.
+
+    Args:
+        state: Original tracker and ready permissions.
+        clue: Public clue and recipient.
+        original: Complete prepared evidence.
+        physical: Changed literal hand pairs.
+        base: Observer evidence narrowed by the clue.
+        inputs: Corresponding physical and numerical premises.
+        queue: Changed observer and owner jobs.
+        answer: Matched support, evidence, sources and status flags.
+
+    Returns:
+        Validated complete context or the requested owner hand projections.
+    """
+    # Literal-only scopes keep their original evidence and cannot fail a
+    # semantic claim, even if the speculative numerical pass failed.
+    words, evidence, sources, feasible, simplified = answer
     retained = base.retained[queue.games, queue.columns]
     words = jnp.where(
         retained[..., None], words, queue.inputs.raw & queue.inputs.ground)
