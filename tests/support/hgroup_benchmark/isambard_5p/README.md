@@ -93,6 +93,44 @@ first trained turn.
 | [Ordinary JAX hand reuse](purehands.csv), 9547416 | 0.1069 s | 1.3607 s | 1.2538 s | 21.62 ms | 22.07 ms |
 | [CUDA split records](steadysplitbank.csv), 9547423 | 0.1077 s | 0.1871 s | 0.0794 s | 1.37 ms | 1.41 ms |
 | [CUDA prefix counts](steadyrankprefix.csv), 9547661 | 0.1076 s | 0.1843 s | 0.0767 s | 1.32 ms | 1.36 ms |
+| [5f62d2b6](5f62d2b6.csv), 9548102 | 0.1091 s | 0.3059 s | 0.1968 s | 3.39 ms | 3.49 ms |
+| [Independent 5f62d2b6 deals](5f62d2b6-holdout.csv), 9548104 | 0.1045 s | 0.2973 s | 0.1928 s | 3.44 ms | 3.53 ms |
+| [83691dc3](83691dc3.csv), 9548442 | 0.1084 s | 0.2976 s | 0.1892 s | 3.26 ms | 3.36 ms |
+| [Independent 83691dc3 deals](83691dc3-holdout.csv), 9548443 | 0.1056 s | 0.2908 s | 0.1852 s | 3.31 ms | 3.39 ms |
+| [JAX Pallas retained proofs](sparseproof.csv), 9547807 | 0.1069 s | 0.3032 s | 0.1963 s | 3.39 ms | 3.49 ms |
+| [JAX Pallas shorter windows](deltaslots.csv), 9548026 | 0.1088 s | 0.2995 s | 0.1907 s | 3.29 ms | 3.38 ms |
+| [Independent shorter windows](deltaslots-holdout.csv), 9548139 | 0.1055 s | 0.2913 s | 0.1858 s | 3.32 ms | 3.40 ms |
+| [JAX Pallas grouped fields](allfields.csv), 9548074 | 0.1077 s | 0.2947 s | 0.1870 s | 3.22 ms | 3.32 ms |
+| [JAX Pallas deferred history](lazyhistory.csv), 9548059 | 0.1071 s | 0.2955 s | 0.1885 s | 3.25 ms | 3.34 ms |
+| [JAX Pallas grouped owners](togetherrows.csv), 9548095 | 0.1080 s | 0.2930 s | 0.1850 s | 3.19 ms | 3.29 ms |
+| [JAX Pallas compact fields](compactfields.csv), 9548238 | 0.1063 s | 0.2908 s | 0.1845 s | 3.18 ms | 3.27 ms |
+| [JAX Pallas direct readers](allreaders.csv), 9548234 | 0.1071 s | 0.2895 s | 0.1824 s | 3.14 ms | 3.24 ms |
+| [Independent direct readers](allreaders-holdout.csv), 9548787 | 0.1039 s | 0.2812 s | 0.1773 s | 3.17 ms | 3.25 ms |
+| [Ordinary JAX earlier slots](plaintriangle.csv), 9548188 | 0.1089 s | 1.3291 s | 1.2203 s | 21.04 ms | 21.45 ms |
+| [CUDA compact history](steadydecodeledger.csv), 9548112 | 0.1083 s | 0.1807 s | 0.0724 s | 1.25 ms | 1.28 ms |
+| [CUDA vote counts](steadycountballots.csv), 9548451 | 0.1048 s | 0.1780 s | 0.0731 s | 1.26 ms | 1.30 ms |
+| [CUDA compact hands](steadycompacthands.csv), 9548779 | 0.1077 s | 0.1776 s | 0.0699 s | 1.21 ms | 1.24 ms |
+| [CUDA restored compact hands](rehearsecompacthands.csv), 9548908 | 0.1101 s | 0.1812 s | 0.0711 s | 1.23 ms | 1.26 ms |
+| [JAX Pallas shared permissions](selfgrants.csv), 9548594 | 0.1072 s | 0.2877 s | 0.1805 s | 3.11 ms | 3.21 ms |
+| [Independent shared permissions](selfgrants-holdout.csv), 9548870 | 0.1052 s | 0.2823 s | 0.1771 s | 3.16 ms | 3.24 ms |
+| [JAX Pallas clue qualification](readerqual.csv), 9548792 | 0.1098 s | 0.2858 s | 0.1759 s | 3.03 ms | 3.13 ms |
+| [JAX Pallas combined permissions](grantreaders.csv), 9548878 | 0.1089 s | 0.2847 s | 0.1758 s | 3.03 ms | 3.12 ms |
+| [JAX Pallas discard assignments](assignclues.csv), 9548906 | 0.1059 s | 0.2758 s | 0.1699 s | 2.93 ms | 3.01 ms |
+
+In 83691dc3 the tracker reads the short hand and clue fields together.
+Its two deal sets averaged 3.262 and 3.307 ms added. In job 9548906 each
+game reports the number of outstanding legal clue questions. A parallel
+prefix sum gives each game its own range for the existing discard rule.
+This saves the large intermediate ranking table and retains every question
+that could still change a verdict. The average was 1.826 ms for the plain
+turn and 4.755 ms with HSM. The extra 2.929 ms includes the tail of the
+first deals. While all games were live it was 3.013 ms.
+
+The separate CUDA compact hands archive from 9548779 has SHA-256
+`2de1de924d6eec3355fd7fe03bce3ed8aae79321e1e4f1fa82b417c06f08bc06`.
+Restoring the archive and replaying the games in 9548908 gave 1.226 ms
+added. These timings include the same policy, physical step and final
+mask as the JAX trials.
 
 The JAX trials labelled by method are experimental combinations. The
 shared proof trial included the acting-hand reuse and fused matching in
@@ -319,7 +357,11 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 
 ## Cost of a training rollout
 
-For 128 steps with **all 1,024 games active**, the three replays of
+For 128 steps with **all 1,024 games active**, the [discard assignment
+experiment](assignclues.csv) implies 0.234 s plain and 0.620 s with
+tracking. Its added cost of 0.386 s per rollout projects to 8.17 hours of
+HSM per ten billion transitions, compared with a 2.71 hour target.
+The three replays of
 428a776d imply 0.236 s plain and 0.918 s with JAX tracking. The extra
 0.682 s exceeds the target of 0.128 s.
 
@@ -393,6 +435,14 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+For the [direct readers](allreaders.csv), the [separate trace](allreaders-events.csv)
+averaged 513 added events and peaked at 555. At those costs, a 1 ms
+budget allows about 163 extra events at the mean or 118 on the most
+expensive turn per event. The 53 Pallas kernels on turn 40 alone used
+1.398 ms. The [retained proofs](sparseproof-events.csv) and
+[shorter windows](deltaslots-events.csv) traces averaged 589 and 592
+extra events respectively. Changes to the cost of a kernel move the budget.
 
 Matching the [stage word replay](twoplan.csv) to its
 [separate event counts](twoplan-events.csv) gives 589 added events on
