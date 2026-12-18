@@ -770,3 +770,24 @@ instructions. At the observed cost per instruction, the corresponding
 1 ms allowances are about 173 million and 4.79 billion respectively.
 This sample describes one turn. The 188,540 mapped array operations on
 the same turn count a different unit.
+
+### Combined response checks and repeatability
+
+The eleven trials through job 9586323 matched the full independent
+reference, including padded lanes. The exact shared candidate and
+forecast code from `6df51402` ran at [14.477 ms overall](l39combined.csv)
+and 14.726 ms over 47 fully active turns. Adding early response checks
+gave [14.201 ms overall](l39joint.csv), 14.492 ms on 50 full turns,
+a 15.962 ms peak and 3,186 additional events on average.
+
+[The observer import repeat](l39inrep.csv) gave 14.509 ms overall and
+14.832 ms over 38 full turns. The original trial averaged 14.142 and
+14.606 ms. The repeat used 23.16 billion logical results per turn
+against 23.19 billion previously, with no post-opening repairs on either
+draw. Differences of a few tenths of a millisecond between fresh draws
+need further evidence.
+
+[The direct role certificate trial](l40portcertified.csv) used 19.40
+billion logical results and took 14.304 ms. [The packed permission
+trial](l40dedpacked.csv) averaged 157,763 mapped operations and took
+15.025 ms. Neither count alone predicts added wall time.
