@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
-from . import preview_history, response_preview, work_counts, workers
+from . import preview_history, work_counts, workers
 
 
 def _gather_games(tree, indices):
@@ -120,7 +120,7 @@ class SelectedClues(NamedTuple):
     legal: jax.Array
     active: jax.Array
     empty: hsm_types.CluePlan
-    history: preview_history.PreviewHistory | response_preview.Boundary | None = None
+    history: preview_history.PreviewHistory | None = None
 
 
 def selected_clues(state, authority_state, selected, topology, *, actors=None,
@@ -356,15 +356,22 @@ def _gather_actors(actor, games):
     # The four SELF stages have time before games. Keep that order when
     # selecting them and gather the other fields by their leading game axis.
     context = actor.prepared
-    ordinary = context._replace(self_support=None, self_dependencies=None, self_sources=None)
-    queued = _gather_games(actor._replace(prepared=ordinary), games)
+    from . import storage
+    bank = actor.state.clues
+    ordinary = context._replace(self_support=None, self_dependencies=None,
+                                self_sources=None, geometry=None)
+    # Retain each original exactly once even if many questions use that game.
+    blank = actor._replace(state=actor.state.replace(clues=None), prepared=ordinary)
+    queued = _gather_games(blank, games)
+    alias = storage.History(bank.count[games], games.astype(jnp.int32), bank)
+    queued = queued._replace(state=queued.state.replace(clues=alias))
 
     def select_stage(values):
         """Keep every original deduction stage for each selected game."""
         # Candidates in the same game borrow exactly the same frozen premises.
         return values[:, games]
 
-    prepared = queued.prepared._replace(
+    prepared = queued.prepared._replace(geometry=context.geometry,
         self_support=select_stage(context.self_support),
         self_dependencies=select_stage(context.self_dependencies),
         self_sources=jax.tree.map(select_stage, context.self_sources))
@@ -496,10 +503,8 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         clues = None
     else:
         clues = selected.active
-        actor, plan = jax.lax.cond(
-            jnp.any(clues),
-            lambda: selected_clues(state, authority_state, selected, topology, actors=active),
-            lambda: (prepare_actor(), selected.empty))
+        # One original reading serves chosen clues and hypothetical discards.
+        actor, plan = selected_clues(state, authority_state, selected, topology, actors=active)
 
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
@@ -587,8 +592,8 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     if selected is None:
         result, work = _run_queue(active, width, initial, answer, record_work)
     else:
-        (result, plan), work = _run_queue(
-            active | selected.active, width, (initial, selected.empty), answer, record_work)
+        # No compact game gather or second actor preparation is necessary.
+        (result, plan), work = answer(slice(None), active)
     result = result._replace(available=result.available & needed,
         incomplete=result.incomplete & needed & ~result.available)
     if selected is not None:

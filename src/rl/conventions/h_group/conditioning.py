@@ -614,10 +614,14 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
         """Keep each observer's records if any of its owners needs them."""
         # Several affected owners may read the same observer. Their records
         # stay available until the last reader can reuse its previous result.
-        counts = jnp.zeros(bank.accepted.shape[:2], jnp.int32)
-        counts = counts.at[queue.games, queue.observers].add(active.astype(jnp.int32))
-        records = bank.replace(accepted=bank.accepted & (counts[..., None] != 0))
-        updated = _deduce(incoming, queue, records, original)
+        groups, readers = bank, queue
+        if hasattr(bank, "original"):
+            readers = queue._replace(games=bank.rows[queue.games])
+            groups = bank.original
+        counts = jnp.zeros(groups.accepted.shape[:2], jnp.int32)
+        counts = counts.at[readers.games, readers.observers].add(active.astype(jnp.int32))
+        records = groups.replace(accepted=groups.accepted & (counts[..., None] != 0))
+        updated = _deduce(incoming, readers, records, original)
         return workers.select_lanes(active, updated, current)
 
     return jax.lax.cond(jnp.any(active), advance, lambda: current)

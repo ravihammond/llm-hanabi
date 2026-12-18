@@ -8,8 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, workers
-from . import response_preview
+from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, response_preview, turn_fusion, workers
 
 
 class PreparedClues(NamedTuple):
@@ -149,12 +148,16 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
         original = jax.tree.map(select, original)
     if actor_mask is not None:
         active |= actor_mask
-    passed = lifecycle.pass_clue_response(state, authority, active, topology)
-    # Only shared training queues start at a fully committed boundary.
+    # A paired training boundary already checked its exact slot priorities.
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
+    predicted = reuse and isinstance(history, response_preview.Boundary)
+    if predicted:
+        passed = turn_fusion.passed_response(history, state, authority, active, topology)
+    else:
+        passed = lifecycle.pass_clue_response(state, authority, active, topology)
     changed = changed_observers(state, passed, state.unresolved) if reuse else None
     projected = original
-    if reuse and isinstance(history, response_preview.Boundary):
+    if predicted:
         history, changed, projected = response_preview.resolve(
             history, passed, changed, authority, original)
     requested = (changed, active) if reuse else None
@@ -219,11 +222,11 @@ def select_actor(shared, authority):
     _, lookup = literal._pair_geometry(shared.state.hand_card_ids.shape[1])
     feasible = context.physical.feasible[games, lookup[actors[:, 0]]]
     physical = context.physical._replace(feasible=None)
-    ordinary = context._replace(physical=physical, self_support=None,
+    ordinary = context._replace(geometry=None, physical=physical, self_support=None,
                                 self_dependencies=None, self_sources=None)
     selected = jax.tree.map(observer, ordinary)
     selected = selected._replace(
-        physical=selected.physical._replace(feasible=feasible),
+        geometry=context.geometry, physical=selected.physical._replace(feasible=feasible),
         self_support=history(context.self_support),
         self_dependencies=history(context.self_dependencies),
         self_sources=jax.tree.map(history, context.self_sources))

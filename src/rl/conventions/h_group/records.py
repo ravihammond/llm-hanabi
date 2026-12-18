@@ -165,7 +165,7 @@ def empty_save_routes(prefix):
                             jnp.zeros(shape, jnp.bool_))
 
 
-def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
+def empty(batch_size: int, topology: Topology, width=hsm_types.MAX_CLUES) -> hsm_types.ClueRecords:
     """Allocate the rule-derived clue bank without any accepted meanings.
 
     Args:
@@ -177,8 +177,8 @@ def empty(batch_size: int, topology: Topology) -> hsm_types.ClueRecords:
     """
     # A standard game can spend at most 63 tokens even under the conservative
     # bound of eight initial tokens, fifty discards, and five completed stacks.
-    groups = (batch_size, hsm_types.MAX_CLUES)
-    observers = (batch_size, topology.num_players, hsm_types.MAX_CLUES)
+    groups = (batch_size, width)
+    observers = (batch_size, topology.num_players, width)
     touches = observers + (topology.hand_size,)
 
     return hsm_types.ClueRecords(
@@ -233,6 +233,12 @@ def _write_group(destination, table, value):
         value, mode="drop", indices_are_sorted=True, unique_indices=True)
 
 
+def capacity(bank):
+    """Return the number of original clue slots available to this reader."""
+    # Candidate rows borrow their original game's bank and its exact bound.
+    return getattr(bank, "original", bank).accepted.shape[-1]
+
+
 def insert(state, plan, actual_clue):
     """Append a real clue atomically, preserving rejected observers explicitly.
 
@@ -247,12 +253,13 @@ def insert(state, plan, actual_clue):
     """
     # Original public ordinals are shared even when an observer accepts nothing.
     bank = state.clues
-    overflow = actual_clue & (bank.count >= hsm_types.MAX_CLUES)
+    width = capacity(bank)
+    overflow = actual_clue & (bank.count >= width)
     apply = actual_clue & ~overflow
     # Use the first slot past the bank to suppress every write for a skipped
     # game. Both layouts use the same game and clue ordinal for every field.
     games = jnp.arange(bank.count.shape[0], dtype=jnp.int32)
-    slot = jnp.where(apply, bank.count, hsm_types.MAX_CLUES)
+    slot = jnp.where(apply, bank.count, width)
     write_shared = functools.partial(_write_group, (games, slot))
     write_observed = functools.partial(_write_group, (games, slice(None), slot))
 
@@ -311,7 +318,12 @@ def _incoming_waits(bank, plan):
     # Native component premises can omit waits. They receive the same empty
     # packet as a clue with no independently established outside supplier.
     if plan.prompt_waits is not None:
-        return plan.prompt_waits
+        waits = plan.prompt_waits
+        if bank.prompt_waits.required_masks.dtype == jnp.uint16:
+            from . import storage
+            packed = storage.encode(plan.play_routes.stage_identity_masks, waits.required_masks)
+            return waits.replace(required_masks=packed)
+        return waits
     return prompt_waits.empty(
         plan.accepted.shape, bank.prompt_waits.card_ids.shape[-1])
 
@@ -329,4 +341,9 @@ def reset(bank, reset_mask, topology):
     """
     # Every game starts with identical empty history. Broadcast one fresh bank
     # across the reset lanes and keep all continuing games together.
-    return workers.select_lanes(reset_mask, empty(1, topology), bank)
+    fresh = empty(1, topology, bank.accepted.shape[-1])
+    if bank.prompt_waits.required_masks.dtype == jnp.uint16:
+        waits = fresh.prompt_waits
+        fresh = fresh.replace(prompt_waits=waits.replace(
+            required_masks=waits.required_masks.astype(jnp.uint16)))
+    return workers.select_lanes(reset_mask, fresh, bank)

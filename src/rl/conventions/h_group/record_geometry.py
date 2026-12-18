@@ -406,6 +406,9 @@ def prepare_group(routes, focus, cards, revealed, lookup, candidate_limit=5,
     if waits is not None:
         prepared_waits = prompt_waits.prepare(waits, cards, lookup)
         wait_masks = waits.required_masks[..., :candidate_limit]
+        if wait_masks.dtype == jnp.uint16:
+            from . import storage
+            wait_masks = storage.decode(routes.stage_identity_masks, wait_masks)
         readers |= provenance.union(waits.source_proof, axis=0)
     return GroupGeometry(
         RouteGeometry(positions, flags, wait_masks,
@@ -597,8 +600,8 @@ def prepare(state, observer_ids):
         # Each group reads the same unchanged hand. A GPU prepares the entire
         # bank at once while the CPU reuses four temporary group slots.
         if workers.parallel_tiles():
-            return jax.vmap(group)(jnp.arange(64))
-        return jax.lax.map(group, jnp.arange(64), batch_size=4)
+            return jax.vmap(group)(jnp.arange(state.clues.accepted.shape[-1]))
+        return jax.lax.map(group, jnp.arange(state.clues.accepted.shape[-1]), batch_size=4)
 
     # Four group bodies per observer stay within the shared 128-job budget.
     result = workers.map_batches(

@@ -243,11 +243,11 @@ def group_order(count, eligible):
     """
     # Retain every eligible record. Padding never enters the chronological walk.
     keep = eligible & (jnp.arange(eligible.size) < count)
-    if workers.parallel_tiles() and keep.size == 64:
+    if workers.parallel_tiles() and keep.size in (40, 44, 64):
         # Two words preserve every original position. Reading their lowest
         # remaining bit gives the exact chronological order without a scatter.
         bits = jnp.uint32(1) << jnp.arange(32, dtype=jnp.uint32)
-        packed = provenance.union(jnp.where(keep.reshape(2, 32), bits, 0), -1)
+        packed = provenance.union(jnp.where(jnp.pad(keep, (0, 64 - keep.size)).reshape(2, 32), bits, 0), -1)
         return packed, None
     return jnp.nonzero(keep, size=keep.size)[0], keep.sum(dtype=jnp.int32)
 
@@ -454,7 +454,7 @@ def _group_orders(bank, game, observer, geometry, support, scope, closure_indice
     stages = present & ~answered & (routes.stage_roles != 0)
     qualified = routes.alive & routes.evidence_allowed
     compact = (workers.parallel_tiles() and closure_indices is not None
-               and accepted.size == hsm_types.MAX_CLUES)
+               and accepted.size in (40, 44, 64))
     if compact:
         if groups.readings is None:
             # Small direct callers may have prepared position lookups by hand.

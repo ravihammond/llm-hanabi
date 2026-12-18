@@ -45,7 +45,7 @@ def enabled(bank, geometry):
     # Small component calls without the shared geometry keep their own layout.
     return (workers.parallel_tiles() and geometry is not None
             and geometry.readings is not None and geometry.program is not None
-            and bank.accepted.shape[-1] == hsm_types.MAX_CLUES == 64)
+            and bank.accepted.shape[-1] in (40, 44, 64))
 
 
 def _plan(bank, geometry, counted, support, proof, scope, game, observer, active):

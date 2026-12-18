@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, discard_rules, hsm_types, jobs, knowledge, lifecycle, records
-from . import literal, receiver_projection, response_preview, workers, work_counts
+from . import literal, receiver_projection, response_preview, turn_fusion, workers, work_counts
 from .game_topology import Topology
 
 
@@ -66,7 +66,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         plan: Incoming clue records prepared before public learning.
         verdict: Frozen original action classification.
         topology: Fixed standard game dimensions.
-        history: Optional training evidence to replace at this boundary.
+        history: Training evidence to replace in its original layout.
 
     Returns:
         Public update, paired with fresh donor inputs when requested.
@@ -82,14 +82,13 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
     # Reset lanes have their new cards and an empty bank before any donor is
     # saved. A real play, discard or clue also replaces all earlier donors.
-    current, physical, extra = advanced, after, None
     if isinstance(history, response_preview.Boundary):
-        current, physical, extra = response_preview.expand(advanced, after, topology)
-    result = knowledge.prepare_ready(current, physical, topology, capture=history is not None)
-    if extra is not None:
-        result, history = response_preview.split(result, extra, active_size=legal.size)
+        result, history = turn_fusion.prepare(advanced, after, topology)
     elif history is not None:
-        result, history = result
+        # Smaller layouts keep only the committed hand after a reset or move.
+        result, history = knowledge.prepare_ready(advanced, after, topology, capture=True)
+    else:
+        result = knowledge.prepare_ready(advanced, after, topology)
     next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)
     active = legal & ~before.terminal
     active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)

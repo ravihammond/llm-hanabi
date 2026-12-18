@@ -10,7 +10,7 @@ from . import provenance, role_projection, scope_records
 
 
 # A longer owner history still takes the complete original walk.
-_MERGE_WIDTH = 12
+MERGE_WIDTH = 12
 
 
 class Owner(NamedTuple):
@@ -212,14 +212,7 @@ def _roles(laws, focuses):
     later = jnp.concatenate((suffix[1:], jnp.zeros_like(suffix[:1])))
 
     def combine(words):
-        """Apply the suffix veto only to the two response columns.
-
-        Args:
-            words: Role or readiness words in the original clue order.
-
-        Returns:
-            Accumulated words with superseded responses removed.
-        """
+        """Apply the suffix veto only to the two response columns."""
         # Every other named role simply accumulates across groups.
         columns = jnp.arange(words.shape[-1])
         response = (columns == 1) | (columns == 2)
@@ -294,19 +287,12 @@ def _reduce(fields, initial, start, count):
         The same completed owner projection as the original ordered walk.
     """
     # Positions outside this owner's contiguous slice contribute zero words.
-    offsets = jnp.arange(_MERGE_WIDTH)
+    offsets = jnp.arange(MERGE_WIDTH)
     valid = offsets < count
     positions = jnp.where(valid, start + offsets, 0)
 
     def select(values):
-        """Gather the original ordered terms and neutralize every padded row.
-
-        Args:
-            values: One field of every participating group's projection.
-
-        Returns:
-            This owner's chronological slice with zero padding.
-        """
+        """Gather the original ordered terms and neutralize every padded row."""
         # Keep the original field shape after the compact group axis.
         use = valid.reshape(valid.shape + (1,) * (values.ndim - 1))
         return jnp.where(use, values[positions], jnp.zeros((), values.dtype))
@@ -377,7 +363,7 @@ def project(context, bank, targets, visible):
     capacity = (25 * counts.size + 31) // 32
     args = bank, context.geometry, owners, keep, initial
     result = jax.lax.cond(
-        (counts.sum() <= capacity) & (counts.max() <= _MERGE_WIDTH),
+        (counts.sum() <= capacity) & (counts.max() <= MERGE_WIDTH),
         partial(_compact, *args, counts, capacity),
         partial(_dense, *args))
     return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)

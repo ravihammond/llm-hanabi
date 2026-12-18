@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import knowledge, preview_history, response_preview, workers
+from rl.conventions.h_group import clue_rules, knowledge, preview_history, records
+from rl.conventions.h_group import response_preview, storage, workers
+from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -161,3 +163,53 @@ def test_adapter_retains_original_positional_selected_call():
     assert state.history is None
     assert state.hsm_state is next_tracker
     assert update.next_state is next_tracker
+
+
+@pytest.mark.jax
+def test_last_five_player_clue_survives_publication_and_partial_reset():
+    """Keep clue forty and refuse an extra write before resetting one game."""
+    # Give the two games the same final vacant slot. Ordinary public readers
+    # should see exactly what a direct write into their larger bank produces.
+    deal = scenario_support.arranged_authority(5, {})
+    games = jax.tree.map(lambda field: jnp.stack((field, field)), deal)
+    runtime = HGroupRuntime.from_environment(scenario_support.environment(5))
+    state = runtime.initialize(games)
+    count = jnp.full((2,), 39, jnp.int32)
+    state = state.replace(clues=state.clues.replace(count=count))
+    plan = clue_rules.empty_plan(2, runtime.topology).replace(giver=jnp.array([2, 3]))
+    active = jnp.ones(2, bool)
+    full = records.insert(state, plan, active)
+    compact = records.insert(storage.trim(state), plan, active)
+    assert records.capacity(compact.clues) == 40
+    alias = storage.History(count, jnp.arange(2), compact.clues)
+    assert records.capacity(alias) == 40
+    jax.tree.map(np.testing.assert_array_equal, storage.publish(compact), full)
+
+    # The original ordinal is a count of real events, even at overflow. The
+    # record itself must remain intact until the authority starts a new game.
+    extra = records.insert(compact, plan, jnp.array([True, False]))
+    np.testing.assert_array_equal(extra.capacity_overflow, [True, False])
+    assert extra.clues.giver[:, 39].tolist() == [2, 3]
+    reset = jnp.array([True, False])
+    bank = records.reset(extra.clues, reset, runtime.topology)
+    restored = compact.replace(clues=bank)
+    packed = Carry.pack(restored, response_preview.empty(restored))
+    current, history = packed.unpack()
+    assert not history.valid.any()
+    expected = records.reset(full.clues, reset, runtime.topology)
+    jax.tree.map(np.testing.assert_array_equal, storage.publish(current).clues, expected)
+
+
+@pytest.mark.jax
+def test_all_outside_predecessors_round_trip_for_each_required_identity():
+    """Keep ranks one through four in every other colour without sign loss."""
+    # A Prompt can wait on any earlier rank of a different colour. Test the
+    # full sixteen bits as well as each individual rank and every empty slot.
+    identities = jnp.arange(25, dtype=jnp.uint32)
+    required = jnp.uint32(1) << identities
+    ranks = jnp.where(identities % 5 < 4, required, 0)
+    outside = jnp.where(identities[:, None] // 5 != identities // 5, ranks, 0)
+    words = jnp.concatenate((outside, jnp.bitwise_or.reduce(outside, axis=-1)[:, None]), -1)
+    compact = storage.encode(required, words)
+    assert compact.dtype == jnp.uint16
+    np.testing.assert_array_equal(storage.decode(required, compact), words)

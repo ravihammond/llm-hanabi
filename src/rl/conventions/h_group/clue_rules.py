@@ -414,6 +414,10 @@ def _focus_has_pending_finesse(state, context):
     words = words.reshape((batch, observers, -1))
     lookup = lookup.at[games[..., None], columns[..., None], positions[:, None]].set(words)
     bank = state.clues
+    # The lookup belongs to the query. Its old records belong to the game.
+    if hasattr(bank, "original"):
+        games = bank.rows[games]
+        bank = bank.original
     routes = jax.tree.map(lambda value: value[games, context.observer_ids], bank.play_routes)
     old_focus = bank.focus_card_ids[games, context.observer_ids]
     old_words = jnp.take_along_axis(lookup, jnp.maximum(old_focus, 0), -1)
@@ -767,7 +771,8 @@ def _classification(state, context, connected, saved, touch):
     # A failed numerical frame never publishes convention evidence.
     incomplete = jnp.any(saved.pending_masks != 0, axis=-1)
     feasible = jnp.all(context.conditioned.feasible, axis=(1, 2))
-    overflow = clue.active & (state.capacity_overflow | (state.clues.count >= hsm_types.MAX_CLUES))
+    full = state.clues.count >= records.capacity(state.clues)
+    overflow = clue.active & (state.capacity_overflow | full)
     unresolved = clue.active & (state.unresolved | incomplete | ~feasible)
     resolved = clue.active & ~overflow & ~unresolved
     classification = hsm_types.HSMClassification(resolved & follow & ~violation,
@@ -1009,21 +1014,13 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
     shared = prospective.prepare(
         state, authority, clue.active, topology, actor_mask=actor_mask, history=history)
-
-    def plan(current, physical, question):
-        """Interpret each selected clue against its original observer facts."""
-        # Discard questions still need the original unconditioned reading.
-        result = _interpret(current.state, physical, question, topology,
-                            current.prepared, current.original_ready)
-        return _retain_plan(current.state, physical, question, result)
-
-    if actor_mask is None:
-        return plan(shared, authority, clue)
-    actors = prospective.select_actor(shared, authority)
-    return actors, _shared_plan(shared, authority, clue, topology, plan)
+    if actor_mask is not None:
+        return prospective.select_actor(shared, authority), _shared_plan(
+            shared, authority, clue, topology)
+    return _build_plan(shared, authority, clue, topology)
 
 
-def _shared_plan(shared, authority, clue, topology, evaluate):
+def _shared_plan(shared, authority, clue, topology):
     """Build all selected clue plans in one parallel reading.
 
     Args:
@@ -1031,60 +1028,34 @@ def _shared_plan(shared, authority, clue, topology, evaluate):
         authority: Original unmodified game state.
         clue: Selected public clue per game.
         topology: Standard physical game dimensions.
-        evaluate: Shared selected-clue interpretation and retention.
 
     Returns:
         The plans restored to the original batch of games.
     """
-    # Sizing affects only temporary storage. A busy turn always uses the
-    # full owner axis and still evaluates every selected action in one pass.
-    width = (clue.active.size + 1) // 2
-    empty = empty_plan(clue.active.size, topology)
-
-    def narrow():
-        """Read all clue givers together without copying unrelated histories."""
-        # Padded indices have no destination when the result is restored.
-        games = jnp.nonzero(clue.active, size=width, fill_value=clue.active.size)[0]
-        source = jnp.minimum(games, clue.active.size - 1)
-        def choose(values):
-            """Select the original physical games in order."""
-            # Every array here starts with the full physical game axis.
-            return values[source]
-
-        def restore(old, new):
-            """Scatter the selected plan without overwriting inactive rows."""
-            # Drop padding outside the original array.
-            return old.at[games].set(new, mode="drop")
-
-        current = prospective.PreparedClues(
-            jax.tree.map(choose, shared.state),
-            prospective._refresh_context(shared.prepared, source),
-            jax.tree.map(choose, shared.original_ready))
-        plan = evaluate(current, jax.tree.map(choose, authority),
-                        jax.tree.map(choose, clue))
-        return jax.tree.map(restore, empty, plan)
-
-    return jax.lax.cond(clue.active.sum() <= width, narrow,
-                        lambda: evaluate(shared, authority, clue))
+    # Each reader can now index the original retained ledger in place.
+    # The actual verdict is masked by the caller before any state is committed.
+    return _build_plan(shared, authority, clue, topology)
 
 
-def _retain_plan(state, authority, clue, result):
-    """Retain observer-local records without revising the original judgement.
+def _build_plan(shared, authority, clue, topology):
+    """Interpret and retain each selected clue from the same original pass.
 
     Args:
-        state: Passed tracker paired with the original observer evidence.
-        authority: Physical game before the selected action.
-        clue: Public clue for each requested game.
-        result: Frozen interpretation of the selected clue.
+        shared: Prepared premises of the selected games.
+        authority: Corresponding physical states.
+        clue: Selected clues, with unrelated rows masked.
+        topology: Supported game layout.
 
     Returns:
-        The retained clue records and the original giver classification.
+        Retained clue records and the giver's frozen classification.
     """
-    # Keep separate masks for accepted meanings and recipient beliefs.
+    # The original observer facts remain intact until interpretation finishes.
+    result = _interpret(shared.state, authority, clue, topology,
+                         shared.prepared, shared.original_ready)
     context, touch, connected, saved = result[:4]
     classification, trusted = result.classification, result.trusted
     accepted, interpreted, routes, save_routes, unresolved = _retained_meanings(
-        state, authority, result)
+        shared.state, authority, result)
     # Unknown connections retain their independent side history without gaining
     # a named role or a factual restriction on the focus.
     focus_masks = routes.masks | save_routes.masks | unresolved

@@ -12,8 +12,8 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from . import game_topology, hsm_types, jobs, preview_history, semantic_model
-from . import response_preview
+from . import game_topology, hsm_types, jobs, preview_history, response_preview, semantic_model, storage
+from .turn_carry import Carry
 
 
 @struct.dataclass
@@ -48,10 +48,12 @@ class HGroupTrainingState:
         if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
-                if players == 5:
+                # Only standard five-player training uses the shorter ledger.
+                if players == 5 and authority.info_tokens.shape[-1] == 8:
+                    tracker = storage.trim(tracker)
                     history = response_preview.empty(tracker)
-                else:
-                    history = preview_history.empty(batch, players, hand)
+                    return _Stored(authority, Carry.pack(tracker, history))
+                history = preview_history.empty(batch, players, hand)
         return cls(authority, tracker, history)
 
     def advance(self, runtime, after, actions, legal, resets):
@@ -188,3 +190,24 @@ class HGroupRuntime:
         # Operational incompleteness stays separate from an established
         # violation, and none of these environment-derived signals has a gradient.
         return jax.lax.stop_gradient({"is_acting_player": acting, **metrics})
+
+
+@struct.dataclass
+class _Stored:
+    """Expose ordinary JAX training fields once per synchronized turn."""
+
+    env_state: Any
+    carry: Carry
+
+    @property
+    def hsm_state(self):
+        """Open the current public tracker for a consumer."""
+        # Omit all temporary donors from the public view.
+        return storage.publish(self.carry.unpack()[0])
+
+    def advance(self, runtime, after, actions, legal, resets):
+        """Publish the same update while keeping a compact training carry."""
+        # Call the ordinary JAX path with every original argument unchanged.
+        current = HGroupTrainingState(self.env_state, *self.carry.unpack())
+        result, update = current.advance(runtime, after, actions, legal, resets)
+        return _Stored(after, Carry.pack(result.hsm_state, result.history)), update

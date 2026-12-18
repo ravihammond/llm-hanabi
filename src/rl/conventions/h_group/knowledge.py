@@ -210,7 +210,7 @@ def _base_facts(state, observer_ids, geometry=None):
         relation = _retained_relations(clues, index, present_bits, observer_ids)
         return result._replace(retained=result.retained | relation)
 
-    count = jnp.minimum(jnp.max(clues.count), 64)
+    count = jnp.minimum(jnp.max(clues.count), clues.accepted.shape[-1])
     return jax.lax.fori_loop(0, count, add, base)
 
 
@@ -493,16 +493,16 @@ def empty_sources(shape):
     )
 
 
-def _put_scopes(previous, index, values):
-    """Update the same temporary scope coordinates in every deduction field.
+def put_sources(previous, index, values):
+    """Update the same temporary scope coordinates in every source field.
 
     Args:
-        previous: Deduction inputs before the selected scopes are updated.
+        previous: Source pool before the selected scopes are updated.
         index: Shared coordinates of the scopes to replace.
-        values: Replacement deductions for precisely those coordinates.
+        values: Replacement source packet for precisely those coordinates.
 
     Returns:
-        Deduction fields with only the selected scope coordinates replaced.
+        Source fields with only the selected scope coordinates replaced.
     """
 
     # No source metadata can drift away from the card mask it certifies.
@@ -666,7 +666,7 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
     if scope_wave.enabled(bank, geometry):
         words, evidence, candidate = scope_wave.advance(
             support, proof, inputs, bank, games, observers, geometry, active=active)
-    elif active is None or not workers.parallel_tiles():
+    elif active is None:
         words, evidence, candidate = map_scopes(
             scope_records.advance, support, proof, inputs, bank, games, observers, geometry)
     else:
@@ -968,6 +968,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     foreign_sources = select_inputs(
         ordinary_sources, (slice(None), slice(None), None))
 
+    counts = foreign_sources
     bank = state.clues
     initial = (support, proof, empty_sources(support.shape),
                jnp.zeros(support.shape[:-1], bool))
@@ -978,7 +979,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         games[own_index], observers[own_index], physical_valid, geometry)
     first = workers.select_lanes(live, first, select_inputs(initial, own_index))
     changed = live & ~first[3] & (first[0] != support[own_index]).any(-1)
-    started = _put_scopes(initial, own_index, first)
+    started = put_sources(initial, own_index, first)
     active = active.at[own_index].set(changed)
 
     def overlap(carry, number):
@@ -993,16 +994,13 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         """
         # Importing from the frozen stage lets all readers run as one queue.
         current, active = carry
-        queued = _import_stage(
-            current, own_index, foreign, own_inputs.owned, imports, foreign_sources)
-        incoming = _put_scopes(current, foreign, queued)
+        queued = _import_stage(current, own_index, foreign, own_inputs.owned, imports, counts)
+        incoming = put_sources(current, foreign, queued)
         advance = active.at[own_index].set(active[own_index] & (number < 3))
         updated = _advance_scopes(incoming, inputs, bank, games, observers,
                                   physical_valid, geometry, advance)
         updated = workers.select_lanes(advance, updated, current)
         changed = ~updated[3] & (updated[0] != incoming[0]).any(-1)
-        # These owners read the previous SELF snapshot. Its change flag
-        # determines whether they still need to import a fresh hand.
         next_active = changed.at[foreign].set(changed[foreign] | active[own_index][..., None])
         return (updated, advance & next_active), select_inputs(current[:3], own_index)
 
