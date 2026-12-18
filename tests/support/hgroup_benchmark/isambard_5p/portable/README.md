@@ -632,3 +632,23 @@ active. [Selecting incoming proofs early](l40dedreceive.csv) measured
 geometry](l40carrycompact.csv) measured 14.605 and 15.253 ms with one.
 These are separate draws. The matching trial `l40dedslack` ran out of
 time during tracked compilation and contributes no timing.
+
+### Checking observer forecasts independently
+
+[Per-observer validation](l40carryscopeowners.csv) at `d7cbc627` kept
+each usable forecast when another observer had a blocked response.
+It matched all 54,324 decisions, padding and 67 tracker fields. The mean
+was 14.844 ms, including 15.051 ms on 39 fully active turns. The peak was
+16.772 ms, compared with 20.014 ms for [the previous checkout](l39owners.csv)
+on a different draw. Across [the first](l40carryscope.csv),
+[second](l40carryseed.csv) and integrated runs, the trace showed no
+post-opening forecast repair. All three keep the full recovery path.
+The protected replay passed 21 games with zero differences or replay errors.
+
+[Tighter owner and proof limits](l39ranges.csv) triggered the full
+chronological path in the smaller queue on 54 of 57 turns. The mean stayed
+at 15.277 ms. The [eligibility check before Prompt proofs](l40dedgrants.csv)
+reached 14.742 ms and 167,844 mapped array operations per turn. The
+[conditioned owner schedule](l40dedcond.csv) reached 14.625 ms and
+176,215 operations. Neither separate result measures their combination.
+The `l40dedtrail` job hit its time limit during tracked compilation.
