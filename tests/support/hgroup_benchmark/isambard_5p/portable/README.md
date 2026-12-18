@@ -241,3 +241,36 @@ The shared JAX job added 182,054 estimated array operations per turn across
 the mapped kernels. At equal cost per operation the budget would be 10,353.
 This budget and the event budget describe the same target. They cannot be
 multiplied as independent speedups.
+
+## Fixed concealed slots and restricted supplier packets
+
+[Fixed-slot responses](slots50mix.csv) on job 9569928 precomputed a unique
+address for each concealed slot and visible position. The four ordered
+stages update the small hand directly, preserving cursor overrides, repeated
+candidates and cards consumed by an earlier stage. All 54,260 active decisions,
+padding and 67 public fields matched. The three paired means were 16.840,
+16.874 and 16.884 ms. [Its parent](union51.csv) averaged 17.873 ms overall
+and 18.424 ms fully active. The new trial averaged 16.866 and 17.267 ms.
+
+[Stream events](slots50mix-events.csv) fell from 3,923 to 3,576 per turn.
+[Matched compiler work](slots50mix-work.csv) averaged 3,306 additional
+executions, 55.7 array operations per mapped execution and 35.37 billion
+logical result elements per turn. At this mix a millisecond corresponds to
+212 events or 10,916 mapped operations. These estimates depend on the
+workload. Different deals, padding and launch costs affect both measures.
+[Chronological prefixes](front50mix.csv) and [Prompt frontiers](frontier50mix.csv)
+on the same parent cost 17.981 and 17.872 ms. The pivot matching trial
+9570072 ran out of memory during compilation.
+
+[CUDA job 9570470](native54sources.csv) limited supplier packets to four
+concealed observer cards, retaining all twenty domains and proofs. It took
+0.966 ms overall and 0.910 ms across 21 fully active turns. The next
+[claim](native55claims.csv), [private geometry](native56ledger.csv) and
+[write](native57write.csv) trials averaged 0.979, 0.983 and 1.142 ms.
+All four launched 43 extra kernels per turn.
+
+The [CUDA](cuda52inst.csv) and [Pallas](pallas52inst.csv) counter runs
+passed independent checks of the complete timed replays. Both subsequent
+Nsight Compute samples failed during the plain step with a driver launch
+error. No hardware instruction difference can be inferred from those partial
+samples. The status in the summary describes the replay.
