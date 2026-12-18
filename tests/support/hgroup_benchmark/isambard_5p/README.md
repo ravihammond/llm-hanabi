@@ -175,6 +175,37 @@ first trained turn.
 | [CUDA restored selective clearing](rehearsewindowclear.csv), 9550659 | 0.1067 s | 0.1698 s | 0.0631 s | 1.09 ms | 1.12 ms |
 | [CUDA observer permissions](steadyobserverwords.csv), 9550925 | 0.1092 s | 0.1739 s | 0.0646 s | 1.11 ms | 1.15 ms |
 | [JAX Pallas active clue hands](cleanhands43.csv), 9550914 | 0.1088 s | 0.2469 s | 0.1382 s | 2.38 ms | 2.46 ms |
+| [dc106dfe](dc106dfe.csv), 9551496 | 0.1073 s | 0.2504 s | 0.1431 s | 2.47 ms | 2.54 ms |
+| [Independent dc106dfe deals](dc106dfe-holdout.csv), 9551852 | 0.1017 s | 0.2406 s | 0.1390 s | 2.48 ms | 2.54 ms |
+| [Independent active clue hands](cleanhands43-holdout.csv), 9551276 | 0.1036 s | 0.2389 s | 0.1352 s | 2.42 ms | 2.48 ms |
+| [JAX Pallas active questions](livequestions43.csv), 9551032 | 0.1062 s | 0.2425 s | 0.1364 s | 2.35 ms | 2.43 ms |
+| [Independent active questions](livequestions43-holdout.csv), 9551605 | 0.1032 s | 0.2387 s | 0.1355 s | 2.42 ms | 2.48 ms |
+| [JAX Pallas combined supplier permissions](allvotes43.csv), 9551604 | 0.1058 s | 0.2409 s | 0.1351 s | 2.33 ms | 2.40 ms |
+| [JAX Pallas shared Prompt evidence](allwaiting43.csv), 9551606 | 0.1058 s | 0.2401 s | 0.1343 s | 2.31 ms | 2.38 ms |
+| [JAX Pallas combined clue hands](mergedhands.csv), 9551614 | 0.1100 s | 0.2451 s | 0.1351 s | 2.33 ms | 2.40 ms |
+| [JAX Pallas receiver hands](receiverhands.csv), 9551610 | 0.1064 s | 0.2419 s | 0.1355 s | 2.34 ms | 2.41 ms |
+| [JAX Pallas on-demand proof checks](steadyproof.csv), 9551920 | 0.1072 s | 0.2427 s | 0.1355 s | 2.34 ms | 2.41 ms |
+| [JAX Pallas masked votes](maskvote43.csv), 9551278 | 0.1067 s | 0.2429 s | 0.1362 s | 2.35 ms | 2.42 ms |
+| [CUDA shared questions](steadysharedquestions.csv), 9551323 | 0.1068 s | 0.1734 s | 0.0666 s | 1.15 ms | 1.18 ms |
+| [CUDA restored shared questions](rehearsesharedquestions.csv), 9551564 | 0.1081 s | 0.1750 s | 0.0669 s | 1.15 ms | 1.19 ms |
+| [CUDA bounded joins](steadysizedjoins.csv), 9552081 | 0.1103 s | 0.1720 s | 0.0617 s | 1.06 ms | 1.10 ms |
+| [CUDA restored bounded joins](rehearsesizedjoins.csv), 9552209 | 0.1089 s | 0.1713 s | 0.0624 s | 1.08 ms | 1.11 ms |
+
+At dc106dfe the prefix check uses the positions of active suppliers and
+keeps the original card IDs for publication. All 21 approved replays
+passed. The two GPU runs matched every reference state and verdict.
+
+Job 9551606 combined active questions, supplier votes, Prompt evidence
+and matching changes in an experimental JAX build. Its 58 complete calls
+averaged 1.825 ms plain and 4.140 ms tracked. All 49 turns with 1,024 live
+players acting across the games exceeded the 1 ms budget for added time.
+The worst three-run mean addition was 2.642 ms. Matching the replay
+fingerprints here covers the sampled games only.
+
+The separate CUDA experiment in job 9552081 averaged 1.064 ms extra. A
+clean replay from the archived source averaged 1.076 ms. The archive has
+SHA-256 `ca411368e8d135ba35a75b729eba7a002aa22a3edf7fe4a4bbae57207189385a`.
+Both timings include synchronization and both exceed the target.
 
 At dc1249f6 the GPU uses the four or eight occupied positions to propagate
 matching support. Each game that finished early keeps its old state. The GPU
@@ -464,6 +495,12 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 
 ## Cost of a training rollout
 
+Using the 49 fully live turns of the [shared Prompt
+experiment](allwaiting43.csv), a 128-turn rollout takes an estimated
+0.234 s plain and 0.539 s with tracking. The 0.305 s difference projects
+to 6.47 extra hours for ten billion transitions, or 4.96 h plain and
+11.42 h tracked for gameplay alone. The target allows 0.128 s per rollout.
+
 For 128 steps with **all 1,024 games active**, the [discard assignment
 experiment](assignclues.csv) implies 0.234 s plain and 0.620 s with
 tracking. Its added cost of 0.386 s per rollout projects to 8.17 hours of
@@ -542,6 +579,11 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+The [active clue hands trace](cleanhands43-events.csv) from job 9550933
+added 355.2 events per turn on average and peaked at 380. At the
+[measured cost](cleanhands43.csv), the 1 ms allowance corresponds to
+about 149 extra events on average or 115 at the slowest observed rate.
 
 The [promised identity trace](usefulbits-events.csv) added 381.5 GPU events
 per turn on average and peaked at 408. Dividing each turn's count by the
