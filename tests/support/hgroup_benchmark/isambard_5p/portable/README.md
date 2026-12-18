@@ -508,3 +508,27 @@ It averaged 0.987 ms across 57 turns. The 0.938 ms fully active mean covers
 only 21 turns. On turn 40 the ledger took 191 µs against 206 µs previously,
 while the hand calculation went from 171 to 186 µs. These different draws
 give little evidence of a repeatable overall improvement.
+
+### Gathering only the owners that still need deductions
+
+[Job 9582077](l40dedrows.csv) used a single schedule for the first SELF
+step and four overlapping stages. It packed active readers into one slot
+per observer on average, with a complete path if the queue filled. All
+54,320 decisions, padding and tracker fields matched. Added time was
+14.564 ms against 15.138 for its [parent](l39wide.csv), or 14.857 against
+15.510 on fully active turns. These were different draws with 28 and 46
+fully active turns. The plain mean was 1.920 ms in the new run, higher
+than the previous leader's 1.873 ms. Repeat before attributing the gap.
+
+The [work trace](l40dedrows-work.csv) shows 3,224 extra events on average
+and 4,421 at peak. About 92.5% of the event difference mapped to executable
+bodies, with 178,548 array operations and 24.00 billion logical results per
+turn. At the measured cost, 1 ms would allow about 221 events, 12,260
+operations or 1.65 billion logical results. The slowest wall turn allows
+251 events at its mix. The smallest allowance across turns was 193.
+
+The [five-way position read](l39spread.csv) averaged 14.821 ms and
+15.149 ms fully active. [Four-group projection](l39blocks.csv) averaged
+15.207 and 15.422 ms. Both used the older parent. The reverse transfer of
+[per-card histories to CUDA](l40nativetrail.csv) took 0.997 and 1.015 ms.
+The turn 40 ledger still took 207 µs after adding the index writes.

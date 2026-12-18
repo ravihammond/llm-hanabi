@@ -7,7 +7,7 @@ the corresponding plain call. There is no division by the number of games.
 ## Best verified fresh deals
 
 Updated 18 December 2026. The fastest portable JAX trial added
-**14.657 ms** per synchronized turn. The target remains below 1 ms.
+**14.564 ms** per synchronized turn. The target remains below 1 ms.
 CUDA averaged 0.960 ms over the game and 0.986 ms on the 50 fully active turns.
 28 of its 57 turn means fell below 1 ms. CUDA and Pallas use custom GPU
 kernels and are tracked separately.
@@ -21,7 +21,7 @@ Differences between jobs also reflect the deals and sampling keys.
 
 | Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
 |---|---:|---:|---:|---:|---:|---:|
-| [Pure JAX](portable/l39shift.csv) | 9574952 | 1.873 | 16.530 | **14.657** | 15.156 | 19.438 |
+| [Pure JAX](portable/l40dedrows.csv) | 9582077 | 1.920 | 16.484 | **14.564** | 14.857 | 17.638 |
 | [CUDA](portable/l39physcudawords.csv) | 9571974 | 1.890 | 2.850 | **0.960** | 0.986 | 1.119 |
 | [Pallas](rcompact45.csv) | 9557491 | 1.863 | 4.078 | **2.215** | 2.249 | 2.518 |
 
@@ -33,7 +33,7 @@ recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
 
 | Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Pure JAX | 58 | 48 | 54,266 | 0.108628 | 0.958740 | 0.850112 | 14.601–14.721 |
+| Pure JAX | 57 | 28 | 54,320 | 0.109464 | 0.939607 | 0.830143 | 14.549–14.583 |
 | CUDA | 57 | 50 | 54,349 | 0.107722 | 0.162462 | 0.054741 | 0.939–0.981 |
 | Pallas | 57 | 39 | 54,250 | 0.106199 | 0.232449 | 0.126250 | 2.199–2.236 |
 
