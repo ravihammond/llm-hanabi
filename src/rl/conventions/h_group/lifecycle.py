@@ -9,7 +9,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import authority, card_rules, hsm_types, literal, provenance, record_geometry, workers
+from . import authority, card_rules, hsm_types, literal, provenance, record_geometry
+from . import response_width, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -279,7 +280,7 @@ def _pending_stage(routes):
     """
     # Taking the least pending index preserves gaps between retired stages.
     # Exhausted lanes read position zero but have no current membership.
-    pending = (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
+    pending = response_width.pending(routes)
     count = pending.shape[-1]
     positions = jnp.arange(count)
     first = jnp.min(jnp.where(pending, positions, count), -1)
@@ -614,15 +615,50 @@ def _finesse_source(routes, accepted, focus, lookup, event):
     return ResponseSource(group, original_focus, required, enabled)
 
 
-def _response_sources(state, before, lookup, event, dead):
+def _observer_facts(lookup, game, seat):
+    """Select public membership and one observer's private response permissions."""
+    # Only readiness and priority depend on whose explanation is being tested.
+    return ResponseLookup(
+        lookup.owners[game], lookup.slots[game], lookup.literal[game],
+        lookup.ready[game, seat], lookup.priority[game, seat], lookup.playable[game])
+
+
+def _ordinary_plays(state, before, lookup, event):
+    """Check ordinary explanations against all touches before filtering duties.
+
+    Args:
+        state: Unabridged original tracker, including rejected clues.
+        before: Authority immediately before the selected response.
+        lookup: Public positions and each observer's response facts.
+        event: Publicly selected plays in this batch.
+
+    Returns:
+        One permission per observer, shared with their own actor certificate.
+    """
+    # A clue with no remaining stages can still explain an ordinary play.
+    # Test that evidence once, before selecting the smaller response bank.
+    dead = card_rules.dead_mask(before)
+    shape = state.hand_card_ids.shape[:2]
+    games, seats = jnp.indices(shape)
+
+    def ordinary(game, seat):
+        """Test this observer's evidence without borrowing another hand."""
+        # The actor reads the same ordinary explanation as their own observer.
+        facts = _observer_facts(lookup, game, seat)
+        selected = jax.tree.map(lambda value: value[game], event)
+        return _independent_play(state, before, game, seat, facts, selected, dead[game])
+
+    return workers.map_jobs(ordinary, games.reshape(-1), seats.reshape(-1)).reshape(shape)
+
+
+def _response_sources(state, lookup, event, ordinary):
     """Prepare the actor's small response certificate once for every game.
 
     Args:
         state: Frozen original clue records and current card membership.
-        before: Original public authority for independent action explanations.
         lookup: Shared public lookups with observer-specific response readiness.
         event: Batched public responses before original records advance.
-        dead: Original publicly dead identity masks for these games.
+        ordinary: Independently justified plays from the full clue bank.
 
     Returns:
         Batched certificates shared by the existing observer response jobs.
@@ -642,17 +678,13 @@ def _response_sources(state, before, lookup, event, dead):
         # the named response and its public identity leave this small frame.
         actor = event.actor[game]
         routes = jax.tree.map(lambda value: value[game, actor], state.clues.play_routes)
-        facts = ResponseLookup(lookup.owners[game], lookup.slots[game],
-            lookup.literal[game], lookup.ready[game, actor],
-            lookup.priority[game, actor], lookup.playable[game])
+        facts = _observer_facts(lookup, game, actor)
         selected = jax.tree.map(lambda value: value[game], event)
         certificate = _finesse_source(routes, state.clues.accepted[game, actor],
             state.clues.focus_card_ids[game, actor], facts, selected)
         # Private ordinary knowledge can explain the play even when another
         # observer cannot see that reason. It withholds attribution, never faces.
-        ordinary = _independent_play(
-            state, before, game, actor, facts, selected, dead[game])
-        return certificate._replace(enabled=certificate.enabled & ~ordinary)
+        return certificate._replace(enabled=certificate.enabled & ~ordinary[game, actor])
 
     # Large training batches reuse the existing bounded workspace; only the
     # four scalar certificate fields accumulate across these source tiles.
@@ -760,7 +792,7 @@ def _retain_visible_records(routes, saves, focus, accepted, lookup, physical,
 
 
 def _retain_explanations(state, before, game, observer, routes, saves, lookup,
-                          event, trusted_follow, dead, source):
+                          event, trusted_follow, ordinary, source):
     """Retain only evidence enabled by a trusted nonordinary original response.
 
     Args:
@@ -773,15 +805,14 @@ def _retain_explanations(state, before, game, observer, routes, saves, lookup,
         lookup: Original stable-card and readiness lookup.
         event: Real response whose verdict is already frozen.
         trusted_follow: Independently frozen actor Follow verdict.
-        dead: Original publicly dead identity mask.
+        ordinary: Independent ordinary permission from all retained touches.
         source: Shared actor certificate naming no hidden focus identities.
 
     Returns:
         Retained alternatives and independently withdrawn supplier stages.
     """
     # Ordinary safe plays communicate no choice between existing explanations.
-    enabled = trusted_follow & event.successful
-    enabled &= ~_independent_play(state, before, game, observer, lookup, event, dead)
+    enabled = trusted_follow & event.successful & ~ordinary
     focus = state.clues.focus_card_ids[game, observer]
     explanations = _explaining_lanes(routes, lookup, event, focus, source)
     support, demonstrated, concrete = explanations[:3]
@@ -966,9 +997,44 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     # Each job owns one observer's small local bank. The lookup avoids a dense
     # comparison between every candidate and every card in the game.
     lookup = _response_lookup(state, before, event.actor)
+    ordinary = None if hypothetical else _ordinary_plays(state, before, lookup, event)
+
+    def update(bank):
+        """Compute response progress in the supplied chronological view."""
+        # Actor and all observers see exactly the same original group order.
+        return _response_fields(state.replace(clues=bank), before, event, trusted_follow,
+                                hypothetical, actual_complete, capture, lookup, ordinary)
+
+    routes, alive, blockers = response_width.visit(
+        state.clues, lookup, event, trusted_follow, update, hypothetical, capture)
+    saves = state.clues.save_routes
+    if alive is not None:
+        saves = saves.replace(alive=alive)
+    result = state.replace(clues=state.clues.replace(play_routes=routes, save_routes=saves))
+    return (result, blockers) if capture else result
+
+
+def _response_fields(state, before, event, trusted_follow, hypothetical, actual_complete,
+                     capture, lookup, ordinary):
+    """Advance the original response rules over one shared set of groups.
+
+    Args:
+        state: Original tracker with the selected response groups.
+        before: Original public authority before the response.
+        event: Actual or hypothetical events across all games.
+        trusted_follow: Actual Follow verdict, or false for a preview.
+        hypothetical: Whether this is a prospective clue pass.
+        actual_complete: Whether each actual verdict was resolved.
+        capture: Whether the preview must retain its readiness blockers.
+        lookup: Original physical membership and observer readiness.
+        ordinary: Ordinary plays supported independently of any response.
+
+    Returns:
+        Updated Play routes and optional Save flags or readiness blockers.
+    """
+    # Actor certificates can refer to any of these same selected ordinals.
     if not hypothetical:
-        dead = card_rules.dead_mask(before)
-        sources = _response_sources(state, before, lookup, event, dead)
+        sources = _response_sources(state, lookup, event, ordinary)
     batch, players = state.hand_card_ids.shape[:2]
     games, observers = jnp.indices((batch, players))
     actual_complete = jnp.broadcast_to(actual_complete, (batch,))
@@ -986,9 +1052,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         # Only readiness has an observer axis; membership and literals are public.
         routes = jax.tree.map(lambda value: value[game, observer], state.clues.play_routes)
         focus = state.clues.focus_card_ids[game, observer]
-        facts = ResponseLookup(lookup.owners[game], lookup.slots[game],
-            lookup.literal[game], lookup.ready[game, observer],
-            lookup.priority[game, observer], lookup.playable[game])
+        facts = _observer_facts(lookup, game, observer)
         selected = jax.tree.map(lambda value: value[game], event)
 
         # A Grounded-safe action can Follow without confirming withdrawn
@@ -1007,7 +1071,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
         trusted = trusted_follow[game] & usable
         routes, saves, withdrawn = _retain_explanations(
             state, before, game, observer, routes, saves, facts, selected,
-            trusted, dead[game], source)
+            trusted, ordinary[game, observer], source)
         routes = _establish_deferred(state, before, game, observer, routes, facts,
                                       selected, trusted)
 
@@ -1029,11 +1093,9 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     fields = {name: value.reshape((batch, players) + value.shape[1:])
               for name, value in updates.items()}
     routes = state.clues.play_routes.replace(**fields)
-    saves = state.clues.save_routes
-    if extra is not None and not capture:
-        saves = saves.replace(alive=extra.reshape(saves.alive.shape))
-    result = state.replace(clues=state.clues.replace(play_routes=routes, save_routes=saves))
-    return (result, extra.reshape(routes.alive.shape)) if capture else result
+    alive = None if hypothetical else extra.reshape(state.clues.save_routes.alive.shape)
+    blockers = extra.reshape(routes.alive.shape) if capture else None
+    return routes, alive, blockers
 
 
 def pass_clue_response(state, authority_state, active, topology, *, capture=False):

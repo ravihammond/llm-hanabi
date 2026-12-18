@@ -36,27 +36,6 @@ def empty(state):
                     routes.alive, routes.cursor)
 
 
-def _split(values, indices, batch):
-    """Restore both sets of readings to the original physical game order.
-
-    Args:
-        values: Committed facts followed by the silence readings.
-        indices: Physical destination of each extra reading.
-        batch: Width of the physical game axis.
-
-    Returns:
-        Committed result and possible passed result per physical game.
-    """
-
-    def restore(field):
-        """Keep all unrequested games at their actual physical boundary."""
-        # The largest index is a sentinel with no physical write.
-        return field[:batch].at[indices].set(field[batch:], mode="drop")
-
-    actual = jax.tree.map(lambda field: field[:batch], values)
-    return actual, jax.tree.map(restore, values)
-
-
 def split(combined, extra, *, active_size):
     """Separate committed results from hypothetical response evidence.
 
@@ -71,11 +50,14 @@ def split(combined, extra, *, active_size):
     # Keep only successful predictions. The next response still checks every
     # changed field before it can use any of this evidence.
     indices, alive, cursor = extra
-    result, donors = combined
     batch = active_size
-    actual, alternative = _split(result, indices, batch)
-    original, preview = _split(donors, indices, batch)
-    covered = jnp.zeros(batch, bool).at[indices].set(True, mode="drop")
+    # Every predicted game appears once. Padding maps outside the bank.
+    # Invert these destinations once and gather every field in that order.
+    addresses = batch + jnp.arange(indices.size)
+    source = jnp.arange(batch).at[indices].set(addresses, mode="drop")
+    actual, original = jax.tree.map(lambda field: field[:batch], combined)
+    alternative, preview = jax.tree.map(lambda field: field[source], combined)
+    covered = source >= batch
     covered &= ~actual.ready.simplified.any((1, 2))
     covered &= ~actual.unresolved & ~alternative.unresolved
     return actual, Boundary(original.valid, original, preview, alternative.ready,

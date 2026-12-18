@@ -1306,11 +1306,11 @@ def _source_projections(
     shape = context.support.shape
     prefix = shape[:-1]
     hand = shape[-1] // shape[2]
-    owners = jnp.broadcast_to(jnp.arange(shape[2]), prefix)
+    frame = _semantic_geometry(shape, context.inputs.hidden, context.observer_ids)
     args = (
         context.support,
         context.dependencies,
-        owners,
+        *frame,
         jnp.broadcast_to(context.base.belief[:, :, None] != 0, shape),
         *context.inputs,
         *sources,
@@ -1323,13 +1323,14 @@ def _source_projections(
         value.reshape((-1,) + value.shape[len(prefix) :]) for value in args
     ]
 
-    def project(support, proof, owner, touch_marked, *values):
+    def project(support, proof, slots, valid, touch_marked, *values):
         """Read one scope's qualified original sources and collective evidence.
 
         Args:
             support: Current semantic identity words for all original cards.
             proof: Original dependencies behind those semantic words.
-            owner: Modeled owner whose hand needs duplicate answers.
+            slots: Concealed frame with the modeled owner's positions first.
+            valid: Occupied slots, excluding the repeated hand in SELF.
             touch_marked: Accepted receiver beliefs, used only for visible copies.
             *values: Aligned premises, suppliers and already merged
                 reservations.
@@ -1359,7 +1360,8 @@ def _source_projections(
             values[18],
             values[19],
             values[20],
-            target_indices=owner * hand + jnp.arange(hand),
+            target_indices=slots[:hand],
+            frame=(slots, valid),
             touch_marked=touch_marked,
         )
 

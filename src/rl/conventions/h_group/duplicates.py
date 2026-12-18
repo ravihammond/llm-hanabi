@@ -162,7 +162,7 @@ def _additional_physical_copies(words, capacity, eligible, identity_bits):
 def project(support, raw, ground, positive, strong, dependencies, card_bits,
             hidden, owned, capacity, dead, source_masks, source_dependencies,
             required_mask, cohort_dependencies, reserved_mask, reserved_dependencies,
-            *, target_indices=None, touch_marked=None):
+            *, target_indices=None, touch_marked=None, frame=None):
     """Project requested duplicate identities from shared source evidence.
 
     Args:
@@ -185,6 +185,7 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         reserved_dependencies: Original reservation evidence [25, 2].
         target_indices: Requested card positions, or None for every card.
         touch_marked: Accepted receiver-belief marks, without identity promises.
+        frame: Owner and observer positions and their valid concealed slots.
 
     Returns:
         Duplicate identity words in the requested target order.
@@ -200,6 +201,12 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
     replace = singleton(source_masks) & ((sources == 0) | better)
     sources = jnp.where(replace, source_masks, sources)
     evidence = jnp.where(replace[:, None], source_dependencies, evidence)
+    if frame is not None and frame[0].size == 8:
+        from . import copy_words
+        return copy_words.project(
+            support, ground, dependencies, card_bits, hidden, capacity, dead, sources,
+            evidence, required_mask, cohort_dependencies, reserved_mask,
+            reserved_dependencies, frame)
     targets = card_bits if target_indices is None else card_bits[target_indices]
     independent = ~provenance.intersects(targets[:, None], evidence[None, :])
     independent &= ~provenance.intersects(targets[:, None], card_bits[None, :])
