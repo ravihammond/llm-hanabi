@@ -6,11 +6,11 @@ the corresponding plain call. There is no division by the number of games.
 
 ## Best verified fresh deals
 
-Updated 18 December 2026. The fastest portable JAX run added **17.777 ms**
+Updated 18 December 2026. The fastest portable JAX run added **17.534 ms**
 per synchronized turn. The target is below 1 ms for this implementation.
-CUDA averaged 0.989 ms on fully active turns but 1.011 ms over the full
-game. Its peak exceeded 1 ms. The CUDA and Pallas experiments use custom
-GPU kernels and are tracked separately.
+CUDA averaged 0.977 ms over the full game and 1.008 ms on fully active turns.
+25 of its 58 turn means were below 1 ms. The CUDA and Pallas experiments
+use custom GPU kernels and are tracked separately.
 
 Each row uses a different reserved block of 1,024 games on one GH200.
 The same frozen MaxEnt IPPO policy played both conditions within a job.
@@ -21,8 +21,8 @@ Differences between jobs also reflect the deals and sampling keys.
 
 | Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
 |---|---:|---:|---:|---:|---:|---:|
-| [Pure JAX](portable/mux49run.csv) | 9562020 | 1.883 | 19.660 | **17.777** | 18.085 | 22.464 |
-| [CUDA](portable/native47frozen.csv) | 9559703 | 1.891 | 2.902 | **1.011** | 0.989 | 1.212 |
+| [Pure JAX](portable/fold50run.csv) | 9567810 | 1.861 | 19.395 | **17.534** | 17.945 | 21.757 |
+| [CUDA](portable/native51select.csv) | 9567894 | 1.874 | 2.851 | **0.977** | 1.008 | 1.114 |
 | [Pallas](rcompact45.csv) | 9557491 | 1.863 | 4.078 | **2.215** | 2.249 | 2.518 |
 
 The added mean uses every turn until the last game finishes. Fully active
@@ -33,11 +33,11 @@ recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
 
 | Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Pure JAX | 57 | 38 | 54,329 | 0.107318 | 1.120602 | 1.013284 | 17.589–17.997 |
-| CUDA | 58 | 29 | 54,262 | 0.109671 | 0.168300 | 0.058629 | 1.007–1.014 |
+| Pure JAX | 57 | 46 | 54,261 | 0.106078 | 1.105534 | 0.999457 | 17.487–17.586 |
+| CUDA | 58 | 48 | 54,262 | 0.108675 | 0.165361 | 0.056686 | 0.968–0.989 |
 | Pallas | 57 | 39 | 54,250 | 0.106199 | 0.232449 | 0.126250 | 2.199–2.236 |
 
-Two fixed-deal records on the original 58 turns were slightly faster.
+Two historical measurements used the same fixed set of 58 turns.
 [CUDA job 9550877](observerwords.csv) added 1.008 ms overall and 1.037 ms
 fully active in a single pair. [Pallas job 9557337](observeproof45.csv)
 added 2.212 ms overall and 2.282 ms fully active over three pairs. Their
@@ -45,11 +45,9 @@ tracker digests agree on all 58 turns. Historical CSVs marked JAX include
 Pallas experiments. Only ordinary CPU-compatible JAX counts toward the goal.
 
 The [portable results](portable/README.md) detail the changes, failed
-experiments and event budgets. The closest profiled predecessor to job
-9562020 averaged 4,121 extra GPU events and peaked at 5,631. At its
-observed wall cost, the 1 ms budget would allow about 231 events on
-average or 253 on its slowest turn. The final timing comparison uses
-synchronized elapsed time outside the profiler.
+experiments and event budgets. The [CUDA trace](portable/native51select-events.csv)
+adds 43 GPU events per turn. Timings come from the unprofiled paired runs.
+See the linked notes for the separate JAX profiling runs.
 
 ## Historical workload
 
@@ -543,9 +541,9 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 ## Cost of a training rollout
 
 Multiplying each fresh run's fully active added mean by 128 gives
-2.315 s of extra gameplay for portable JAX, 0.127 s for CUDA and
+2.297 s of extra gameplay for portable JAX, 0.129 s for CUDA and
 0.288 s for Pallas. The target allows 0.128 s. The corresponding
-portable JAX estimate for 9,765,504 batched turns is 49.1 extra hours.
+portable JAX estimate for 9,765,504 batched turns is 48.7 extra hours.
 These figures exclude optimizer work and assume the same policy and
 turn mix. Training with continuous resets has yet to be measured.
 

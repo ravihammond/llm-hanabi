@@ -13,7 +13,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources, duplicates, provenance, scope_records
+from . import clue_sources, duplicates, provenance, scope_records, supplier_fold
 
 
 class OriginalWindow(NamedTuple):
@@ -290,8 +290,7 @@ def _group_observations(routes, saves, focus, support, proof, duties, scope,
         routes, focus, support, proof, duties, scope)
     # Observed certificates use the same permission as ordinary suppliers;
     # an unqualified route remains a counterexample in the shared reduction.
-    rows = clue_sources.withhold_unqualified(rows, routes.evidence_allowed)
-    result = clue_sources.intersect_lanes(rows, compatible)
+    result = supplier_fold.agreed(rows, compatible, routes.evidence_allowed)
 
     # A compatible Save supplies no response prescription. Its empty proof is
     # a real counterexample without constructing synthetic supplier stages.

@@ -159,3 +159,38 @@ The separate [CUDA focus trial](native49direct.csv) added 1.016 ms.
 CUDA job 9562017 failed the reference comparison. Its first different
 tracker digest occurred on turn 47. Four Follow and ten Violation outputs
 differed later. Its timing is excluded.
+
+## Original supplier selection
+
+[Job 9567810](fold50run.csv) reads the eligible original cards once for
+ordinary and Prompt evidence. Within each channel the last qualifying stage
+wins. Between channels a cheaper proof wins, with the ordinary channel first
+on ties. The selected address retrieves the entire proof including the
+visible readers. A compatible reading without permission still vetoes a
+unanimous claim. The run added 17.534 ms per turn over 57 turns and 17.945 ms
+over 46 fully active turns. The three means ranged from 17.487 to 17.586 ms.
+The shared CPU and GPU version also applies this agreement test to observed
+suppliers. The run above used the new window calculation on the GPU only.
+
+[Job 9567611](relay50.csv) kept observer imports while avoiding local work
+on settled hands. It added 17.592 ms overall and 17.922 ms fully active.
+The 0.058 ms overall difference from supplier selection is smaller than the
+spread within either trial. [Direct focus votes](focus50run.csv) added
+17.833 ms. Each used a different set of deals. None of these three jobs
+recorded per-turn GPU events.
+
+[Job 9567585](skip50run.csv) added 18.178 ms. Its [trace](skip50run-events.csv)
+averaged 3,901 extra events per turn and peaked at 6,182. The 1 ms budget
+at that observed wall cost is about 215 events on average or 252 at the
+slowest turn's cost. Summing device durations instead gives 14.369 ms and
+a budget of 271 events. Neither estimate guarantees a wall time.
+Job 9567901 logged scope usage but its independent reference process
+imported a candidate-only module. Its timing is excluded.
+
+[CUDA job 9567894](native51select.csv) restored finished games at the correct
+offset inside each field of the packed buffer. Its reference matched all
+58 turns and 54,262 live moves. All three paired means fell below 1 ms.
+The 48 fully live turns averaged 1.008 ms. Its [trace](native51select-events.csv)
+averaged 43 additional kernels and 913 microseconds of extra device time.
+At its measured wall cost that gives a budget of about 44 events. This is a
+separate GPU implementation. It does not establish the portable JAX target.
