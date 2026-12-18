@@ -154,6 +154,42 @@ first trained turn.
 | [JAX Pallas fused stage writes](jointstages.csv), 9550295 | 0.1077 s | 0.2662 s | 0.1585 s | 2.73 ms | 2.81 ms |
 | [CUDA shared role flags](steadycallers.csv), 9550102 | 0.1073 s | 0.1726 s | 0.0653 s | 1.13 ms | 1.16 ms |
 | [CUDA selective window clearing](steadywindowclear.csv), 9550559 | 0.1085 s | 0.1716 s | 0.0631 s | 1.09 ms | 1.12 ms |
+| [82834322](82834322.csv), 9550525 | 0.1072 s | 0.2582 s | 0.1510 s | 2.60 ms | 2.69 ms |
+| [a19a9a39](a19a9a39.csv), 9550457 | 0.1089 s | 0.2621 s | 0.1532 s | 2.64 ms | 2.72 ms |
+| [Independent a19a9a39 deals](a19a9a39-holdout.csv), 9550456 | 0.1048 s | 0.2540 s | 0.1492 s | 2.66 ms | 2.73 ms |
+| [Independent 82834322 deals](82834322-holdout.csv), 9550527 | 0.1043 s | 0.2528 s | 0.1485 s | 2.65 ms | 2.72 ms |
+| [ba08ee5a](ba08ee5a.csv), 9550719 | 0.1064 s | 0.2575 s | 0.1511 s | 2.61 ms | 2.69 ms |
+| [Independent ba08ee5a deals](ba08ee5a-holdout.csv), 9550722 | 0.1025 s | 0.2479 s | 0.1454 s | 2.60 ms | 2.66 ms |
+| [JAX Pallas matching by slot](slotlabels40.csv), 9550782 | 0.1065 s | 0.2570 s | 0.1505 s | 2.60 ms | 2.68 ms |
+| [Independent matching by slot](slotlabels40-holdout.csv), 9550783 | 0.1056 s | 0.2530 s | 0.1473 s | 2.63 ms | 2.71 ms |
+| [dc1249f6](dc1249f6.csv), 9550810 | 0.1040 s | 0.2506 s | 0.1466 s | 2.53 ms | 2.60 ms |
+| [Independent dc1249f6 deals](dc1249f6-holdout.csv), 9550806 | 0.1034 s | 0.2464 s | 0.1430 s | 2.55 ms | 2.62 ms |
+| [Independent promised identities](usefulbits-holdout.csv), 9550565 | 0.1023 s | 0.2468 s | 0.1445 s | 2.58 ms | 2.65 ms |
+| [Ordinary JAX transfer schedule](plainreach36.csv), 9550449 | 0.1100 s | 1.3403 s | 1.2304 s | 21.21 ms | 21.63 ms |
+| [JAX Pallas direct transfer words](cardreach36.csv), 9550443 | 0.1059 s | 0.2552 s | 0.1493 s | 2.57 ms | 2.65 ms |
+| [JAX Pallas inactive rows](livecarry36.csv), 9550562 | 0.1071 s | 0.2501 s | 0.1430 s | 2.47 ms | 2.53 ms |
+| [Independent inactive rows](livecarry36-holdout.csv), 9550801 | 0.1044 s | 0.2444 s | 0.1400 s | 2.50 ms | 2.56 ms |
+| [JAX Pallas striped rows](stripe36.csv), 9550563 | 0.1070 s | 0.2508 s | 0.1439 s | 2.48 ms | 2.55 ms |
+| [JAX Pallas shared limits and inactive rows](carryreach40.csv), 9550802 | 0.1091 s | 0.2506 s | 0.1416 s | 2.44 ms | 2.51 ms |
+| [JAX Pallas delayed observer expansion](leanpass43.csv), 9550835 | 0.1065 s | 0.2481 s | 0.1416 s | 2.44 ms | 2.51 ms |
+| [CUDA restored selective clearing](rehearsewindowclear.csv), 9550659 | 0.1067 s | 0.1698 s | 0.0631 s | 1.09 ms | 1.12 ms |
+| [CUDA observer permissions](steadyobserverwords.csv), 9550925 | 0.1092 s | 0.1739 s | 0.0646 s | 1.11 ms | 1.15 ms |
+| [JAX Pallas active clue hands](cleanhands43.csv), 9550914 | 0.1088 s | 0.2469 s | 0.1382 s | 2.38 ms | 2.46 ms |
+
+At dc1249f6 the GPU uses the four or eight occupied positions to propagate
+matching support. Each game that finished early keeps its old state. The GPU
+writes back those inactive rows only. The two changes together averaged
+2.528 ms on the original deals and 2.553 ms on the independent deals.
+Matching by slot alone showed mixed results across the two cohorts.
+The production revision passed all 21 approved replays.
+
+Job 9550914 combines experimental direct hand reads with a check that a
+clue actually needs supplier and route work. It matched the original
+54,313 live decisions and all 58 full tracker snapshots. The synchronized
+turn cost averaged 1.875 ms plain and 4.258 ms tracked. Restricting the
+estimate to full-width live play gives 2.456 ms added per turn, about
+314 ms per 128-step rollout or 6.66 hours across 9,765,504 calls. The
+estimate excludes training updates, evaluation and checkpointing.
 
 The 882736bc layout stores ten sets of permissions in two words by using
 the five identities that a clue can name. Its independent runs averaged
@@ -353,7 +389,10 @@ The source identifier hashes the sorted overlay filenames, each followed by
 a zero byte and the file contents. `native` identifies overlays containing
 CUDA source. The JAX group includes Pallas experiments. `exact` means all
 public state hashes matched the reference for the corresponding deals.
-`no digest` marks early timing trials without that check. Rows starting with
+`mismatch` disqualifies a job from speed comparisons. Several variants
+that kept only the earliest touch matched every action but changed public
+tracker bytes starting on turn 3. `no digest` marks early timing trials
+without that check. Rows starting with
 `hold` use the independent deals. The table excludes compilation failures.
 The `actorstripe` row is a forced-path correctness check and is excluded
 from speed comparisons.
@@ -503,6 +542,13 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+The [promised identity trace](usefulbits-events.csv) added 381.5 GPU events
+per turn on average and peaked at 408. Dividing each turn's count by the
+corresponding [warmed wall time](usefulbits.csv) in milliseconds gives
+about 151 events at average cost and 115 at the slowest observed rate
+for a 1 ms budget. These are planning estimates. Event durations, gaps
+between launches and the host decisions vary across turns.
 
 The [direct actor trace](directwitness-events.csv) added 433 events on
 average and 465 at peak. The [paired measurements](directwitness.csv)
