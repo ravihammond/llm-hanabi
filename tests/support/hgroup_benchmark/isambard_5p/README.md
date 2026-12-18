@@ -116,6 +116,41 @@ first trained turn.
 | [JAX Pallas clue qualification](readerqual.csv), 9548792 | 0.1098 s | 0.2858 s | 0.1759 s | 3.03 ms | 3.13 ms |
 | [JAX Pallas combined permissions](grantreaders.csv), 9548878 | 0.1089 s | 0.2847 s | 0.1758 s | 3.03 ms | 3.12 ms |
 | [JAX Pallas discard assignments](assignclues.csv), 9548906 | 0.1059 s | 0.2758 s | 0.1699 s | 2.93 ms | 3.01 ms |
+| [e414d3d4](e414d3d4.csv), 9548993 | 0.1083 s | 0.2827 s | 0.1744 s | 3.01 ms | 3.10 ms |
+| [Independent e414d3d4 deals](e414d3d4-holdout.csv), 9548994 | 0.1056 s | 0.2756 s | 0.1700 s | 3.04 ms | 3.11 ms |
+| [11c4e656](11c4e656.csv), 9549631 | 0.1084 s | 0.2726 s | 0.1642 s | 2.83 ms | 2.92 ms |
+| [Independent 11c4e656 deals](11c4e656-holdout.csv), 9549630 | 0.1039 s | 0.2652 s | 0.1613 s | 2.88 ms | 2.95 ms |
+| [Independent discard assignments](assignclues-holdout.csv), 9549210 | 0.1044 s | 0.2725 s | 0.1681 s | 3.00 ms | 3.07 ms |
+| [JAX Pallas prefix and commit](prefixcommit.csv), 9549113 | 0.1090 s | 0.2769 s | 0.1678 s | 2.89 ms | 2.98 ms |
+| [JAX Pallas hand evidence](linehands.csv), 9549186 | 0.1070 s | 0.2698 s | 0.1628 s | 2.81 ms | 2.89 ms |
+| [JAX Pallas parallel assignments](linequeue.csv), 9549214 | 0.1097 s | 0.2746 s | 0.1649 s | 2.84 ms | 2.93 ms |
+| [JAX Pallas shared proofs](sharedsides.csv), 9549259 | 0.1067 s | 0.2682 s | 0.1615 s | 2.78 ms | 2.87 ms |
+| [Independent shared proofs](sharedsides-holdout.csv), 9549666 | 0.1049 s | 0.2607 s | 0.1558 s | 2.78 ms | 2.85 ms |
+| [JAX Pallas owner permissions](rolequeue.csv), 9549414 | 0.1082 s | 0.2671 s | 0.1589 s | 2.74 ms | 2.82 ms |
+| [Independent owner permissions](rolequeue-holdout.csv), 9549760 | 0.1046 s | 0.2631 s | 0.1585 s | 2.83 ms | 2.90 ms |
+| [JAX Pallas shared touch facts](touchlines.csv), 9549342 | 0.1072 s | 0.2680 s | 0.1607 s | 2.77 ms | 2.86 ms |
+| [CUDA proof handoff](steadyproofrelay.csv), 9549454 | 0.1087 s | 0.1762 s | 0.0676 s | 1.17 ms | 1.19 ms |
+| [CUDA paired decisions](steadynativepairs.csv), 9549596 | 0.1105 s | 0.1734 s | 0.0629 s | 1.08 ms | 1.11 ms |
+| [CUDA restored paired decisions](rehearsenativepairs.csv), 9549761 | 0.1113 s | 0.1751 s | 0.0637 s | 1.10 ms | 1.12 ms |
+| [CUDA merged publication](steadydelivery.csv), 9549892 | 0.1080 s | 0.1734 s | 0.0653 s | 1.13 ms | 1.17 ms |
+| [JAX Pallas combined actor and proofs](sideactor.csv), 9549689 | 0.1068 s | 0.2654 s | 0.1586 s | 2.73 ms | 2.82 ms |
+| [JAX Pallas combined actor and owner](roleactors.csv), 9549759 | 0.1066 s | 0.2621 s | 0.1555 s | 2.68 ms | 2.76 ms |
+| [JAX Pallas direct actor evidence](directwitness.csv), 9549743 | 0.1075 s | 0.2629 s | 0.1554 s | 2.68 ms | 2.76 ms |
+
+Commit 11c4e656 assigns discard questions and repairs only the affected
+observations. Its two deal sets averaged 2.831 and 2.880 ms added. Direct
+reads of the actor's evidence in job 9549743 reduced this to 2.679 ms,
+including the padded turns. While all games were live the mean was 2.760 ms.
+At that rate 128 turns add 0.353 seconds. That is about 7.49 GPU hours
+of extra gameplay for 9,765,504 synchronized calls. This projection excludes
+the optimizer, resets between deals and evaluation.
+
+The CUDA side experiment took 1.084 ms extra across three measured games
+per environment. Restoring the archived source in a clean run gave 1.099 ms.
+The archive for job 9549596 has SHA-256
+`5ae66385acd650b8c507d4aa15c121ec4974d2ba357cdccaec56d17e0340124a`.
+Both experiments matched the original decisions and public state on every
+turn. Neither timing counts as a JAX result.
 
 In 83691dc3 the tracker reads the short hand and clue fields together.
 Its two deal sets averaged 3.262 and 3.307 ms added. In job 9548906 each
@@ -277,7 +312,7 @@ The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
 | packcarry | `9134fe9b965e8f91ebdb2470119a02dd1e638fe5f5fccf92a1ac50d62f7e5b0b` |
 | vectorcarry | `245de92fada16d0ae11b823e0b772b04e6b8faa8c7b53c6c7ac840ae4ae82e3a` |
 
-The [experiment table](trials.csv) includes slower trials. Each row reports
+The [JAX](trials-jax.csv) and [CUDA](trials-native.csv) tables include slower trials. Each row reports
 one job, using the first recorded trial for repeated jobs. `mean_ms` covers all paired turns and `full_ms` covers turns with
 all 1,024 games active. A positive `difference_ms` means the job took longer
 than its named comparator. Comparators may include several changes together.
@@ -435,6 +470,16 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+The [shared permissions trace](e414d3d4-events.csv) averaged 468 extra
+events and the [discard trace](assignclues-events.csv) averaged 456. The
+[shared proof trace](sharedsides-events.csv) averaged 462. In the
+[owner trace](rolequeue-events.csv), HSM added 435 events on average
+and 467 at peak. Relative to the [unprofiled calls](rolequeue.csv),
+the estimated allowance for 1 ms is 158 events at the average cost and
+116 at the most expensive turn's average event cost. These estimates
+assume the same mix of work. On turn 40 the 58 named Pallas calls alone
+used 1.49 ms. Fusing only the other operations would leave that work intact.
 
 For the [direct readers](allreaders.csv), the [separate trace](allreaders-events.csv)
 averaged 513 added events and peaked at 555. At those costs, a 1 ms
