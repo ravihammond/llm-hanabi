@@ -23,7 +23,7 @@ Differences between jobs also reflect the deals and sampling keys.
 |---|---:|---:|---:|---:|---:|---:|
 | [Pure JAX](portable/l40dedrows.csv) | 9582077 | 1.920 | 16.484 | **14.564** | 14.857 | 17.638 |
 | [CUDA](portable/l39physcudawords.csv) | 9571974 | 1.890 | 2.850 | **0.960** | 0.986 | 1.119 |
-| [Pallas](portable/pallasl40grants.csv) | 9582562 | 1.859 | 4.054 | **2.194** | 2.199 | 2.509 |
+| [Pallas](portable/pallasl40repeat.csv) | 9583679 | 1.866 | 4.039 | **2.173** | 2.179 | 2.443 |
 
 The added mean uses every turn until the last game finishes. Fully active
 turns start with all 1,024 games live. Peak is the largest per-turn mean
@@ -35,7 +35,7 @@ recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Pure JAX | 57 | 28 | 54,320 | 0.109464 | 0.939607 | 0.830143 | 14.549–14.583 |
 | CUDA | 57 | 50 | 54,349 | 0.107722 | 0.162462 | 0.054741 | 0.939–0.981 |
-| Pallas | 58 | 31 | 54,291 | 0.107844 | 0.235120 | 0.127275 | 2.179–2.205 |
+| Pallas | 57 | 34 | 54,308 | 0.106384 | 0.230241 | 0.123857 | 2.153–2.195 |
 
 Two historical measurements used the same fixed set of 58 turns.
 [CUDA job 9550877](observerwords.csv) added 1.008 ms overall and 1.037 ms

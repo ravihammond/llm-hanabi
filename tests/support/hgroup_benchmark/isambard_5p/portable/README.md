@@ -594,3 +594,25 @@ The tracked 131 graphs and 102 direct launches used 3,193,845,932 and
 3,040,218,208 warp and 84,039,356,375 thread instructions for a separate
 15.445 ms wall sample. At that mix 1 ms corresponds to 196,841,478 warp
 or 5,441,198,630 thread instructions. This is one turn on the earlier build.
+
+### Repeating the Pallas eligibility check
+
+[Job 9583679](pallasl40repeat.csv) ran the same Pallas proof checks on a
+new draw. All 54,308 decisions and all 67 public fields matched over 57 turns.
+The three added means were 2.195, 2.171 and 2.153 ms. Across the 34 fully
+active turns the mean was 2.179 ms. The peak was 2.443 ms. Its
+[work trace](pallasl40repeat-work.csv) averaged 351 extra events and 5,723
+visible array operations. The mean, slowest and smallest wall-based event
+allowances at 1 ms were 161, 150 and 138. The first draw had a slightly
+higher added mean with fewer launches, so the event count alone cannot explain
+the change.
+
+In ordinary JAX [checking stability just once](l39first.csv) caused more
+groups to run after a restriction. The mean rose to 16.732 ms with 274,736
+extra mapped operations. [Five packed labels](l39five.csv) reduced the work
+attributed to Finesse checks from 1,597 to 513 million logical elements
+relative to [the integrated parent](l39moved.csv), but it used 24.4 launches
+there against 10.9 previously. [Reusing observer geometry](l40carrycache.csv)
+gave 14.726 ms overall and 15.154 ms fully active while adding 37,068,800
+bytes to the carry. The separate draws also differed in how often a forecast
+needed repair.
