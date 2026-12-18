@@ -791,3 +791,22 @@ need further evidence.
 billion logical results and took 14.304 ms. [The packed permission
 trial](l40dedpacked.csv) averaged 157,763 mapped operations and took
 15.025 ms. Neither count alone predicts added wall time.
+
+### Conditioned supplier questions and count thresholds
+
+Job 9586817 (`l40dedlimited`) restricted the ordinary supplier path for
+conditioned hands. All 54,238 actions and all 67 public fields agreed with
+the independent replay. The three differences averaged 13.865, 13.837 and
+13.893 ms. The 49 fully live turns averaged 14.117 ms. The comparison
+with `l40dedcross` at 14.195 overall and 14.623 full uses different deals.
+The fastest run still used 3,214 extra events per turn, 169,915 mapped
+operations and 19.08 billion logical results. At its observed cost the
+1 ms budget is about 232 events or 12,255 mapped operations.
+
+Count thresholds improved 47 common full turns from 14.726 to 14.251 ms
+in `l40portheldcount` with cached waits. The two other combinations
+`l40portnewcount` and `l40portjointcount` both removed launches and had
+higher full-turn costs than their parents on the common turns. The progress
+filter itself repeated at 14.402 ms full in `l39portrep`, close to the
+original 14.422 ms. Pallas `pallasl40noclaim` took 2.206 ms overall.
+Sharing prerequisite checks increased owner projection time on turn 40.
