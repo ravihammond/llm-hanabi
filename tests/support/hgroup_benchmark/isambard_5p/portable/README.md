@@ -872,3 +872,22 @@ permission repeat `l39rightsrep` had just 16 full turns and measured 13.895 ms
 overall. Its turns 2–40 averaged 14.297 ms compared to 13.911 in
 `l40dedrights` and 14.900 in their parent. Pallas `pallasl40answer` used
 341 extra events and increased the turn 40 response commit to 77 µs.
+
+### Rejected focus and ordered grants
+
+CUDA job 9598517 (`l40nativefocus`) uses a direct grounded focus when
+a rejected clue has no applicable stage. The individual pairs added
+0.927, 0.948 and 0.966 ms. All 54,288 live decisions and all public
+state digests matched on 58 turns. The 49 fully active turns averaged
+0.979 ms. The overall mean was 0.947 ms, P95 1.080 and peak 1.127.
+Thirty-six turn means were below 1 ms. With 43 extra kernels per turn,
+summed device time averaged 902 µs. Plain time averaged 1.913 ms,
+higher than 1.890 on `l39physcudawords`. Comparing turns 2–40 gave
+0.969 and 0.977 ms added respectively. A repeat matters at this scale.
+
+The portable implementation at `f6d60ef8` was measured in job 9597917
+(`l39waitmask`). It verified 54,249 live moves, averaged 13.867 ms and
+took 14.128 ms over 40 full turns. On the experimental shared-grant path,
+count thresholds in `l39rightcount` and projection in `l40portrights`
+gave 14.015 and 14.002 ms full. The projection reduced mapped output
+work to 15.55 billion logical elements but still used 3,333 extra events.
