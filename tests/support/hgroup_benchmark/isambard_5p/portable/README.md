@@ -300,3 +300,22 @@ backends. The event and HLO tables exclude the hardware sample.
 0.996 ms over 44 fully active turns. Both added 43 kernels. Their summed
 device durations were 910 and 903 microseconds. The fresh draws and different
 padding make the small difference in wall time inconclusive.
+
+## Reusing proof metadata and shortening Pallas packets
+
+[CUDA job 9571974](l39physcudawords.csv) used one metadata word for repeated
+proofs with an empty supplier packet. It added 0.960 ms overall and 0.986 ms
+over 50 fully active turns. The three pairs averaged 0.939–0.981 ms and 28
+of 57 turn means were below 1 ms. The measured difference from
+[native58belief](native58belief.csv) is smaller than this variation.
+On turn 40 the commit kernel fell from 143 to 136 microseconds while
+restoration rose from 87 to 95. Both runs added 43 kernels per turn.
+[Transposed histories](l39physcudaturn.csv) averaged 0.978 ms overall and
+1.005 ms fully active. The custom kernel bodies are absent from the HLO
+counts. Subtracting only mapped results can yield a negative difference.
+
+[Four concealed donor packets in Pallas](pallasl39ledclaim2.csv) took
+2.223 ms overall and 2.288 ms fully active, with [349 additional events
+on average](pallasl39ledclaim2-events.csv) and 367 at peak. At the measured
+cost per event the 1 ms budget is 157 events. All three replays matched
+the original decisions, padding and per-turn digests.
