@@ -194,3 +194,50 @@ The 48 fully live turns averaged 1.008 ms. Its [trace](native51select-events.csv
 averaged 43 additional kernels and 913 microseconds of extra device time.
 At its measured wall cost that gives a budget of about 44 events. This is a
 separate GPU implementation. It does not establish the portable JAX target.
+
+## Measured events and work inside JAX kernels
+
+The [shared implementation](share51run.csv) at `2ae7ec2c` matched all 59
+turns and 54,258 moves of job 9569619. Plain turns took 0.108861 s in total.
+Tracked turns took 1.146396 s. The added mean was 17.585 ms overall, 17.979 ms
+on 35 fully active turns and 21.845 ms on the slowest turn. The earlier
+supplier-only timing remains the lowest recorded mean on fresh deals.
+[Repeating that overlay](fold51rep.csv) added 17.832 ms. The variation
+between draws exceeds the gap between the two implementations.
+
+The [device summary](device-work.csv) links each allocation by name to three
+tables. For example, the shared implementation has [paired wall times](share51run.csv),
+[stream counts and durations](share51run-events.csv) and [fusion work](share51run-work.csv).
+The event and fusion measurements use an extra untimed replay of the same
+games. The table below subtracts plain from tracked in each column.
+
+| Trial | Added ms | Mean events | Peak events | Events per ms | Mapped executions per turn | Array ops per mapped execution |
+|---|---:|---:|---:|---:|---:|---:|
+| [Shared JAX](share51run-work.csv) | 17.585 | 3,881 | 5,334 | 221 | 3,612 | 50.4 |
+| [Supplier repeat](fold51rep-work.csv) | 17.832 | 3,859 | 5,400 | 216 | 3,599 | 50.8 |
+| [Supplier and observer changes](union51-work.csv) | 17.873 | 3,923 | 5,437 | 219 | 3,648 | 50.0 |
+| [Direct clue projection](direct51run-work.csv) | 17.841 | 3,951 | 5,591 | 221 | 3,678 | 50.5 |
+| [Pallas repeat](pallas51rep-work.csv) | 2.231 | 347 | 367 | 155 | 277 | 20.5 |
+
+Events count stream kernels, copies and clears, including individual kernels
+inside a CUDA graph. One graph launch can account for many events. At the
+shared JAX job's measured cost, 1 ms allows about 221 extra events on average
+and 244 at the cost of its slowest turn. Holding 3,881 events fixed would
+require about 0.258 microseconds of wall time per extra event. The cost
+changes when kernels change.
+
+For each replay, match kernel names to optimized XLA fusion bodies. Count
+array-valued instructions with a parsed shape in that body, excluding
+parameters, constants, bitcasts, reshapes and tuple projections. Multiply
+by the dynamic execution count. Divide the net instruction count by the
+net mapped executions to get the final column. Result elements sum the
+logical sizes of those arrays, including broadcasts. Fusion can eliminate
+intermediate storage. These are compiler estimates. They cannot measure
+traffic or hardware instructions. Custom kernels, library routines and
+unmapped events contribute to the wall and event totals only. In particular
+the Pallas column omits the custom kernels' internal work.
+
+The shared JAX job added 182,054 estimated array operations per turn across
+the mapped kernels. At equal cost per operation the budget would be 10,353.
+This budget and the event budget describe the same target. They cannot be
+multiplied as independent speedups.

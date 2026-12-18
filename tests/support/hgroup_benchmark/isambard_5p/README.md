@@ -47,7 +47,8 @@ Pallas experiments. Only ordinary CPU-compatible JAX counts toward the goal.
 The [portable results](portable/README.md) detail the changes, failed
 experiments and event budgets. The [CUDA trace](portable/native51select-events.csv)
 adds 43 GPU events per turn. Timings come from the unprofiled paired runs.
-See the linked notes for the separate JAX profiling runs.
+The [matched profiles](portable/README.md#measured-events-and-work-inside-jax-kernels)
+include the exact shared JAX implementation and a fresh Pallas repeat.
 
 ## Historical workload
 
