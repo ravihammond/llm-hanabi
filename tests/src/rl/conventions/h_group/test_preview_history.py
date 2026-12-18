@@ -14,7 +14,7 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import clue_rules, knowledge, preview_history, records
-from rl.conventions.h_group import lane_stages, support_rules
+from rl.conventions.h_group import lane_stages, stage_slots, support_rules
 from rl.conventions.h_group import record_geometry, response_preview, stage_words, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
@@ -306,17 +306,25 @@ def test_window_readers_follow_concealed_aliases_and_keep_visible_words():
     geometry = lane_stages.prepare(indices, cards)
     positions = jnp.array([[0, 9, 19, 9], [19, 0, 9, 0]], dtype=jnp.int8)
     support = jnp.full(20, 7, dtype=jnp.uint32).at[19].set(1 << 24)
-    windows = lane_stages._prepare_windows(
-        support, geometry, SimpleNamespace(positions=positions))
+    route = SimpleNamespace(cursor=jnp.array([0, 1], jnp.uint8))
+    candidates = record_geometry.RouteGeometry(
+        positions, jnp.array([15, 15], jnp.uint8))
+    windows = stage_slots._prepare(route, support, geometry, candidates)
 
-    # The visible sentinel stays outside the eight concealed slots.
-    read = jax.jit(lane_stages._read_window)
+    # Visible positions follow the concealed slots. Consumption must affect
+    # both aliases but leave other visible and concealed cards independent.
+    read = jax.jit(jax.vmap(stage_slots._read, in_axes=(0, None, None)))
     before = support[indices]
     after = before.at[5].set(2).at[0].set(4)
-    slots, original = read(windows[0], before)
-    np.testing.assert_array_equal(slots, [0, 5, 8, 5])
-    np.testing.assert_array_equal(original, [7, 7, 1 << 24, 7])
-    np.testing.assert_array_equal(read(windows[1], after)[1], [1 << 24, 4, 2, 4])
+    original = read(windows[0], before, jnp.uint32(0))
+    np.testing.assert_array_equal(original.address, [1, 32, 1 << 27, 32])
+    np.testing.assert_array_equal(original.domain, [7, 7, 1 << 24, 7])
+    np.testing.assert_array_equal(original.valid, [True, True, True, True])
+    spent = read(windows[0], after, jnp.uint32(32))
+    np.testing.assert_array_equal(spent.valid, [True, False, True, False])
+    updated = read(windows[1], after, jnp.uint32(0))
+    np.testing.assert_array_equal(updated.domain, [1 << 24, 4, 2, 4])
+    np.testing.assert_array_equal(updated.valid, [False, True, True, True])
 
 
 @pytest.mark.jax
