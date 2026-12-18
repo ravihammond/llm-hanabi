@@ -652,3 +652,22 @@ reached 14.742 ms and 167,844 mapped array operations per turn. The
 [conditioned owner schedule](l40dedcond.csv) reached 14.625 ms and
 176,215 operations. Neither separate result measures their combination.
 The `l40dedtrail` job hit its time limit during tracked compilation.
+
+### Five original positions in one word
+
+[The packed position trial](l39boards.csv) kept all five original candidates
+in six-bit fields and examined competing conditional Finesse readings only
+when they could change a reservation. It checked 54,269 actions across 58
+turns. The three paired means were 14.451, 14.530 and 14.396 ms. Fully
+active turns averaged 14.839 ms. The peak reached 16.733 ms. The trace
+mapped 2,971 of 3,213 net events per turn to compiler bodies, with a mean
+of 174,386 array operations and 22.62 billion logical results. At the observed
+cost, 1 ms would allow about 222 events, 12,061 operations or 1.56 billion
+logical results. These describe overlapping work on a single draw.
+
+[A separate forecast audit](l40carryaudit-forecast.csv) replayed all 57
+committed boundaries after profiling, including reset rows. Of 58,368 game
+states, 1,304 had a proposed response. After priority checks 1,232 games had
+a change. All 1,767 changed observer readings matched the forecast. A width
+of 48 would have missed seven games on two turns. A width of 64 covered
+this draw. The complete fallback remains necessary.
