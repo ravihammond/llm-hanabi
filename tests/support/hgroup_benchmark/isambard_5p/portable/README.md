@@ -616,3 +616,19 @@ there against 10.9 previously. [Reusing observer geometry](l40carrycache.csv)
 gave 14.726 ms overall and 15.154 ms fully active while adding 37,068,800
 bytes to the carry. The separate draws also differed in how often a forecast
 needed repair.
+
+### Repeating the active-owner schedule
+
+The [same source on new deals](l39rowsrep.csv) added 15.149 ms overall
+and 15.605 ms with all games active. The [first draw](l40dedrows.csv)
+had one post-opening forecast repair in the trace and the repeat had eight.
+Their mean added times without those repairs were 14.522 and 14.698 ms
+after the opening. The whole-run means retain every repair.
+
+[The integrated source at cdb97df9](l39owners.csv) matched all 54,305 live
+actions and all 67 tracker fields at 15.329 ms overall and 15.663 ms fully
+active. [Selecting incoming proofs early](l40dedreceive.csv) measured
+14.597 and 14.939 ms with two post-opening repairs. [Compressed forecast
+geometry](l40carrycompact.csv) measured 14.605 and 15.253 ms with one.
+These are separate draws. The matching trial `l40dedslack` ran out of
+time during tracked compilation and contributes no timing.
