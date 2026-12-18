@@ -48,6 +48,24 @@ def enabled(bank, geometry):
             and bank.accepted.shape[-1] in (40, 44, 64))
 
 
+def closure_indices(scope, bank):
+    """Select at most two concealed hands using only declared scope geometry.
+
+    Args:
+        scope: Immutable premises for this modeled owner and observer.
+        bank: Immutable original clue records for the current games.
+
+    Returns:
+        At most two hands of positions, padded with the card-count sentinel.
+    """
+    # The declared hidden mask names every mutable card. Missing slots use the
+    # card-count sentinel so later writes cannot change an unrelated card.
+    hand = scope.cards.shape[0] // bank.accepted.shape[1]
+    return jnp.nonzero(
+        scope.hidden, size=2 * hand, fill_value=scope.cards.shape[0]
+    )[0]
+
+
 def _plan(bank, geometry, counted, support, proof, scope, game, observer, active):
     """Bound the entire remaining work for a single owner in this phase.
 
@@ -71,8 +89,7 @@ def _plan(bank, geometry, counted, support, proof, scope, game, observer, active
         support, proof = support_rules.advance(
             support, proof, scope.strong, scope.hidden, scope.capacity,
             scope.dead, scope.bits)
-    hand = scope.cards.size // bank.accepted.shape[1]
-    indices = jnp.nonzero(scope.hidden, size=2 * hand, fill_value=support.size)[0]
+    indices = closure_indices(scope, bank)
     reader = Reader(support, proof, scope, game, observer, indices)
     order, facts, _ = scope_records._group_orders(
         bank, game, observer, geometry, support, scope, indices)
@@ -364,3 +381,63 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
         unchanged &= (result[1] == readers.proof).all((-1, -2))
         result = (*result, ~(stable & unchanged))
     return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)
+
+
+def advance_needed(advance_scopes, current, inputs, bank, games, observers,
+                   physical, geometry, active):
+    """Visit the needed owners once, keeping each original observer and game.
+
+    Args:
+        advance_scopes: Common count, history and recovery calculation.
+        current: Support, evidence, supplier certificates and withdrawals.
+        inputs: Card and capacity premises for each owner.
+        bank: Shared original clues.
+        games: Physical game index for each owner.
+        observers: Seat reading each owner.
+        physical: Physical feasibility per game.
+        geometry: Original response windows and permissions.
+        active: Owners requiring local deduction at this barrier.
+
+    Returns:
+        Updated owner fields and a revisit flag at each active address.
+        The caller keeps its incoming state at every inactive address.
+    """
+    # The first SELF step always fits. Later steps use the very same layout
+    # when only a few readers still depend on a changed hand or proof.
+    def complete():
+        """Keep every original row if the short queue is too small."""
+        # A dense wave never pays for a separate compact calculation.
+        return advance_scopes(
+            current, inputs, bank, games, observers, physical, geometry, active)
+
+    if not enabled(bank, geometry):
+        return complete()
+
+    width = active.size // active.shape[-1]
+    count = active.sum(dtype=jnp.int32)
+
+    def short():
+        """Gather the changing owners and recover their original addresses."""
+        # Each live row has a unique rank. Padding can read any valid row
+        # since the caller accepts only updates for the ranked readers.
+        live = active.ravel()
+        ranks = jnp.cumsum(live, dtype=jnp.int32) - 1
+        ids = jnp.arange(active.size, dtype=jnp.int32)
+        labels = jnp.where(live, ranks, width + ids)
+        slots = jnp.zeros(width, jnp.int32).at[labels].set(
+            ids, mode="drop", unique_indices=True)
+
+        def gather(value):
+            """Use the original scope axes for every reader field."""
+            # The card or count axes come after all three reader axes.
+            return value.reshape((-1,) + value.shape[active.ndim:])[slots]
+
+        fields = current, inputs, games, observers
+        packed, premises, rows, seats = jax.tree.map(gather, fields)
+        update = advance_scopes(
+            packed, premises, bank, rows, seats, physical[rows], geometry,
+            jnp.arange(width) < count)
+        positions = jnp.maximum(ranks, 0).reshape(active.shape)
+        return jax.tree.map(lambda field: field[positions], update)
+
+    return jax.lax.cond(count <= width, short, complete)

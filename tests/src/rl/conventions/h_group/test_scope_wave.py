@@ -1,11 +1,13 @@
 """Check the parallel supplier reduction against chronological proof selection."""
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import clue_sources, scope_wave
+from rl.conventions.h_group import clue_sources, scope_wave, workers
 
 
 @pytest.mark.jax
@@ -35,3 +37,37 @@ def test_parallel_proofs_preserve_first_identity_and_earliest_cheapest_witness(c
     actual = scope_wave._choose(packets, jnp.int32(1), jnp.int32(count))
     for observed, reference in zip(actual, expected):
         np.testing.assert_array_equal(observed, reference)
+
+
+@pytest.mark.jax
+def test_active_readers_keep_original_premises_at_the_queue_boundary(monkeypatch):
+    """Check the short queue and full path with scattered active addresses.
+
+    Args:
+        monkeypatch: Select the parallel layout for this CPU comparison.
+    """
+    # Each owner has unique evidence. The physical bit is shared by a game,
+    # even when its active owners occupy widely separated slots in the queue.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    bank = SimpleNamespace(accepted=jnp.ones((3, 2, 40), bool))
+    geometry = SimpleNamespace(readings=True, program=True)
+    games, seats, owners = jnp.indices((3, 2, 5))
+    ranks = (jnp.arange(30).reshape(games.shape) * 7 + 1) % 30
+    valid = jnp.array([True, False, True])
+    evidence = jnp.stack((ranks, 100 + ranks), axis=-1)
+
+    def advance(proof, owner, bank, game, observer, physical, geometry, live):
+        """Read each gathered field and report the chosen workspace width."""
+        # A full batch broadcasts feasibility. Packed owners get it directly.
+        shape = (physical.size,) + (1,) * (live.ndim - 1)
+        shown = jnp.broadcast_to(physical.reshape(shape), live.shape)
+        return proof, owner, game, observer, shown, jnp.full(live.shape, live.size)
+
+    for count in (0, 1, 5, 6, 7, 30):
+        active = ranks < count
+        result = scope_wave.advance_needed(
+            advance, evidence, owners, bank, games, seats, valid, geometry, active)
+        width = 6 if count <= 6 else 30
+        expected = evidence, owners, games, seats, valid[games], jnp.full(games.shape, width)
+        for actual, original in zip(result, expected, strict=True):
+            np.testing.assert_array_equal(actual[active], original[active])

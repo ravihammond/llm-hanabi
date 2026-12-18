@@ -348,7 +348,7 @@ def map_scopes(
                 game,
                 observer,
                 scope,
-                closure_indices=_closure_indices(scope, bank),
+                closure_indices=scope_wave.closure_indices(scope, bank),
                 geometry=geometry,
             )
         return operation(words, evidence, bank, game, observer, scope)
@@ -367,24 +367,6 @@ def map_scopes(
         return value.reshape(prefix + value.shape[1:])
 
     return jax.tree.map(restore, workers.map_jobs(operate, *queued))
-
-
-def _closure_indices(scope, bank):
-    """Select at most two concealed hands using only declared scope geometry.
-
-    Args:
-        scope: Immutable premises for this modeled owner and observer.
-        bank: Immutable original clue records for the current games.
-
-    Returns:
-        At most two hands of positions, padded with the card-count sentinel.
-    """
-    # The declared hidden mask names every mutable card. Missing slots use the
-    # card-count sentinel so later writes cannot change an unrelated card.
-    hand = scope.cards.shape[0] // bank.accepted.shape[1]
-    return jnp.nonzero(
-        scope.hidden, size=2 * hand, fill_value=scope.cards.shape[0]
-    )[0]
 
 
 def select_inputs(inputs, index):
@@ -658,10 +640,10 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
         observers: Public seats of the corresponding observers.
         physical: Whether each game's physical frames are feasible.
         geometry: Prepared original-card positions and route operands.
-        active: Observers still changing, or None for the first SELF step.
+        active: Owners still changing, or None for an unfiltered step.
 
     Returns:
-        Updated scope fields after one chronological deduction and recovery.
+        Recovered scope fields and whether a new local pass is needed.
     """
     # An observer at a fixed point no longer needs to walk the clue history.
     # The caller keeps the previous state of every such observer intact.
@@ -975,54 +957,57 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     same = observer_ids[..., None] == jnp.arange(support.shape[2])
     imports = prepare_self_import(inputs, own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
-    foreign_sources = select_inputs(
-        ordinary_sources, (slice(None), slice(None), None))
-
-    counts = foreign_sources
-    bank = state.clues
+    counts = select_inputs(ordinary_sources, (slice(None), slice(None), None))
     initial = (support, proof, empty_sources(support.shape),
                jnp.zeros(support.shape[:-1], bool))
     active = jnp.ones_like(initial[3]) if needed is None else needed
-    live = active[own_index]
-    own_bank = bank.replace(accepted=bank.accepted & live[..., None])
-    first, revisit = _advance_scopes(select_inputs(initial, own_index), own_inputs, own_bank,
-        games[own_index], observers[own_index], physical_valid, geometry)
-    first = workers.select_lanes(live, first, select_inputs(initial, own_index))
-    changed = live & revisit
-    expanded = select_inputs(first, (slice(None), slice(None), None))
-    started = workers.select_lanes(same, expanded, initial)
-    active = jnp.where(same, changed[..., None], active)
 
     def overlap(carry, number):
-        """Overlap the next SELF update with this round's foreign owners.
-
-        Args:
-            carry: Separate live masks and exact previous owner facts.
-            number: Zero-based round, with no further SELF on the last one.
-
-        Returns:
-            Updated scopes and the immutable snapshot for this round.
-        """
-        # Importing from the frozen stage lets all readers run as one queue.
-        current, active = carry
-        advance = active & (~same | (number < 3))
+        """Lead with SELF, then offer each frozen snapshot to foreign owners."""
+        # Wave -1 establishes the first SELF snapshot. Wave 3 is exclusively
+        # foreign since all four original SELF rounds are now complete.
+        current, waiting, local = carry
+        first = number < 0
+        receive = waiting & jnp.where(first, same, ~same | (number < 3))
+        frozen = select_inputs(current[:3], own_index)
 
         def move():
-            """Advance only while an owner still has a changing premise."""
-            # Every owner reads the same frozen SELF result. A change to
-            # an observer keeps all of its pending imports alive next round.
-            incoming = _import_stage(current, own_index, same, own_inputs.owned, imports, counts)
-            updated, changed = _advance_scopes(incoming, inputs, bank, games, observers,
-                                      physical_valid, geometry, advance)
-            updated = workers.select_lanes(advance, updated, current)
-            again = changed | (~same & active[own_index][..., None])
-            return updated, advance & again
+            """Deduce only after changed premises, or a first local visit."""
+            # Each import is preserved even if the local deduction can retire.
+            def receive_self():
+                """Read the corresponding SELF packet at this barrier."""
+                # All readers use this exact snapshot before advancing.
+                return _import_stage(current, own_index, same, own_inputs.owned, imports, counts)
 
-        frozen = select_inputs(current[:3], own_index)
-        return jax.lax.cond(advance.any(), move, lambda: (current, advance)), frozen
+            incoming = jax.lax.cond(first, lambda: current, receive_self)
+            narrowed = (incoming[0] != current[0]).any(-1)
+            withdrawn = incoming[3] & ~current[3]
+            repeat = receive & ~current[3] & (local | narrowed | withdrawn)
 
-    (current, _), stages = jax.lax.scan(overlap, (started, active), jnp.arange(4))
-    return current, stages, ordinary_sources, select_inputs(imports, foreign)
+            def step():
+                """Advance the changing owners and retain unchanged imports."""
+                # Inactive addresses in the packed result carry no meaning.
+                update, revisit = scope_wave.advance_needed(
+                    _advance_scopes, incoming, inputs, state.clues, games,
+                    observers, physical_valid, geometry, repeat)
+                return workers.select_lanes(repeat, update, incoming), repeat & revisit
+
+            updated, changed = jax.lax.cond(repeat.any(), step, lambda: (incoming, repeat))
+            updated = workers.select_lanes(receive & ~current[3], updated, current)
+            needs_import = ~same & waiting[own_index][..., None]
+            return updated, receive & (changed | needs_import), changed
+
+        updated, pending, changed = jax.lax.cond(
+            receive.any(), move, lambda: (current, receive, receive))
+        # Foreign readers wait through the initial SELF step untouched.
+        pending = jnp.where(first & ~same, waiting, pending)
+        changed = jnp.where(first & ~same, waiting, changed)
+        return (updated, pending, changed), frozen
+
+    (current, _, _), stages = jax.lax.scan(
+        overlap, (initial, active, active), jnp.arange(-1, 4))
+    snapshots = jax.tree.map(lambda value: value[1:], stages)
+    return current, snapshots, ordinary_sources, select_inputs(imports, foreign)
 
 
 def _actor_pairs(physical, authority, topology, actor_mask):
