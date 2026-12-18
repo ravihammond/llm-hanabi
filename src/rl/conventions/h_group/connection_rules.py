@@ -8,8 +8,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import connection_qualification, connection_timing, hsm_types, identity_witness
+from . import connection_ballots, connection_qualification, connection_timing
+from . import hsm_types, identity_witness
 from . import prompt_waits, provenance, record_geometry, records, workers
+from .connection_ballots import Supplier
 
 
 class Inputs(NamedTuple):
@@ -45,24 +47,6 @@ class Inputs(NamedTuple):
     counts: jax.Array
     wait_sources: jax.Array | None = None
     wait_proof: jax.Array | None = None
-
-
-class Supplier(NamedTuple):
-    """Separate original response geometry from the giver's own certificate.
-
-    Clued suppliers compete on current-card membership. Once the rule has
-    chosen a window, its candidates become the original IDs in response order.
-    """
-
-    role: jax.Array
-    candidates: jax.Array
-    conditional: jax.Array
-    owner_count: jax.Array
-    independent: jax.Array
-    giver_valid: jax.Array
-    possible_owners: jax.Array
-    inferred: jax.Array
-    structural_possible: jax.Array | bool = False
 
 
 class Lane(NamedTuple):
@@ -307,205 +291,58 @@ def _post_clue_permission(facts, playable):
     return _ordinary_permission(facts, domain, playable)
 
 
-def _retained_supplier(facts, required, established, eligible):
-    """Reuse a hidden owner's named alternative as a conditioned supplier.
+def _votes(facts, identity, original, table):
+    """Read the twenty original positions once per prerequisite identity.
 
     Args:
-        facts: Original and conditioned observer-safe card words.
-        required: One prerequisite identity bit.
-        established: Original established supplier identity words.
-        eligible: Original protected non-focus candidate flags.
+        facts: Immutable support and source facts for one observer.
+        identity: Prerequisite identity at this stage.
+        original: Permissions established before the new clue.
+        table: Positions, owners and conditions that outlive every stage.
 
     Returns:
-        A compatible named supplier with separate giver validity and provenance.
+        Card membership words for all the tests that can affect the prefix.
     """
-    # Both hidden hands retain their original named alternatives even when
-    # another supported identity remains a Save. This creates no giver proof.
-    retained = facts.roles[:, 0] | facts.roles[:, 2]
-    domain = jnp.where((facts.owners == facts.giver) | (facts.owners == facts.target),
-                       facts.conditioned, facts.conditioned_sources)
-    guarantee = jnp.where(facts.owners == facts.giver, _independent_witness(facts),
-                          jnp.uint32(hsm_types.FULL_IDENTITY_MASK))
-    compatible = eligible & ((domain & guarantee & required) != 0)
-    own = facts.owners == facts.observer
-
-    # A partial named reading cannot skip another independently useful original
-    # in the observer's Prompt window. Keep that entire original response order;
-    # a receiver belief alone does not establish this competing useful promise.
-    useful = compatible & own & facts.useful_copy_guaranteed
-    preserve_prompt = jnp.any(useful & ((retained & required) == 0))
-    preserve_prompt &= facts.observer != facts.giver
-    hidden_owner = (facts.owners == facts.target) | (own & ~preserve_prompt)
-    permission = established | jnp.where(hidden_owner, retained, 0)
-    choices = compatible & ((permission & required) != 0)
-    players = facts.required.size
-    owner_choices = jnp.any(choices.reshape((players, -1)), axis=-1)
-    unique = jnp.sum(owner_choices) == 1
-    owner = jnp.argmax(owner_choices)
-    candidates = choices & (facts.owners == owner)
-
-    # A partial observer reading remains a hypothesis: an existing visible
-    # blind source can still take precedence. Recipient and independently
-    # established suppliers retain their original provenance.
-    inferred = unique & (owner == facts.observer) & (owner != facts.target)
-    inferred &= facts.observer != facts.giver
-    inferred &= ~jnp.any(choices & ((established & required) != 0))
-    return Supplier(jnp.where(unique, 1, 0), candidates, jnp.bool_(False),
-                     jnp.int32(0), jnp.bool_(False), jnp.bool_(False),
-                     jnp.zeros(players, jnp.bool_), inferred)
-
-
-def _finesse_prerequisite(facts, identity, supplier, member, playable, retained):
-    """Certify a selected original window without changing ordinary meanings.
-
-    Args:
-        facts: Original protection, owner knowledge and identity witnesses.
-        identity: Required same-colour prerequisite identity.
-        supplier: Supplier already chosen by ordinary connection rules.
-        member: Existing candidate-to-card membership calculation.
-        playable: Frontier justified by established predecessors or actual stacks.
-        retained: Complete prior permissions, shared unchanged by every rank.
-
-    Returns:
-        Whether this unchanged window can anchor a proposed new finesse.
-    """
-    # Every recorded candidate needs an old permission. A partial old meaning
-    # or a newly required Prompt cannot turn the whole window into a dependency.
+    # The frontier can only move between two known states. Record both
+    # certificates now so that no later decision needs to reread a hand.
     required = jnp.uint32(1) << identity.astype(jnp.uint32)
-    ordinary = _ordinary_permission(facts, facts.support, playable)
-    permission = ordinary | retained
-    selected = jnp.any(member, axis=0)
-    established = facts.gotten & ((permission & required) != 0)
-    complete = jnp.any(selected) & jnp.all(~selected | established)
+    frontier = _stage_frontier(facts, identity)
+    complete = provenance.union(facts.roles[:, :3], axis=-1)
+    complete = jnp.where(_contained(facts.support, complete), complete, 0)
+    ordinary = _ordinary_permission(facts, facts.support, facts.playable)
+    future = _ordinary_permission(facts, facts.support, frontier)
+    protected = facts.gotten & (jnp.arange(facts.cards.size) != facts.focus)
+    eligible = jnp.where(protected, facts.support & facts.restriction, 0)
 
-    # A selected conditional card cannot certify a new blind response.
-    witnessed = (_independent_witness(facts) & required) != 0
-    basis = selected & witnessed
-    independent = jnp.any(basis) & ~jnp.any(basis & facts.conditions)
-    return (supplier.role != 0) & complete & independent
-
-
-def _preferred_owners(proven, collective, eligible, old_play, guaranteed):
-    """Prefer certified existing Plays before asking another owner to respond.
-
-    Args:
-        proven: Owners with an original identity guarantee.
-        collective: Owners whose guarantee spans several original candidates.
-        eligible: Original protected candidates for the required identity.
-        old_play: Eligible candidates with compatible existing Play permission.
-        guaranteed: Old Plays with individually witnessed connecting identities.
-
-    Returns:
-        Preferred owners, retaining ambiguity within the selected priority.
-    """
-    # Another clued copy must not displace an already established connection.
-    # Collective evidence establishes a Play only when every candidate has it.
-    shape = (proven.size, -1)
-    retained = jnp.any(guaranteed.reshape(shape), axis=-1)
-    all_old = jnp.all((~eligible | old_play).reshape(shape), axis=-1)
-    retained = jnp.where(collective, all_old, retained) & proven
-    return jnp.where(jnp.any(retained), retained, proven)
-
-
-def _shared_play_supplier(facts, guaranteed, preferred, count, possible):
-    """Keep independently established copies as alternative original suppliers.
-
-    Args:
-        facts: Original observer-safe identities and response permissions.
-        guaranteed: Established Plays with individually witnessed identities.
-        preferred: Owners with the highest available supplier priority.
-        count: Total proven clued owners, including lower-priority sources.
-        possible: Every owner whose protected cards could supply the identity.
-
-    Returns:
-        Whether a bounded shared Play applies, and its original supplier record.
-    """
-    # These are alternative copies of one prerequisite, not ordered new duties.
-    # Keep every witnessed original so either copy may leave or complete it.
-    copies = guaranteed & preferred[facts.owners]
-    owners = jnp.any(copies.reshape((possible.size, -1)), axis=-1)
-    # Standard identities have at most three copies. Explicitly guard the
-    # existing hand-sized workspace rather than truncate an oversized premise.
-    bounded = jnp.sum(copies) <= facts.cards.size // possible.size
-    shared = (jnp.sum(owners) > 1) & bounded
-    independent = jnp.any(copies & ~facts.conditions)
-    supplier = Supplier(jnp.int32(1), copies, jnp.bool_(False), count,
-                        independent, jnp.bool_(True), possible, jnp.bool_(False))
-    return shared, supplier
+    # A hidden supplier must still be compatible with the original source.
+    # Only the giver needs to witness that compatibility independently.
+    independent = _independent_witness(facts)
+    giver = facts.owners == facts.giver
+    compatible = jnp.where(giver | (facts.owners == facts.target),
+                           facts.conditioned, facts.conditioned_sources)
+    compatible &= jnp.where(giver, independent, ~jnp.uint32(0))
+    tests = (
+        eligible, facts.sources, _witness(facts, facts.restriction), independent,
+        connection_qualification.current_finesse_masks(facts), original,
+        _post_clue_permission(facts, frontier), facts.roles[:, 0] | facts.roles[:, 2],
+        compatible, jnp.where(facts.gotten, ordinary | complete, 0),
+        jnp.where(facts.gotten, future | complete, 0))
+    votes = connection_ballots.pack(*((mask & required) != 0 for mask in tests))
+    collective = jnp.where((facts.required[facts.giver] & required) != 0,
+                           table.seats[facts.giver], jnp.uint32(0))
+    visible = provenance.union(jnp.where(giver, 0, facts.visible), -1)
+    return connection_ballots.Votes(*votes, collective, (visible & required) != 0)
 
 
 def _clued_supplier(facts, identity, established, committed=False):
-    """Retain established copies, a unique new duty or a compatible reading.
-
-    Args:
-        facts: One original observer and candidate clue context.
-        identity: Prerequisite identity index.
-        established: Independently available supplier permission words.
-        committed: Originals necessarily used by earlier prerequisites.
-
-    Returns:
-        Protected original candidates, with permission and proof kept separate.
-    """
-    # Every candidate comes from original protection, never this clue's new touch.
-    required = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
-    eligible = facts.gotten & (jnp.arange(facts.cards.size) != facts.focus)
-    eligible &= (facts.support & facts.restriction & required) != 0
-    # Prefer remaining originals before comparing Plays with Prompts. When
-    # none remain, the original conflict must still reach the safety check.
-    available = eligible & jnp.logical_not(committed)
-    replacement = available & ((facts.sources & required) != 0)
-    eligible = jnp.where(jnp.any(replacement), available, eligible)
-    players = facts.required.size
-    attempts = eligible.reshape((players, -1))
-    possible = jnp.any(attempts, axis=-1)
-    # The receiver can explain a Prompt using the last copy. Reusing an
-    # existing Play still needs the original independent identity witness.
-    compatible = eligible & ((_witness(facts, facts.restriction) & required) != 0)
-    proven = jnp.any(compatible.reshape((players, -1)), axis=-1)
-    collective = ((facts.required & required) != 0) & (jnp.arange(players) == facts.giver)
-    proven |= collective & possible
-    count = jnp.sum(proven)
-    old_play = eligible & ((established & required) != 0)
-    # A witnessed, currently playable Finesse already supplies this response.
-    # Broader owner possibilities do not turn that existing duty into a Prompt.
-    current_finesse = connection_qualification.current_finesse_masks(facts)
-    witnessed = eligible & ((_independent_witness(facts) & required) != 0)
-    old_play |= witnessed & ((current_finesse & required) != 0)
-    guaranteed = old_play & witnessed
-    preferred = _preferred_owners(proven, collective, eligible, old_play, guaranteed)
-    owner = jnp.argmax(preferred)
-    selected = facts.owners == owner
-    retained = jnp.any(guaranteed & selected)
-    retained = jnp.where(collective[owner], jnp.all(~(eligible & selected) | old_play), retained)
-    chosen = jnp.where(retained, old_play, eligible) & selected
-    guarantee_basis = guaranteed & selected
-    guarantee_basis = jnp.where(collective[owner], eligible & selected & retained,
-                                guarantee_basis)
-    independent = retained & ~jnp.any(guarantee_basis & facts.conditions)
-    direct = Supplier(jnp.where(retained, 1, 2), chosen, jnp.bool_(False),
-                       count, independent, jnp.bool_(True), possible, jnp.bool_(False))
-
-    # Other observers retain compatible hidden explanations of a trusted event.
-    own = facts.owners == facts.observer
-    infer = (facts.observer != facts.giver) & jnp.any(eligible & own)
-    inferred_play = jnp.any(old_play & own)
-    hidden = jnp.where(inferred_play, old_play, eligible) & own
-    inferred = Supplier(jnp.where(inferred_play, 1, 2), hidden, jnp.bool_(False),
-                         count, jnp.bool_(False), jnp.bool_(True), possible, jnp.bool_(True))
-    fallback = _retained_supplier(facts, required, established, eligible)
-    fallback = fallback._replace(owner_count=count, possible_owners=possible)
-    # Preserve an already established Play's original recognition certificate.
-    # Otherwise an old compatible hidden-owner Play precedes a new Prompt.
-    use_inferred = infer & (count == 0) & (inferred_play | (fallback.role == 0))
-    alternative = jax.tree.map(lambda a, b: jnp.where(use_inferred, a, b), inferred, fallback)
-    resolved = jax.tree.map(lambda a, b: jnp.where(jnp.sum(preferred) == 1, a, b), direct, alternative)
-    shared, copies = _shared_play_supplier(facts, guaranteed, preferred, count, possible)
-    selected = jax.tree.map(lambda a, b: jnp.where(shared, a, b), copies, resolved)
-    # All four candidate sets have the same newest-first order. Only the
-    # selected window needs to turn its membership into five original IDs.
-    cards = _candidates(facts.cards[::-1], selected.candidates[::-1])
-    possible_route = jnp.any(possible) | (selected.role != 0)
-    return selected._replace(candidates=cards, structural_possible=possible_route)
+    """Resolve a single original window through the same packed hand votes."""
+    # Standalone component checks supply the established permission directly.
+    table = connection_ballots.prepare(facts)
+    votes = _votes(facts, identity, established, table)
+    withheld, = connection_ballots.pack(jnp.broadcast_to(committed, facts.cards.shape))
+    hand = facts.cards.size // facts.required.size
+    supplier = connection_ballots.choose(table, votes, votes.original, withheld, hand)
+    return connection_ballots.expand(table, facts.cards, supplier)
 
 
 def _blind_supplier(facts, identity, supplier, allow_fallback, cutoff):
@@ -548,80 +385,13 @@ def _blind_supplier(facts, identity, supplier, allow_fallback, cutoff):
 
 
 def _clued_stages(facts, identities, active, saved):
-    """Build original supplier stages and retain permitted Save refinements.
-
-    Args:
-        facts: Independent owner facts for one incoming clue.
-        identities: Four bounded prerequisite identities in rank order.
-        active: Stages required by this focus interpretation.
-        saved: Whether this exact focus identity has an eligible named Save.
-
-    Returns:
-        Original windows, Save refinement, timing cutoffs and finesse certificates.
-    """
-    # Existing permissions remain the default. A saved focus can additionally
-    # use a recipient deduction, followed by ordinary outside dependencies.
-    original = _established(facts)
-    # Old named permissions do not change as this colour advances. Calculate
-    # their complete support once, then reuse it at each existing stage.
-    retained = provenance.union(facts.roles[:, :3], axis=-1)
-    retained = jnp.where(_contained(facts.support, retained), retained, 0)
-    recipient = facts.owners == facts.target
-    players = facts.required.size
-    distances = connection_timing.turns_to_receiver(facts.owners, facts.target, players)
-    # A visible blind response can still displace an inferred Play. Include
-    # the receiver's fallback, but the giver can never answer their own clue.
-    visible = provenance.union(jnp.where(facts.owners != facts.giver, facts.visible, 0), -1)
-
-    def stage(carry, values):
-        """Extend an ordinary prefix without borrowing a new response duty.
-
-        Args:
-            carry: Prefix validity, refinement, certificates and committed cards.
-            values: Current prerequisite identity and whether it is needed.
-
-        Returns:
-            Updated prefix, original window, timing cutoff and temporary certificate.
-        """
-        # A missing or prompted predecessor cannot justify a later ordinary
-        # extension. Previously established permissions still remain available.
-        ordinary_prefix, refined, established_prefix, committed = carry
-        identity, needed = values
-        required = jnp.uint32(1) << identity.astype(jnp.uint32)
-        playable = _stage_frontier(facts, identity)
-        permission = _post_clue_permission(facts, playable)
-        use = saved & ordinary_prefix & (recipient | refined)
-        established = original | jnp.where(use, permission, jnp.uint32(0))
-        supplier = _clued_supplier(facts, identity, established, committed)
-
-        # Only a chosen recipient supplier can establish the extension. An
-        # unrelated possible card cannot lend permission to another window.
-        member = (supplier.candidates[:, None] == facts.cards) & (supplier.candidates[:, None] >= 0)
-        # The owner nearest to the receiver leaves the shortest response window.
-        # This minimum keeps every recorded owner in the timing requirement.
-        cutoff = jnp.min(jnp.where(member, distances[None, :], players + 1))
-        cutoff = jnp.where(cutoff <= players, cutoff, 0)
-        # A new response cannot justify the next card's permission. Once the
-        # prefix breaks, only actual stacks and earlier named duties can help.
-        certified = _finesse_prerequisite(facts, identity, supplier, member,
-            jnp.where(established_prefix, playable, facts.playable), retained)
-        # A one-card window commits that original unless the later blind
-        # decision can still replace it. Keep every ambiguous window intact.
-        replaceable = supplier.inferred & (supplier.role == 1) & ~certified & ((visible & required) != 0)
-        unique = (supplier.candidates[1] < 0) & ~supplier.conditional
-        committed |= member[0] & needed & (supplier.role != 0) & unique & ~replaceable
-        established_prefix &= ~needed | supplier.independent | certified
-        newly_ordinary = use & recipient & ((permission & ~original & required) != 0)
-        already_ordinary = jnp.any(member & ((original & required) != 0))
-        refinement = jnp.any(member & newly_ordinary) & ~already_ordinary
-        refined |= needed & (supplier.role == 1) & refinement
-        ordinary_prefix &= ~needed | (supplier.role == 1)
-        return (ordinary_prefix, refined, established_prefix, committed), (supplier, cutoff, certified)
-
-    initial = (jnp.bool_(True), jnp.bool_(False), jnp.bool_(True), jnp.zeros_like(facts.gotten))
-    (_, refined, _, _), (suppliers, cutoffs, certified) = jax.lax.scan(
-        stage, initial, (identities, active), unroll=workers.parallel_tiles())
-    return suppliers, refined, cutoffs, certified
+    """Record all four original windows before advancing their shared prefix."""
+    # Every test here depends only on the original cards and one rank.
+    # The ordered step receives one word per answer without any card axes.
+    table = connection_ballots.prepare(facts)
+    votes = jax.vmap(_votes, (None, 0, None, None))(
+        facts, identities, _established(facts), table)
+    return connection_ballots.stages(facts, table, votes, active, saved)
 
 
 def _ordinary_route_status(suppliers, active, saved, possible):

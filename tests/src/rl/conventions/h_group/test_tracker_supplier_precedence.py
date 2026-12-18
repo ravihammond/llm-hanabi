@@ -697,9 +697,9 @@ def supplier_owner_priority_inputs(established, second_protected):
         playable=jnp.uint32(sum(
             1 << identity for identity in (0, 5, 10, 15, 20))),
         dead=jnp.uint32(0), heights=jnp.zeros(5, jnp.int32), counts=counts)
-    # These are explicit component premises, not an invented replay history.
-    # The public builder must derive route kind, recognition and original IDs.
-    return connection_rules.Inputs(*(value[None, None] for value in values))
+    # Add game and observer axes to each supplied array. The optional wait
+    # evidence stays absent so the builder derives the original permissions.
+    return jax.tree.map(lambda value: value[None, None], values)
 
 
 @pytest.mark.jax
