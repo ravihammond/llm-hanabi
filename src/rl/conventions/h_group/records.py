@@ -248,6 +248,8 @@ def insert(state, plan, actual_clue):
     """
     # Original public ordinals are shared even when an observer accepts nothing.
     bank = state.clues
+    if bank.touch_dependencies.ndim == 4:
+        plan = storage.pack_proofs(plan)
     width = bank.accepted.shape[-1]
     overflow = actual_clue & (bank.count >= width)
     apply = actual_clue & ~overflow
@@ -341,6 +343,8 @@ def reset(bank, reset_mask, topology):
     # Every game starts with identical empty history. Broadcast one fresh bank
     # across the reset lanes and keep all continuing games together.
     fresh = empty(1, topology, bank.accepted.shape[-1])
+    if bank.touch_dependencies.ndim == 4:
+        fresh = storage.pack_proofs(fresh)
     fresh = fresh.replace(prompt_waits=_incoming_waits(bank, fresh))
     if bank.play_routes.stage_roles is None:
         fresh = fresh.replace(play_routes=storage.pack_routes(fresh.play_routes))

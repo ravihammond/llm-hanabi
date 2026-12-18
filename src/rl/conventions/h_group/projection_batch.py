@@ -91,22 +91,21 @@ def _prepare(bank, geometry, game, observer, support, proof, scope, sources,
     """
     # The same focus, response and reservation checks decide which original
     # groups need a law calculation, regardless of how full the batch is.
+    owner = Owner(game, observer, support, proof, scope, targets, None, None, None)
+    packed = _owner_program(bank, geometry, owner)
+    if packed and geometry.projections is not None:
+        # One warp already has every physical premise needed to qualify this
+        # owner and to prepare all three chronological membership words.
+        return owner, (sources, visible), None
     original = scope_records.window_readers(support, sources, scope)
     qualified = role_projection._group_supplier_inputs(proof, sources, scope, visible)
-    owner = Owner(game, observer, support, proof, scope, targets, original,
-                  qualified, None)
-    packed = _owner_program(bank, geometry, owner)
+    owner = owner._replace(original=original, qualified=qualified)
     if packed:
         indices = _owner_slots(scope, targets, observer)
     else:
         indices = jnp.nonzero(scope.hidden, size=2 * targets.size, fill_value=support.size)[0]
     closure = scope_records._closure_geometry(support, scope, indices)
     owner = owner._replace(closure=closure)
-    if packed and geometry.projections is not None:
-        # The register program can schedule this owner without expanding
-        # an observer's side facts and reservations for every owner.
-        settled = scope_records._settled(support, closure)
-        return owner._replace(settled=settled), settled, None
     collect = _schedule if packed else scope_records._collect_sides
     initial = scope_records._empty_projection(targets.shape, False, True, True)
     eligible, initial, _ = scope_records._projection_plan(
@@ -449,8 +448,9 @@ def project(context, bank, targets, visible):
     # batch and a longer-than-average history can use any unclaimed capacity.
     if initial is None:
         from . import projection_gate
-        keep, initial = projection_gate.plan(bank, context.geometry, owners, keep)
-    counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
+        owners, keep, initial, counts = projection_gate.plan(bank, context.geometry, owners, keep)
+    else:
+        counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
     if _owner_program(bank, context.geometry, owners):
         # Every owner can finish its own original ledger within one program.
         # No packed lane workspace, padding, scatter or overflow pass is needed.

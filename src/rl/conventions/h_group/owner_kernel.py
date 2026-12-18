@@ -839,6 +839,36 @@ def _merge(frame, ledger, row, hand, group, previous, laws):
                    factual, domains, meanings, withdrawn, receiver, *sides)
 
 
+def _shared_side(frame, ledger, row, key, previous):
+    """Evaluate every positive reservation under one original witness pair.
+
+    Args:
+        frame: Final numerical hand and original literal domains.
+        ledger: Shared original side reservations and their single proof.
+        row: Current owner receiving the reservation.
+        key: Game, observer and original clue.
+        previous: Cheapest earlier proof per identity.
+
+    Returns:
+        Updated reservation certificates.
+    """
+    # All four slots name exactly the same original cards, so visibility
+    # and eligible domains are properties of this group as a whole.
+    low, high = (ledger.members[(*key, half)] for half in range(2))
+    cards, real = round_kernel._coordinates()
+    selected = low & frame.bits[row, cards, 0]
+    selected |= high & frame.bits[row, cards, 1]
+    member = real & (selected != 0) & (frame.cards[row, cards] >= 0)
+    eligible = ~_any(member & ~frame.hidden[row, cards], 0)
+    original = frame.raw[row, cards] & frame.ground[row, cards]
+    possible = union(jnp.where(member, original, 0), 0)
+    low |= union(jnp.where(member, frame.dependencies[row, cards, 0], 0), 0)
+    high |= union(jnp.where(member, frame.dependencies[row, cards, 1], 0), 0)
+    masks = union(ledger.reserved[(*key, jnp.arange(4))], 0)
+    words = jnp.where(eligible, masks & possible & ~frame.dead[row], 0)
+    return _merge_claim(previous, words, _Evidence(low, high, True))
+
+
 def _reserved(frame, ledger, row, key, previous):
     """Compare all side proofs from this clue in the original touch order.
 
@@ -852,7 +882,9 @@ def _reserved(frame, ledger, row, key, previous):
     Returns:
         Side coverage with the best independent proof of each identity.
     """
-    # A departed original contributes neither evidence nor physical capacity.
+    # All reserved sides share one proof, so test the physical hand once.
+    if len(ledger.members.shape) == 4:
+        return _shared_side(frame, ledger, row, key, previous)
     touches = jnp.arange(4)
     low = ledger.members[(*key, touches, 0)]
     high = ledger.members[(*key, touches, 1)]

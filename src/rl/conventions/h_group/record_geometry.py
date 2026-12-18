@@ -360,6 +360,25 @@ class GroupGeometry(NamedTuple):
     projections: ProjectionMasks | None = None
 
 
+def _permission(word, column):
+    """Restore one exact focus mask from its original rank or colour line.
+
+    Args:
+        word: Five independent masks on parallel lines of the identity grid.
+        column: Number of the original reading or projection permission.
+
+    Returns:
+        The original twenty-five-bit identity mask.
+    """
+    # Start at the requested parallel line, discard the other four, and
+    # shift the surviving bits back onto the original clue's exact line.
+    colour = (word & jnp.uint32(1 << 30)) != 0
+    origin = (word >> jnp.uint32(25)) & jnp.uint32(31)
+    first = jnp.where(colour, jnp.uint32(31), jnp.uint32(0x108421))
+    offset = jnp.where(colour, jnp.uint32(5 * (column % 5)), jnp.uint32(column % 5))
+    return ((word >> offset) & first) << origin
+
+
 class _Column:
     """Read a group permission or either word of its provenance pair."""
 
@@ -373,14 +392,16 @@ class _Column:
         """Match the consumer's observer and stage to a compact field."""
         # A proof reader supplies a fourth coordinate for its selected half.
         column = self.column if len(key) == 3 else self.column + key[3]
-        value = self.table[(*key[:3], column)]
+        if self.column < 10:
+            return _permission(self.table[(*key[:3], self.column // 5)], self.column)
+        value = self.table[(*key[:3], column - 8)]
         if self.column == 15:
             return value & jnp.uint32((1 << 26) - 1)
         return value
 
 
 class PackedGroups(NamedTuple):
-    """Share one sixteen-word permission record across all numerical owners.
+    """Share one eight-word permission record across all numerical owners.
 
     Attributes:
         routes: Prepared four-position execution windows and wait requirements.
@@ -437,18 +458,17 @@ class PackedGroups(NamedTuple):
     def retained(self):
         """Keep the original retention test beside the public focus mask."""
         # Ordinary JAX combines these flags before scheduling owner work.
-        return (self.table[..., 15] & jnp.uint32(1 << 31)) != 0
+        return (self.table[..., 7] & jnp.uint32(1 << 31)) != 0
 
     def expand(self):
         """Expose ordinary arrays only for a selected generic reader."""
         # Scalar readers still receive the original dense field definitions.
         words = self.table
-        readings = ReadingMasks(*(words[..., i] for i in range(6)))
-        projections = ProjectionMasks(*(words[..., i] for i in range(6, 10)))
-        public = words[..., 15] & jnp.uint32((1 << 26) - 1)
-        return GroupGeometry(self.routes, self.focus_position, public, words[..., 10:12],
-                             words[..., 12:14], self.program, self.waits, readings,
-                             self.retained, words[..., 14], projections)
+        masks = tuple(_permission(words[..., i // 5], i) for i in range(10))
+        public = words[..., 7] & jnp.uint32((1 << 26) - 1)
+        return GroupGeometry(self.routes, self.focus_position, public, words[..., 2:4],
+                             words[..., 4:6], self.program, self.waits, ReadingMasks(*masks[:6]),
+                             self.retained, words[..., 6], ProjectionMasks(*masks[6:]))
 
 
 def stage_schedule(group, key):

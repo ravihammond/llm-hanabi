@@ -10,7 +10,7 @@ from jax.experimental import pallas as pl
 from . import hsm_types
 
 
-def _read_touches(records, shared, key, allowed, active):
+def _read_touches(records, shared, key, allowed, active, focus):
     """Read all four original recipients before publishing a touch.
 
     Args:
@@ -19,6 +19,7 @@ def _read_touches(records, shared, key, allowed, active):
         key: Observer-specific coordinate of that clue.
         allowed: Literal domain after the focus restriction.
         active: Current card IDs with absent and inactive positions excluded.
+        focus: Stable ID of the original focused card.
 
     Returns:
         The identity, strength, modeled belief and provenance per card.
@@ -35,8 +36,14 @@ def _read_touches(records, shared, key, allowed, active):
         word |= jnp.where(match, value, 0)
         rank = strengths[(*key, slot)].astype(jnp.uint32)
         strength = jnp.maximum(strength, jnp.where(match, rank, 0))
-        lo |= jnp.where(match, evidence[(*key, slot, 0)], 0)
-        hi |= jnp.where(match, evidence[(*key, slot, 1)], 0)
+        if len(evidence.shape) == 5:
+            lo |= jnp.where(match, evidence[(*key, slot, 0)], 0)
+            hi |= jnp.where(match, evidence[(*key, slot, 1)], 0)
+    if len(evidence.shape) == 4:
+        # The caller already includes each matched card's own stable ID.
+        extra = (word != 0) & (active == focus)
+        lo = jnp.where(extra, evidence[(*key, 0)], 0)
+        hi = jnp.where(extra, evidence[(*key, 1)], 0)
     return word, strength, belief, lo, hi
 
 
@@ -73,7 +80,7 @@ def _kernel(inputs, rows, dependencies, retained):
         allowed &= jnp.where(applies, meaning, hsm_types.FULL_IDENTITY_MASK)
         active = jnp.where(valid, ids, -2)
         match, strength, marked, a, b = _read_touches(
-            touches, (game, group), key, allowed, active)
+            touches, (game, group), key, allowed, active, focus[key])
         allowed &= jnp.where(match != 0, match, hsm_types.FULL_IDENTITY_MASK)
         useful |= positive | jnp.where(strength != 0, match, 0)
         known = (strength == 2) | ((allowed != 0) & ((allowed & ~positive) == 0))

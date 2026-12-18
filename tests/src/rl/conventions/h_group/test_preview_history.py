@@ -53,7 +53,7 @@ def test_changed_clue_rows_cover_departures_new_focus_and_resets():
     """Invalidate exactly the records whose inputs changed in each game."""
     # A supplier left group zero. In the same game a response advanced group
     # one and a new clue referred to the same focus as group two.
-    table = jnp.zeros((3, 1, 5, 16), jnp.uint32).at[0, 0, 0, 11].set(8)
+    table = jnp.zeros((3, 1, 5, 8), jnp.uint32).at[0, 0, 0, 3].set(8)
     moved = jnp.zeros((3, 2), jnp.uint32).at[0, 1].set(8)
     progress = jnp.zeros((3, 1, 5, 5), jnp.bool_).at[0, 0, 1, 4].set(True)
     history = index_kernel.Transition(
@@ -335,6 +335,27 @@ def test_packed_responses_keep_candidate_positions_and_progress():
 
 
 @pytest.mark.jax
+def test_permissions_preserve_each_rank_and_colour_reading():
+    """Keep ten independent permissions on the original clue's line."""
+    # Put all ten clues in different games. Assign a different subset of
+    # the five eligible identities to every reading and projection.
+    games = jnp.arange(10)
+    clues = SimpleNamespace(kinds=(games // 5)[:, None], values=(games % 5)[:, None])
+    colour = games[:, None] % 5
+    offsets = jnp.arange(5)
+    ids = jnp.where(games[:, None] < 5, colour * 5 + offsets, offsets * 5 + colour)
+    bits = jnp.uint32(1) << ids.astype(jnp.uint32)
+    patterns = (0, 1, 2, 4, 8, 16, 31, 21, 10, 19)
+    masks = tuple(jnp.where((pattern >> offsets) & 1, bits, 0).sum(1) for pattern in patterns)
+
+    # Reading any one field must leave its neighbours out of the result.
+    packed = index_kernel._permissions(clues, (games, 0, 0), masks)
+    for number, expected in enumerate(masks):
+        actual = record_geometry._permission(packed[number // 5], number)
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.jax
 def test_packed_training_ledger_preserves_originals_and_reset_padding():
     """Check that compact rows publish the ordinary tracker before and after reset."""
     # Put a retained wait in the last reserved column of just one game.
@@ -348,6 +369,20 @@ def test_packed_training_ledger_preserves_originals_and_reset_padding():
     key = 0, 4, slot, 2, 3
     routes = bank.play_routes
     masks = routes.stage_identity_masks.at[key].set(1 << 12)
+    # Only the focus has an extra supplier. One other touched card has no
+    # retained meaning, and two reservations share the same original proof.
+    observer = 0, 4, slot
+    ids = jnp.array([0, 32, 49, 1], jnp.int8)
+    touch_proof = jnp.array([[1, 0], [8, 1], [0, 1 << 17], [0, 0]], jnp.uint32)
+    side_proof = jnp.array([[8, 1], [0, 0], [8, 1], [0, 0]], jnp.uint32)
+    bank = bank.replace(
+        touched_card_ids=bank.touched_card_ids.at[0, slot].set(ids),
+        focus_card_ids=bank.focus_card_ids.at[observer].set(32),
+        touch_masks=bank.touch_masks.at[observer].set(jnp.array([1, 2, 4, 0], jnp.uint32)),
+        touch_dependencies=bank.touch_dependencies.at[observer].set(touch_proof),
+        side_reserved_masks=bank.side_reserved_masks.at[observer].set(
+            jnp.array([8, 0, 8, 0], jnp.uint32)),
+        side_reserved_dependencies=bank.side_reserved_dependencies.at[observer].set(side_proof))
     waits = bank.prompt_waits
     words = waits.required_masks.at[(*key, 3)].set((1 << 23) | 1)
     # Keep both ends of the card and identity ranges. The high eighteen

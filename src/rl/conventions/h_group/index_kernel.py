@@ -15,6 +15,8 @@ class Ledger(NamedTuple):
     """Keep a single reference to each original premise."""
 
     seats: jax.Array
+    kinds: jax.Array
+    values: jax.Array
     lengths: jax.Array
     lookup: jax.Array
     public: jax.Array
@@ -230,14 +232,45 @@ def _readings(data, row, target, flags, fifth, program, result):
     active_save = _combine(jnp.where(active & ~data.saves.retired[index], bit, 0), 0)
     masks = record_geometry.projection_masks(
         groups, mask, active_save, stage_any=_stage_any, combine=_combine)
-    return readings + masks, _stage_plan(program, flags), retained
+    packed = _permissions(data, row, readings + masks)
+    return packed, _stage_plan(program, flags), retained
+
+
+def _permissions(data, row, masks):
+    """Overlay every focus mask on the five identities its clue could name.
+
+    Args:
+        data: Original shared clue colours and ranks.
+        row: Physical game, observer and original group.
+        masks: Six chronological and four projection permissions.
+
+    Returns:
+        Two words with five independent identity masks each.
+    """
+    # The original clue names either a row or a column of the five-by-five
+    # identity grid. Every permitted Play and Save is a subset of this line.
+    game, _, slot = row
+    colour = data.kinds[game, slot] == 0
+    value = data.values[game, slot].astype(jnp.uint32)
+    origin = jnp.where(colour, value * jnp.uint32(5), value)
+    step = jnp.where(colour, jnp.uint32(5), jnp.uint32(1))
+
+    # Move each of the five permission sets onto a different parallel line.
+    # The unused upper bits remember which line to restore on a later read.
+    label = (origin << jnp.uint32(25)) | (colour.astype(jnp.uint32) << jnp.uint32(30))
+    first = second = label
+    for i in range(5):
+        offset = jnp.uint32(i) * step
+        first |= (masks[i] >> origin) << offset
+        second |= (masks[i + 5] >> origin) << offset
+    return first, second
 
 
 def _publish(result, target, words):
-    """Write the sixteen group words together in one contiguous transaction."""
+    """Write the eight group words together in one contiguous transaction."""
     # Values from the stage and supply reductions are common to the warp.
     # Place each in its own lane before writing the whole observer record.
-    slots = jnp.arange(16)
+    slots = jnp.arange(8)
     packed = jnp.zeros_like(slots, dtype=jnp.uint32)
     for column, word in enumerate(words):
         packed |= jnp.where(slots == column, word, 0)
@@ -248,8 +281,8 @@ def _unused(result, target):
     """Leave a canonical inert program when no original clue occupies this row."""
     # No lookup is needed for an absent focus, wait, or candidate.
     result.focus_position[target] = jnp.int8(-1)
-    columns = jnp.arange(16)
-    result.table[(*target, columns)] = jnp.where(columns == 15, jnp.uint32(1 << 25), 0)
+    columns = jnp.arange(8)
+    result.table[(*target, columns)] = jnp.where(columns == 7, jnp.uint32(1 << 25), 0)
     lanes = jnp.arange(8)
     pl.store(result.program.lane_words, (*target, lanes),
              jnp.full((8,), 255, jnp.uint16), mask=lanes < 5)
@@ -376,7 +409,7 @@ def _changes(history, ledger):
         One refresh flag per chronological group of every observer.
     """
     # Every enabled original, even a passed supplier, has a stable reader bit.
-    proof = history.indexed.table[..., 10:12]
+    proof = history.indexed.table[..., 2:4]
     touched = jnp.any((proof & history.changed[:, None, None, :]) != 0, -1)
     dirty = touched | jnp.any(history.progress, axis=-1)
 
@@ -430,9 +463,9 @@ def _preview(previous, ledger, result, group):
 
     # Leave unchanged reader pairs at their original addresses. A removed
     # alternative can change retention but cannot change the focus identity.
-    public = previous.table[(*target, 15)] & jnp.uint32(0x7FFFFFFF)
+    public = previous.table[(*target, 7)] & jnp.uint32(0x7FFFFFFF)
     public |= retained.astype(jnp.uint32) << jnp.uint32(31)
-    proofs = tuple(previous.table[(*target, number)] for number in range(10, 14))
+    proofs = tuple(previous.table[(*target, number)] for number in range(2, 6))
     _publish(result, target, masks + proofs + (schedule, public))
 
 
@@ -533,9 +566,10 @@ def prepare(state, seats, cards, history=None, changes=None):
     outside = entry((20,), jnp.uint32)
     routes = record_geometry.PackedRoutes(words)
     output = record_geometry.PackedGroups(
-        routes, entry((), jnp.int8), entry((16,), jnp.uint32), program, outside)
+        routes, entry((), jnp.int8), entry((8,), jnp.uint32), program, outside)
     lookup = jax.vmap(record_geometry.current_positions)(cards)
-    ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
+    ledger = Ledger(seats.astype(jnp.int32), bank.kind, bank.value, bank.count,
+                    lookup, state.revealed_identities,
                     bank.focus_card_ids, plays, bank.save_routes, waits)
     borrow = (seats.shape[1] == 5 and plays.stage_roles is None
               and isinstance(waits, storage.WaitLedger))

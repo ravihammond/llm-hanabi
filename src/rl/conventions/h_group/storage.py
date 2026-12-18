@@ -4,7 +4,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, workers
+from . import hsm_types, provenance, workers
 
 # Before the thirtieth draw at most 8 + 29 clues can have been given.
 # If d of the final five moves remove cards, at most 5 - d further clues fit.
@@ -157,6 +157,51 @@ def unpack_waits(stages, waits):
     return hsm_types.PromptWaits(cards.astype(jnp.int8), masks, proof, words)
 
 
+def pack_proofs(record):
+    """Save the two independent proof pairs carried by each clue.
+
+    Args:
+        record: Original selected clue or full five-seat clue ledger.
+
+    Returns:
+        The same record with its focus proof and shared side proof.
+    """
+    # Each factual touch already identifies itself by its immutable ID.
+    # Only the focus receives any additional Prompt dependencies.
+    touched = record.touched_card_ids[:, None]
+    focus = touched == record.focus_card_ids[..., None]
+    selected = jnp.where(focus[..., None], record.touch_dependencies, 0)
+    proof = provenance.union(selected, -2)
+
+    # Every nonempty side reservation is justified by exactly the same
+    # original focus and outside suppliers, regardless of the side identity.
+    side = provenance.union(record.side_reserved_dependencies, -2)
+    return record.replace(touch_dependencies=proof, side_reserved_dependencies=side)
+
+
+def unpack_proofs(bank):
+    """Restore the exact per-slot evidence of an original public ledger.
+
+    Args:
+        bank: Private five-seat records or native records.
+
+    Returns:
+        Every original touch and side reservation proof in its public shape.
+    """
+    # A touch always owns its own stable bit. Extra evidence belongs only
+    # to the original focus and only when that focus contributed a touch.
+    if bank.touch_dependencies.ndim == 5:
+        return bank
+    touched = bank.touched_card_ids[:, None]
+    focus = touched == bank.focus_card_ids[..., None]
+    proof = jnp.where(focus[..., None], bank.touch_dependencies[..., None, :], 0)
+    proof |= provenance.card_bits(touched)
+    proof = jnp.where(bank.touch_masks[..., None] != 0, proof, 0)
+    side = jnp.where(bank.side_reserved_masks[..., None] != 0,
+                     bank.side_reserved_dependencies[..., None, :], 0)
+    return bank.replace(touch_dependencies=proof, side_reserved_dependencies=side)
+
+
 @jax.jit
 def publish(tracker):
     """Reconstruct the full ordinary tracker without leaking the storage format.
@@ -174,7 +219,7 @@ def publish(tracker):
     bank = tracker.clues
     if bank.accepted.shape[-1] == hsm_types.MAX_CLUES:
         return tracker
-    bank = bank.replace(play_routes=unpack_routes(bank.play_routes))
+    bank = unpack_proofs(bank).replace(play_routes=unpack_routes(bank.play_routes))
     waits = unpack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
     bank = bank.replace(prompt_waits=waits)
     empty = records.empty(bank.count.shape[0], Topology.standard(5))
@@ -202,7 +247,7 @@ def trim(tracker):
         axis = 1 if value.shape[1] == hsm_types.MAX_CLUES else 2
         return jax.lax.slice_in_dim(value, 0, GROUPS, axis=axis)
 
-    bank = jax.tree.map(live, tracker.clues)
+    bank = pack_proofs(jax.tree.map(live, tracker.clues))
     waits = pack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
     routes = pack_routes(bank.play_routes)
     return tracker.replace(clues=bank.replace(play_routes=routes, prompt_waits=waits))
