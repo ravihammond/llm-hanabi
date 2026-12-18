@@ -14,6 +14,7 @@ from . import (
     card_rules,
     conditioning,
     connection_rules,
+    finesse_words,
     hsm_types,
     identity_witness,
     prospective,
@@ -390,12 +391,13 @@ def _useful(context, new, known_side):
     return bad, jnp.where(known_side, 0, outside)
 
 
-def _focus_has_pending_finesse(state, context):
+def _focus_has_pending_finesse(state, context, possible):
     """Check original Finesse membership before sharing a new focus reservation.
 
     Args:
         state: Original retained groups and observer-specific supported words.
         context: Original clue geometry and actual observer IDs.
+        possible: Readers whose reservation could change the touch result.
 
     Returns:
         Whether an eligible old Finesse could already protect the chosen focus.
@@ -427,6 +429,11 @@ def _focus_has_pending_finesse(state, context):
     alive &= routes.evidence_allowed
     alive &= (old_focus >= 0)[..., None] & ((old_words[..., None] & routes.identity_masks) != 0)
 
+    focus = jnp.take_along_axis(context.clue.recipient_card_ids[:, None],
+        jnp.maximum(context.focus_slots, 0)[..., None], -1)[..., 0]
+    if hasattr(routes, "originals") and routes.originals is not None:
+        return finesse_words.pending(routes, old_focus, alive, focus, lookup, possible)
+
     # Disabled, passed, removed and incompatible originals cannot change
     # newness. A conditional window names a role only with one eligible card.
     ids = routes.candidate_ids
@@ -440,8 +447,6 @@ def _focus_has_pending_finesse(state, context):
     valid &= (original & routes.stage_identity_masks[..., None]) != 0
     valid &= ~routes.conditional[..., None] | (valid.sum(-1) == 1)[..., None]
     stage = (routes.stage_roles == 3) & ~routes.done & ~routes.stage_retired
-    focus = jnp.take_along_axis(context.clue.recipient_card_ids[:, None],
-        jnp.maximum(context.focus_slots, 0)[..., None], -1)[..., 0]
     member = (ids == focus[..., None, None, None, None])
     member &= ids != old_focus[..., None, None, None]
     return jnp.any(alive[..., None, None] & stage[..., None] & valid & member,
@@ -468,7 +473,8 @@ def _prepare_touch_inputs(state, context):
 
     # An optional old duty can change which new card is the focus. Neither
     # a side waiver nor a giver Prompt can rely on that reservation.
-    changing_focus = (new.sum(-1) >= 2) & _focus_has_pending_finesse(state, context)
+    possible = (new.sum(-1) >= 2) & (reserved != 0)
+    changing_focus = possible & _focus_has_pending_finesse(state, context, possible)
     reserved = jnp.where(changing_focus, 0, reserved)
     source = jnp.take_along_axis(_target(context.sources, clue), focus, axis=-1)[..., 0]
     side = clue.touched[:, None, :] & (jnp.arange(known.shape[-1]) != focus)
