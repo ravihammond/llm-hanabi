@@ -532,3 +532,27 @@ The [five-way position read](l39spread.csv) averaged 14.821 ms and
 15.207 and 15.422 ms. Both used the older parent. The reverse transfer of
 [per-card histories to CUDA](l40nativetrail.csv) took 0.997 and 1.015 ms.
 The turn 40 ledger still took 207 µs after adding the index writes.
+
+### Which operations still need the original observer?
+
+[Pallas job 9582562](pallasl40grants.csv) checked whether an observer could
+explain the action or advance a response before constructing its proof.
+It matched 54,291 moves and all tracker fields. Added time averaged 2.194 ms
+across 58 turns, 2.199 ms across the 31 full turns and 2.179–2.205 ms
+across the three pairs. The turn 40 explanation pass fell from 36 to 20 µs
+while the actor witness grew from 17 to 27 µs. Its [profile](pallasl40grants-work.csv)
+has 345 extra events on average and 367 at peak, with 5,644 visible operations.
+The custom programs still hide work. The 1 ms event estimates are 157 at the
+mean, 146 for the slowest turn and 126 at the smallest observed allowance.
+
+The [JAX repair queue](l40carryrepair.csv) cut retained state but triggered
+a recovery on 48 of 56 later turns, against 8 of 56 for its parent. Preparing
+context grew from 1,132 to 1,927 launches and the overall added mean rose to
+17.222 ms. [Shared reply windows](l40carryreply.csv) needed recovery on 10
+of 56 turns and took 15.481 ms. [Saving witness positions](l39witness.csv)
+took 15.096 ms, and [combining permission and projection](l39twin.csv)
+raised the extra work to 196,610 visible operations and 15.441 ms.
+
+[CUDA column writes](l40nativecolumns.csv) reduced local spill loads from
+272 to 80 bytes per thread, but the turn 40 ledger grew from 191 to 263 µs
+and the whole turn added 1.038 ms. Reducing spills alone did not save time.
