@@ -440,7 +440,40 @@ def support(domains, valid, capacity, *, inline=False):
     return supported_edges(domains, valid, capacity)
 
 
-def required(domains, valid, card_ids, dependencies):
+def _frame_proof(bits, mandatory, cohort, original, evidence, feasible, combine):
+    """Limit a final copy certificate to the two hands that will consume it.
+
+    Args:
+        bits: Padded identity bits in physical order.
+        mandatory: Identities required by all legal assignments.
+        cohort: Original positions supporting each mandatory identity.
+        original: Stable card IDs as membership pairs, owner first.
+        evidence: Original-card premises behind each supporting position.
+        feasible: Whether every participating position can be satisfied.
+        combine: Bitwise union in the current GPU program.
+
+    Returns:
+        Required mask, owner-only requirements and one byte per identity
+        listing the concealed positions read by its certificate.
+    """
+    # The final copy test only compares the proof against these eight stable
+    # cards. Intersect first so a certificate takes one byte per identity.
+    readers = (evidence | original)[:, None, :] & original[None, :, :]
+    involved = jnp.max((readers != 0).astype(jnp.int32), axis=2) != 0
+    local = duplicates._slots(involved, combine)
+    proof = combine(jnp.where(cohort, local[None, :], 0), 1)
+
+    # Ownership uses the actual suppliers, even when a supplier also reads
+    # an outer card. A diagonal's repeated observer positions are inactive.
+    owned = combine(jnp.where((jnp.arange(8) < 4)[:, None], original, 0), 0)
+    outer = jnp.max(((original & ~owned[None]) != 0).astype(jnp.int32), axis=1) != 0
+    shared = jnp.max((cohort & outer[None, :]).astype(jnp.int32), axis=1) != 0
+    mandatory_bits = jnp.where(mandatory, bits, 0)
+    only_owned = combine(jnp.where(shared, 0, mandatory_bits), 0)
+    return RequiredResult(combine(mandatory_bits, 0), only_owned, proof.astype(jnp.uint8), feasible)
+
+
+def required(domains, valid, card_ids, dependencies, *, frame=False):
     """Certify useful identities occupied by every assignment of strong sources.
 
     Args:
@@ -448,9 +481,11 @@ def required(domains, valid, card_ids, dependencies):
         valid: Participating source flags [N], padded to at most two hands.
         card_ids: Original stable source IDs [N].
         dependencies: Independent source evidence [N, 2].
+        frame: Limit final GPU certificates to the two concealed hands.
 
     Returns:
-        Required identity word, cohorts and evidence [25, 2], and feasibility.
+        Required identities, membership, evidence and feasibility. Final GPU
+        projections receive the owned mask and concealed-frame evidence.
     """
     # Useful copies have unit capacity. Extra GPU register lanes have none.
     cards = domains.size
@@ -467,6 +502,8 @@ def required(domains, valid, card_ids, dependencies):
         cohort = ((reach[:, None] & assignment[None, :]) != 0) & mandatory[:, None]
         original = provenance.card_bits(ids)
         combine = _reduction(width)
+        if frame:
+            return _frame_proof(bits, mandatory, cohort, original, evidence, feasible, combine)
         members = combine(jnp.where(cohort[..., None], original[None], 0), 1)
         proof = combine(jnp.where(cohort[..., None], (evidence | original)[None], 0), 1)
         return RequiredResult(combine(jnp.where(mandatory, bits, 0), 0),
@@ -475,8 +512,10 @@ def required(domains, valid, card_ids, dependencies):
     if width > IDENTITIES:
         from . import matching_kernel
         packet = jax.ShapeDtypeStruct((IDENTITIES, 2), jnp.uint32)
-        output = RequiredResult(jax.ShapeDtypeStruct((), jnp.uint32), packet,
-                                packet, jax.ShapeDtypeStruct((), jnp.bool_))
+        word = jax.ShapeDtypeStruct((), jnp.uint32)
+        proof = jax.ShapeDtypeStruct((IDENTITIES,), jnp.uint8) if frame else packet
+        output = RequiredResult(word, word if frame else packet,
+                                proof, jax.ShapeDtypeStruct((), jnp.bool_))
         return matching_kernel.launch(required_sources, output, domains, valid,
                                       card_ids, dependencies)
     return required_sources(domains, valid, card_ids, dependencies)

@@ -102,7 +102,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
-    track = history is not None and history.indexed is not None
+    track = getattr(history, "progress", None)
     result = lifecycle.advance_public_duties(
         state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
         response_complete=~(verdict.capacity_overflow | verdict.unresolved), track=track)
@@ -117,7 +117,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     previous = index = None
     if storage.packed(state.clues):
         from . import index_kernel
-        index = index_kernel.transition(history, state, advanced, progress)
+        index = index_kernel.transition(history, state, progress)
         reusable = active & ~state.unresolved & ~reset_mask
         previous = state.hand_card_ids, state.ready.grounded_masks, reusable, actual_clue
     result = knowledge.prepare_ready(
@@ -172,7 +172,7 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
         early_game = discard_rules.end_early_game(
             state, before, action_ids, legal, topology, facts=original)
     needed = jnp.any(discards.active & discards.early, -1)
-    plan, available, incomplete, work = jobs.selected_questions(
+    plan, available, incomplete, work, history = jobs.selected_questions(
         state, before, action_ids, legal, needed, topology,
         record_work=record_work, history=history, permitted=plays)
     cards = _card_judgements(state, plays, discards, actions, legality, available, incomplete)

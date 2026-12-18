@@ -32,6 +32,62 @@ def union(words, axis):
     return _union.bind(words, axis=axis)
 
 
+_tally = jax.core.Primitive("hsm_copy_limits")
+_tally.multiple_results = True
+
+
+@_tally.def_abstract_eval
+def _tally_shape(*levels):
+    """Collapse one card vector for each required copy threshold."""
+    # Identity sets stay in one word, independent of the number of donors.
+    return tuple(level.update(shape=()) for level in levels)
+
+
+def _merge(left, right):
+    """Combine two collections of donor cards by copy threshold.
+
+    Args:
+        left: Identities seen at least once, twice and optionally three times.
+        right: The same thresholds for the second collection.
+
+    Returns:
+        Identity sets for the combined collection.
+    """
+    # A second copy can be local to either collection or split across them.
+    once = left[0] | right[0]
+    twice = left[1] | right[1] | (left[0] & right[0])
+    if len(left) == 2:
+        return once, twice
+
+    # No Hanabi identity has more than three physical copies. Higher counts
+    # stay marked even if a contradictory hand contains extra promises.
+    third = left[2] | right[2] | (left[0] & right[1]) | (left[1] & right[0])
+    return once, twice, third
+
+
+@lowering.register_lowering(_tally)
+def _lower_tally(context, *levels):
+    """Reduce two or three thresholds together in the current warp."""
+    # Each pair of disjoint card sets can merge in any order.
+    return lowering._reduction_lowering(_merge, context, levels, axes=(0,))
+
+
+def copy_limits(words, *, three=False):
+    """Find which identities reach each relevant donor count.
+
+    Args:
+        words: Card masks, including zero for irrelevant cards.
+        three: Whether exhaustion can require a third matching card.
+
+    Returns:
+        All identities present at least once, twice and optionally three times.
+    """
+    # One card can supply each identity at most once, even with a pair mask.
+    empty = jnp.zeros_like(words)
+    levels = (words, empty, empty) if three else (words, empty)
+    return _tally.bind(*levels)
+
+
 def _rows(reference):
     """Describe a power-of-two register block without widening game storage.
 

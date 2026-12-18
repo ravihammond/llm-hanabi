@@ -114,6 +114,125 @@ def _indices(observers, giver, players, hand):
     return owned, concealed, (slice(None), *rows, cards)
 
 
+def _move_hand(source, target, read, write, withdrawn=None, ground=None):
+    """Transport an owner hand and withdraw all evidence as one operation.
+
+    Args:
+        source: Earlier support, dependencies and independent certificates.
+        target: Corresponding output hand.
+        read: Original slot or chronological coordinates.
+        write: Destination coordinates.
+        withdrawn: Whether the present owner no longer has semantic support.
+        ground: Its literal hand when simplified.
+    """
+    # The complete identity stays available even when all proofs are withdrawn.
+    def move(before, after, pair=None):
+        """Move one proof word, leaving an empty word on withdrawal."""
+        # An evidence pair shares exactly the card's permission.
+        offset = () if pair is None else (pair,)
+        value = before[read + offset]
+        if withdrawn is not None:
+            value = jnp.where(withdrawn, jnp.zeros_like(value), value)
+        after[write + offset] = value
+
+    support = source.support[read]
+    if withdrawn is not None:
+        support = jnp.where(withdrawn, ground, support)
+    target.support[write] = support
+    move(source.sources.masks, target.sources.masks)
+    move(source.sources.established, target.sources.established)
+    for half in (0, 1):
+        move(source.dependencies, target.dependencies, half)
+        move(source.sources.dependencies, target.sources.dependencies, half)
+        move(source.sources.readers, target.sources.readers, half)
+
+
+def _handoff(previous, observers, giver, recovery, output):
+    """Move all four SELF rounds and the current owner hands in one warp.
+
+    Args:
+        previous: Full boundary to save or compact donor rows to restore.
+        observers: Actual seat in each observer column.
+        giver: Expected physical giver in each game.
+        recovery: Current withdrawals and literal hands on restoration only.
+        output: Newly arranged support and proofs.
+    """
+    from jax.experimental import pallas as pl
+
+    # Each observer has five owner hands, a giver view and four SELF rounds.
+    game, column = pl.program_id(0), pl.program_id(1)
+    actor, seat = giver[game], observers[game, column]
+    slots = jnp.arange(4)
+    row = game, column
+    concealed = (*row, slots)
+    number = slots[:, None]
+    stages = (*row, number, slots[None, :])
+    earlier = (number, *row, slots[None, :])
+    owners = jnp.arange(8)[:, None]
+    owner = jnp.minimum(owners, 4)
+    targets = (*row, owners, slots[None, :])
+    locations = (*row, owner, slots[None, :])
+    mask = jnp.broadcast_to(owners < 5, (8, 4))
+
+    if recovery is None:
+        source = (*row, owner, owner * 4 + slots[None, :])
+        view = (*row, actor, seat * 4 + slots)
+        _move_hand(previous.concealed, output.concealed, view, concealed)
+        _move_hand(previous.stages, output.stages, earlier, stages)
+    else:
+        failed, literal, hidden = recovery
+        source = locations
+        own = failed[(*row, seat)]
+        _move_hand(previous.concealed, output.concealed, concealed, concealed,
+                   failed[(*row, actor)], hidden[(*row, actor, slots)])
+        _move_hand(previous.stages, output.stages, stages, earlier,
+                   own, literal[(*row, seat, slots)])
+        output.count_masks[concealed] = jnp.where(own, 0, previous.count_masks[concealed])
+        for half in (0, 1):
+            key = (*concealed, half)
+            output.count_proofs[key] = jnp.where(own, 0, previous.count_proofs[key])
+
+    words = previous.support[source]
+    if recovery is not None:
+        restore = failed[(*row, owner)]
+        words = jnp.where(restore, literal[locations], words)
+    pl.store(output.support, targets, words, mask=mask)
+    for half in (0, 1):
+        proof = previous.dependencies[(*source, half)]
+        if recovery is not None:
+            proof = jnp.where(restore, 0, proof)
+        pl.store(output.dependencies, (*targets, half), proof, mask=mask)
+
+
+def _transport(previous, observers, giver, recovery=None):
+    """Apply a single handoff to every game and observer in parallel.
+
+    Args:
+        previous: Original owner rows or the intervening compact history.
+        observers: Physical seat IDs by game and observer.
+        giver: Next acting seat.
+        recovery: Literal replacement inputs for the destination boundary.
+
+    Returns:
+        The transported owner and SELF fields in the requested order.
+    """
+    from jax.experimental import pallas as pl
+
+    # Carry scalar state directly. Only rearranged or recovered fields use
+    # this call, with the four historical rounds returned in time order.
+    batch = giver.size
+    shape = empty(batch, 5, 4)._replace(giver=None, valid=None, feasible=None, simplified=None)
+    if recovery is None:
+        shape = shape._replace(count_masks=None, count_proofs=None)
+    else:
+        shape = shape._replace(stages=_empty_hand((4, batch, 5, 4)))
+    result = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), shape)
+    kernel = pl.pallas_call(
+        _handoff, out_shape=(result,), grid=(batch, 5), name="hsm_donor_hands",
+        compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
+    return kernel(previous, observers, giver, recovery)[0]
+
+
 def capture(context, giver, *, keep_index=False):
     """Extract the next clue's donor inputs from an ordinary full preparation.
 
@@ -152,6 +271,14 @@ def capture(context, giver, *, keep_index=False):
         counts = jax.tree.map(lambda value: value[stages[1:]], counts)
     final = _Hand(context.support, context.dependencies, context.sources)
     history = _Hand(context.self_support, context.self_dependencies, context.self_sources)
+    if keep_index and history.support.shape[-1] == 4:
+        source = PreviewHistory(None, None, final.support, final.dependencies,
+                                final, history, None, None, None, None)
+        moved = _transport(source, context.observer_ids, giver)
+        return moved._replace(giver=giver, valid=jnp.all(context.physical.feasible, -1),
+                              feasible=context.feasible, simplified=context.simplified,
+                              count_masks=counts.masks, count_proofs=counts.dependencies,
+                              indexed=indexed)
     return PreviewHistory(
         giver, jnp.all(context.physical.feasible, -1),
         context.support[owned], context.dependencies[owned],
@@ -253,33 +380,15 @@ def _restore_compact(snapshot, data, giver, failures):
     _, physical, base, inputs, geometry, observers = data
     valid = jnp.all(physical.feasible, -1)
     simplified = scope_recovery.decisions(snapshot.simplified, failures, valid, observers)
-    games, columns = jnp.indices(observers.shape)
-    own = games, columns, observers
-    frame = games, columns, giver[:, None]
-    failed = simplified[frame]
-    concealed = snapshot.concealed
-    concealed = _Hand(
-        jnp.where(failed[..., None], physical.observer_masks[frame], concealed.support),
-        scope_recovery.clear(concealed.dependencies, failed),
-        scope_recovery.clear_sources(concealed.sources, failed))
-
-    # The same SELF withdrawal applies to its four original stages and its
-    # count certificates. The current physical card still supplies Grounded.
-    failed = simplified[own]
-    stages = jax.tree.map(lambda field: jnp.moveaxis(field, 2, 0), snapshot.stages)
+    recovery = simplified, physical.grounded_masks, physical.observer_masks
+    moved = _transport(snapshot, observers, giver, recovery)
     counts = clue_sources.SourceProofs(
-        scope_recovery.clear(snapshot.count_masks, failed),
-        scope_recovery.clear(snapshot.count_proofs, failed),
-        jnp.zeros_like(snapshot.count_proofs), jnp.zeros_like(snapshot.count_masks, bool))
+        moved.count_masks, moved.count_proofs,
+        jnp.zeros_like(moved.count_proofs), jnp.zeros_like(moved.count_masks, bool))
     return knowledge.PreparedContext(
-        physical, base, inputs,
-        jnp.where(simplified[..., None], physical.grounded_masks, snapshot.support),
-        scope_recovery.clear(snapshot.dependencies, simplified), None,
-        jnp.where(failed[None, ..., None], physical.grounded_masks[own][None], stages.support),
-        scope_recovery.clear(stages.dependencies, failed[None]),
-        scope_recovery.clear_sources(stages.sources, failed[None]), counts,
-        (snapshot.feasible | simplified) & valid[:, None, None], observers, simplified,
-        geometry, concealed)
+        physical, base, inputs, moved.support, moved.dependencies, None,
+        *moved.stages, counts, (snapshot.feasible | simplified) & valid[:, None, None],
+        observers, simplified, geometry, moved.concealed)
 
 
 def _merge(current, indices, updated):

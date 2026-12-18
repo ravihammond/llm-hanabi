@@ -53,38 +53,162 @@ def _crowded(room, allowed, committed, members, total, words, identities):
     return jax.lax.fori_loop(0, count, test, (pending, room))[1]
 
 
-def _kernel(fields, frame, targets, output):
+def _suppliers(fields, raw, target, frame, publication, visible):
+    """Read one visible row or just the concealed positions of an owner.
+
+    Args:
+        fields: Physical and qualified independent evidence in this scope.
+        raw: Unary identity masks.
+        target: Four current owner positions.
+        frame: Eight concealed positions and their validity.
+        publication: Ready hand evidence including positive clues.
+        visible: Whether to fold visible witnesses into identity words.
+
+    Returns:
+        Visible words, or concealed membership and its donor masks.
+    """
+    support, ground, hidden, dead, proof, cards, _, given, readers, _, _ = fields
+    _, _, belief, positive, strong, _, _, _ = publication
+    slots, valid = frame
+    if visible:
+        slots = jnp.minimum(jnp.arange(32), 19)
+        valid = ~hidden[slots] & (jnp.arange(32) < 20)
+
+    # The first four positions of each concealed frame belong to the owner.
+    base = duplicates._sources(
+        support[slots], raw[slots], ground[slots], positive[slots], strong[slots],
+        jnp.bool_(not visible), jnp.arange(slots.size) < 4, dead[()])
+    if visible:
+        base = jnp.where(belief[slots] != 0, ground[slots], base)
+
+    # Prefer a shorter independent certificate only for a single identity.
+    original = cards if visible else proof
+    low, high = original[slots, 0], original[slots, 1]
+    left, right = readers[slots, 0], readers[slots, 1]
+    def size(word):
+        """Count occupied evidence bits on this game board."""
+        # The Triton population count instruction reads signed words.
+        return jax.lax.population_count(word.astype(jnp.int32))
+
+    better = size(left) + size(right) < size(low) + size(high)
+    replace = duplicates.singleton(given[slots]) & ((base == 0) | better)
+    donors = jnp.where(replace, given[slots], base)
+    lo = cards[slots, 0] | jnp.where(replace, left, low)
+    hi = cards[slots, 1] | jnp.where(replace, right, high)
+    overlap = (cards[target, 0][:, None] & lo) | (cards[target, 1][:, None] & hi)
+    independent = valid & (overlap == 0)
+    if visible:
+        return union(jnp.where(independent, donors, 0), 1)
+    return duplicates._slots(independent, union), donors
+
+
+def _duplicates(fields, raw, target, hand, publication):
+    """Count only when a live target could have another copy."""
+    # Every independent duplicate needs a visible copy, a hidden donor or
+    # an admitted collective promise. Check that union before counting.
+    visible = _suppliers(fields, raw, target, hand, publication, True)
+    eligible, donors = _suppliers(fields, raw, target, hand, publication, False)
+    possible = union(donors, 0) | fields[9][0][()] | fields[10][0][()]
+    relevant = (visible | possible) & fields[1][target] & ~fields[3][()]
+
+    def count():
+        """Apply all independent proof and physical occupancy limits."""
+        # Keep the ordinary copy test shared with the non-packed path.
+        prepared = fields[:7] + ((visible, eligible, donors), None) + fields[9:]
+        lanes = jnp.arange(32)
+        return duplicates._coverage(
+            prepared, target, hand, lanes, lanes, union, _crowded)
+
+    return jax.lax.cond(union(relevant, 0) != 0, count, lambda: jnp.zeros_like(relevant))
+
+
+def _publish(fields, targets, duplicate, publication, outputs):
+    """Retire old promises and add any ordinary safe response before writing.
+
+    Args:
+        fields: Physical evidence and source proofs for this owner.
+        targets: Positions in the public hand.
+        duplicate: Independently qualified duplicate words.
+        publication: Roles, beliefs, public progress and useful membership.
+        outputs: Compact fields to retain in ReadyFacts.
+    """
+    # Keep supported identities even in a failed scope. Only valid scopes
+    # may publish conventional permissions and useful-copy guarantees.
+    roles, ready, belief, positive, strong, playable, members, withheld = publication
+    cards, useful, repeated, duties, responses, guaranteed, required = outputs
+    slots = jnp.arange(4)
+    supported = fields[0][targets]
+    dead = fields[3][()]
+    permitted = ~withheld[()]
+    good = supported & (positive[targets] | belief[targets]) & ~dead & ~duplicate
+    cards[slots] = supported
+    useful[slots] = jnp.where(permitted, good, 0)
+    repeated[slots] = jnp.where(permitted, duplicate, 0)
+    guaranteed[slots] = (strong[targets] & permitted).astype(jnp.uint32)
+    required[()] = jnp.where(permitted, members[()], 0)
+
+    # Play is the first role and the first response. A uniformly playable
+    # word in either the full or useful domain independently enables it.
+    live = jnp.where(permitted, ~dead, 0)
+    channels = jnp.arange(8)
+    index = slots[:, None], channels[None, :]
+    word = roles[slots[:, None], jnp.minimum(channels[None, :], 5)] & live
+    pl.store(duties, index, word, mask=jnp.broadcast_to(channels < 6, word.shape))
+    ordinary = (supported != 0) & ((supported & ~playable[()]) == 0)
+    ordinary |= (good != 0) & ((good & ~playable[()]) == 0)
+    extra = jnp.where(ordinary, roles[slots, 0] & playable[()], 0)
+    base = ready[slots[:, None], jnp.minimum(slots[None, :], 2)]
+    word = (base | jnp.where(slots[None, :] == 0, extra[:, None], 0)) & live
+    pl.store(responses, (slots[:, None], slots[None, :]), word,
+             mask=jnp.broadcast_to(slots < 3, word.shape))
+
+
+def _kernel(fields, frame, targets, publication, raw, *outputs):
     """Read all four targets and every identity from one original owner scope.
 
     Args:
         fields: Physical capacity and all independent supplier evidence.
         frame: Concealed slots and their occupancy, in owner-first order.
         targets: Four positions whose duplicate words are requested.
-        output: One independently qualified identity mask per target.
+        publication: Optional final hand evidence for the training path.
+        raw: Original identity masks in the full publication path.
+        *outputs: Duplicate masks alone or the full published hand.
     """
-    # A warp covers all twenty physical cards and twenty-five identities.
-    # The shared rule keeps padded positions out of every decision.
+    # Keep the duplicate word in registers through the final readiness rules.
     slots = jnp.arange(4)
     hand = tuple(value[jnp.arange(8)] for value in frame)
     lanes = jnp.arange(32)
-    output[slots] = duplicates._coverage(
-        fields, targets[slots], hand, lanes, lanes, union, _crowded)
+    if publication:
+        duplicate = _duplicates(fields, raw, targets[slots], hand, publication)
+        _publish(fields, targets[slots], duplicate, publication, outputs)
+    else:
+        outputs[0][slots] = duplicates._coverage(
+            fields, targets[slots], hand, lanes, lanes, union, _crowded)
 
 
-def project(fields, frame, targets):
+def project(fields, frame, targets, publication=(), raw=None):
     """Evaluate four requested owner positions with the same supplier inputs.
 
     Args:
         fields: Original physical and convention evidence in this scope.
         frame: Concealed positions and occupancy shared with cohort matching.
         targets: Four requested positions in physical hand order.
+        publication: Additional evidence for publishing an entire ready hand.
+        raw: Original unary identity possibilities in the complete publication.
 
     Returns:
-        All four independent duplicate answers in requested order.
+        Duplicate answers or all finished hand facts when requested.
     """
     # The caller maps the original game, observer and owner axes together.
+    def shape(*axes):
+        """Describe one final word tensor in a single owner scope."""
+        # Boolean guarantees are returned as words then converted together.
+        return jax.ShapeDtypeStruct(axes, jnp.uint32)
+
+    card = shape(4)
+    outputs = (card, card, card, shape(4, 6), shape(4, 3), card, shape())
     call = pl.pallas_call(
-        _kernel, out_shape=jax.ShapeDtypeStruct((4,), jnp.uint32), grid=(1,),
+        _kernel, out_shape=outputs if publication else card, grid=(1,),
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1),
         name="hsm_copy_projection")
-    return call(fields, frame, targets)
+    return call(fields, frame, targets, publication, raw)

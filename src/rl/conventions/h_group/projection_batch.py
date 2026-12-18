@@ -25,6 +25,7 @@ class Owner(NamedTuple):
     original: jax.Array
     qualified: tuple
     closure: object
+    settled: jax.Array | None = None
 
 
 def _schedule(initial, bank, index, scope, targets, reservations, touches):
@@ -104,7 +105,8 @@ def _prepare(bank, geometry, game, observer, support, proof, scope, sources,
     if packed and geometry.projections is not None:
         # The register program can schedule this owner without expanding
         # an observer's side facts and reservations for every owner.
-        return owner, scope_records._settled(support, closure), None
+        settled = scope_records._settled(support, closure)
+        return owner._replace(settled=settled), settled, None
     collect = _schedule if packed else scope_records._collect_sides
     initial = scope_records._empty_projection(targets.shape, False, True, True)
     eligible, initial, _ = scope_records._projection_plan(
@@ -454,7 +456,8 @@ def project(context, bank, targets, visible):
         # No packed lane workspace, padding, scatter or overflow pass is needed.
         from . import owner_kernel
 
-        result = owner_kernel.project(bank, context.geometry, owners, initial, keep, counts)
+        result = owner_kernel.project(
+            bank, context.geometry, owners, initial, keep, counts, context.feasible.ravel())
         return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)
 
     capacity = (25 * counts.size + 31) // 32

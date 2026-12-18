@@ -1,5 +1,6 @@
 """Read one original Play and its outside witnesses in a single JAX program."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -317,6 +318,23 @@ def snapshot(groups):
     return groups._replace(routes=routes, program=program, waits=None)
 
 
+class Preview(NamedTuple):
+    """Keep the exact original rows already indexed for the proposed silence."""
+
+    indexed: object
+    valid: jax.Array
+    progress: tuple
+
+
+def preview(actor, valid):
+    """Offer the hypothetical index as the starting point for the real turn."""
+    # The real verdict still reads every original public response field.
+    # Only the change detector compares against this proposed result.
+    play = actor.state.clues.play_routes
+    indexed = snapshot(actor.prepared.geometry)
+    return Preview(indexed, valid, (play.alive, play.cursor))
+
+
 class Transition(NamedTuple):
     """Keep the old mutable stage fields until their replacements are known."""
 
@@ -327,31 +345,24 @@ class Transition(NamedTuple):
     progress: jax.Array
 
 
-def transition(history, before, after, progress):
-    """Track changed stable-card membership once for the whole real turn.
+def transition(history, before, response):
+    """Track physical membership changes from the same committed card event.
 
     Args:
-        history: Saved numerical premises of the original real boundary.
-        before: Tracker before the selected action.
-        after: Tracker after the response, learned clue and physical update.
-        progress: Changed response and retirement flags per original lane.
+        history: Previous indexed response, before choosing the real action.
+        before: Original tracker before learning this turn's new evidence.
+        response: Per-lane changes and the two stable IDs in the public event.
 
     Returns:
-        Previous reader fields and the exact stable cards that changed hands.
+        Updated evidence rows and changed stable cards, or None without a bank.
     """
-    # Moving a slot does not change a supplier. Only a departure or a draw
-    # affects its membership, and the next lookup resolves all shifted slots.
+    # Invalid donors still have the correct public history. The only changes
+    # to it come from the gated public event or an explicit game reset.
     if history is None or history.indexed is None:
         return None
-
-    def held(state):
-        """Record all current stable IDs in two unsigned words per game."""
-        # The membership of every concealed and visible hand is public.
-        return provenance.union(provenance.card_bits(state.hand_card_ids), (1, 2))
-
-    bank = before.clues
-    return Transition(history.indexed, history.valid, bank.count,
-                      held(before) ^ held(after), progress)
+    progress, departed, drawn = response
+    changed = provenance.card_bits(departed) | provenance.card_bits(drawn)
+    return Transition(history.indexed, history.valid, before.clues.count, changed, progress)
 
 
 def _changes(history, ledger):
@@ -378,6 +389,7 @@ def _changes(history, ledger):
     dirty |= inserted[:, None, None] & (current == ledger.focus)
     old = jnp.arange(width) < history.lengths[:, None, None]
     new = jnp.arange(width) < ledger.lengths[:, None, None]
+    # Rebuild the complete prefix and padding after an invalid saved row.
     return (dirty & new) | (old != new) | ~history.valid[:, None, None]
 
 
@@ -393,7 +405,38 @@ def _moved(ledger, result):
     return result._replace(focus_position=current.astype(jnp.int8))
 
 
-def _refresh(previous, ledger, changed, result):
+def _preview(previous, ledger, result, group):
+    """Update only permission masks changed by the proposed silence.
+
+    Args:
+        previous: Original public geometry, valid even when a donor failed.
+        ledger: Clue history after the hypothetical cursor or survival change.
+        result: Aliased record index receiving the updated group.
+        group: Ordinal of the affected clue.
+    """
+    # No original moved during a hypothetical pass. The candidate flags,
+    # historical proofs, public identity and focus all stay unchanged.
+    target = pl.program_id(2), pl.program_id(1), group
+    stage = jnp.minimum(jnp.arange(32), 19)
+    index = (*target, stage // 4, stage % 4)
+    flags = previous.routes.words[index]
+    play = storage.read_routes(ledger.plays)
+    program = _program(play, target, stage)
+    fifth = play.candidate_ids[(*index, 4)].astype(jnp.int32)
+    present = ledger.lookup[target[0], jnp.maximum(fifth, 0)] > 0
+    present &= (fifth >= 0) & ((program.candidate_enabled & 16) != 0)
+    masks, schedule, retained = _readings(ledger, target, target, flags, present,
+                                           program, result)
+
+    # Leave unchanged reader pairs at their original addresses. A removed
+    # alternative can change retention but cannot change the focus identity.
+    public = previous.table[(*target, 15)] & jnp.uint32(0x7FFFFFFF)
+    public |= retained.astype(jnp.uint32) << jnp.uint32(31)
+    proofs = tuple(previous.table[(*target, number)] for number in range(10, 14))
+    _publish(result, target, masks + proofs + (schedule, public))
+
+
+def _refresh(previous, ledger, changed, result, *, preview):
     """Replace only the original groups that received new information.
 
     Args:
@@ -401,16 +444,17 @@ def _refresh(previous, ledger, changed, result):
         ledger: Current original observations for all games.
         changed: Changed observer or original group membership.
         result: Updated group index at the same physical coordinates.
+        preview: Whether the only changes are survival and cursor updates.
     """
-    # Every game and observer runs at once. One eight-bit mask covers eight
-    # independent original groups, and an empty mask performs no group work.
-    del previous
-    start = pl.program_id(0) * 8
+    # Every game and observer runs at once. One worker holds half the
+    # chronological bank, and an empty mask performs no group work.
+    width = storage.GROUPS // 2
+    start = pl.program_id(0) * width
     game, observer = pl.program_id(2), pl.program_id(1)
-    lanes = jnp.arange(8)
+    lanes = jnp.arange(32)
     bits = jnp.uint32(1) << lanes.astype(jnp.uint32)
-    pending = matching_kernel.union(
-        jnp.where(changed[game, observer, start + lanes], bits, 0), 0)
+    active = changed[game, observer, start + jnp.minimum(lanes, width - 1)]
+    pending = matching_kernel.union(jnp.where((lanes < width) & active, bits, 0), 0)
 
     def patch(_, remaining):
         """Refresh the lowest pending ordinal exactly once."""
@@ -418,7 +462,10 @@ def _refresh(previous, ledger, changed, result):
         # cards and progress could not have acquired a different meaning.
         bit = remaining & (jnp.uint32(0) - remaining)
         slot = jax.lax.population_count((bit - jnp.uint32(1)).astype(jnp.int32))
-        _kernel(ledger, result, start + slot)
+        if preview:
+            _preview(previous, ledger, result, start + slot)
+        else:
+            _kernel(ledger, result, start + slot)
         return remaining ^ bit
 
     count = jax.lax.population_count(pending.astype(jnp.int32))
@@ -446,11 +493,11 @@ def _index(ledger, shape, output, history, changes):
                              compiler_params=options, name="hsm_index_originals")
         return run(ledger)[0]
 
-    changed = (_changes(history, ledger) if changes is None else
-               changes[2] | ~history.valid[:, None, None])
+    changed = _changes(history, ledger) if changes is None else changes[2]
     aliases = {i: i for i in range(len(jax.tree.leaves(output)))}
-    grid = shape[2] // 8, shape[1], shape[0]
-    run = pl.pallas_call(_refresh, out_shape=(output,), grid=grid,
+    grid = 2, shape[1], shape[0]
+    refresh = partial(_refresh, preview=changes is not None)
+    run = pl.pallas_call(refresh, out_shape=(output,), grid=grid,
                          compiler_params=options, input_output_aliases=aliases,
                          name="hsm_index_changed")
     result = run(history.indexed, ledger, changed)[0]

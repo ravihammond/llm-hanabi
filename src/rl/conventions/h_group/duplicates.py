@@ -171,18 +171,29 @@ def _coverage(fields, target, frame, positions, lanes, merge, crowded=None):
         return (low | high) == 0
 
     # Visible witnesses are already absent from the remaining deck capacity.
-    held = jnp.minimum(positions, support.shape[0] - 1)
-    visible = independent(evidence, held) & ~hidden[held] & (positions < support.shape[0])
-    witness = merge(jnp.where(visible, sources[held], 0), visible.ndim - 1)
+    if evidence is None:
+        witness, eligible, donors = sources
+    else:
+        held = jnp.minimum(positions, support.shape[0] - 1)
+        visible = independent(evidence, held) & ~hidden[held] & (positions < support.shape[0])
+        witness = merge(jnp.where(visible, sources[held], 0), visible.ndim - 1)
+        eligible = _slots(independent(evidence, slots) & valid, merge)
+        donors = sources[slots]
     identity = jnp.minimum(lanes, 24)
     bits = jnp.where(lanes < 25, jnp.uint32(1) << lanes.astype(jnp.uint32), 0)
-    eligible = _slots(independent(evidence, slots) & valid, merge)
-    applicable = eligible[..., None] & _slots((sources[slots] & bits[:, None]) != 0, merge)
+    applicable = eligible[..., None] & _slots((donors & bits[:, None]) != 0, merge)
 
     def claim(packet):
         """Count a guarantee and set aside only its contributing members."""
         # A rejected guarantee cannot excuse another card's physical need.
         mask, dependencies = packet
+        if len(dependencies.shape) == 1:
+            # An owner-first certificate already names each contributing
+            # concealed position. Only the target itself can veto its use.
+            members = dependencies[identity].astype(jnp.uint32)
+            excluded = _slots(slots == target[..., None], merge)
+            admitted = ((excluded[..., None] & members) == 0) & ((mask[()] & bits) != 0)
+            return admitted, jnp.where(admitted, members, 0)
         low, high = dependencies[identity, 0], dependencies[identity, 1]
         overlap = (first[..., None] & low) | (second[..., None] & high)
         admitted = (overlap == 0) & ((mask[()] & bits) != 0)
@@ -249,7 +260,8 @@ def _room(words, capacity, physical, held, demand, target_cost, identities,
 def project(support, raw, ground, positive, strong, dependencies, card_bits,
             hidden, owned, capacity, dead, source_masks, source_dependencies,
             required_mask, cohort_dependencies, reserved_mask, reserved_dependencies,
-            *, target_indices=None, touch_marked=None, frame=None, packed=False):
+            *, target_indices=None, touch_marked=None, frame=None, packed=False,
+            publication=()):
     """Project requested duplicate identities from shared source evidence.
 
     Args:
@@ -267,17 +279,25 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         source_masks: Independently retained supplier certificate words [cards].
         source_dependencies: Original certificate evidence [cards, 2].
         required_mask: Mandatory useful identity word from one shared cohort.
-        cohort_dependencies: Original collective identity evidence [25, 2].
+        cohort_dependencies: Original identity evidence or final hidden-slot bytes.
         reserved_mask: Independent completed-stack or same-clue useful guarantees.
         reserved_dependencies: Original reservation evidence [25, 2].
         target_indices: Requested card positions, or None for every card.
         touch_marked: Accepted receiver-belief marks, without identity promises.
         frame: Optional concealed positions and validity from the physical hands.
         packed: Whether this call has the compact GPU training layout.
+        publication: Additional evidence for publishing a ready owner hand.
 
     Returns:
         Duplicate identity words in the requested target order.
     """
+    # Keep hidden and visible supplier proofs inside the final hand calculation.
+    if publication:
+        from . import copy_kernel
+        fields = (support, ground, hidden, dead, dependencies, card_bits, capacity,
+                  source_masks, source_dependencies, (required_mask, cohort_dependencies),
+                  (reserved_mask, reserved_dependencies))
+        return copy_kernel.project(fields, frame, target_indices, publication, raw)
     # One target/source reduction excludes both self-donation and circular facts.
     sources = _sources(support, raw, ground, positive, strong, hidden, owned, dead)
     # A visible clued copy still exists when its owner mistakenly believes it

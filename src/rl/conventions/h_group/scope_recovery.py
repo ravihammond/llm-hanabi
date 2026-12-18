@@ -157,6 +157,31 @@ def repair(context, failures):
     # assumption that can be repaired by choosing another interpretation.
     physical = jnp.all(context.physical.feasible, axis=-1)
     simplified = decisions(context.simplified, failures, physical, context.observer_ids)
+    feasible = (context.feasible | simplified) & physical[:, None, None]
+    return _restore(context, simplified, feasible)
+
+
+def _restore(context, simplified, feasible, invalid=None):
+    """Restore physical support to simplified scopes and clear invalid readers.
+
+    Args:
+        context: Prepared semantic hands and SELF history.
+        simplified: Scopes reverting to their existing Grounded masks.
+        feasible: Final operational outcome for each scope.
+        invalid: Physically invalid retained readers, when validation is final.
+
+    Returns:
+        The recovered hands with corresponding evidence and immutable history.
+    """
+    # A simplified reader keeps the physical facts. A broken reader cannot
+    # supply any hand. Neither is allowed to supply convention evidence.
+    support = jnp.where(simplified[..., None], context.inputs.ground, context.support)
+    withheld = simplified
+    if invalid is not None:
+        support = clear(support, invalid)
+        withheld = simplified | invalid
+
+    # Every SELF snapshot follows the same recovery decision as its hand.
     games, columns = jnp.indices(context.observer_ids.shape)
     own = (games, columns, context.observer_ids)
     self_mask = simplified[own]
@@ -169,45 +194,48 @@ def repair(context, failures):
     # Keep immutable raw premises for reconsideration on a later boundary.
     # Current readers receive Grounded plus empty semantic evidence as a unit.
     return context._replace(
-        support=jnp.where(simplified[..., None], context.inputs.ground,
-                          context.support),
-        dependencies=clear(context.dependencies, simplified),
-        sources=clear_sources(context.sources, simplified),
+        support=support,
+        dependencies=clear(context.dependencies, withheld),
+        sources=clear_sources(context.sources, withheld),
         self_support=jnp.where(self_mask[None, ..., None],
                                ground[None], context.self_support),
         self_dependencies=clear(context.self_dependencies, self_mask[None]),
         self_sources=clear_sources(context.self_sources, self_mask[None]),
         self_count_sources=clear_sources(context.self_count_sources, self_mask),
-        feasible=(context.feasible | simplified) & physical[:, None, None],
+        feasible=feasible,
         simplified=simplified)
 
 
-def validate(context):
+def validate(context, *, matched=False):
     """Resolve semantic inconsistencies without hiding impossible literals.
 
     Args:
         context: Completed ordinary or conditioned observer/owner scopes.
+        matched: Whether the entire column just passed the joint GPU matcher.
 
     Returns:
         Physically supported scopes ready for shared rule consumers.
     """
-    # Matching fits hidden cards; visible occupied cards must also agree with
-    # the interpretation before any rule may consume it.
+    # The full matcher checks all occupied positions before narrowing hidden
+    # cards, then folds any failed match and SELF withdrawal into each owner.
+    # Only physical failure can remain after those checks and withdrawals.
+    physical = jnp.all(context.physical.feasible, axis=-1)
+    valid = physical[:, None, None]
+    retained = context.base.retained[..., None]
+    invalid = ~valid & retained
+    if matched and context.support.shape[1:] == (5, 5, 20):
+        feasible = jnp.broadcast_to(valid, context.feasible.shape)
+        return _restore(context, context.simplified, feasible, invalid)
+
+    # Partial or conditioned tables can mix new and saved rows. Check visible
+    # cards and restore the SELF dependency before publishing such a table.
     occupied = context.inputs.cards >= 0
     consistent = jnp.all(~occupied | (context.support != 0), axis=-1)
-    failures = (~context.feasible | ~consistent) & context.base.retained[..., None]
-    repaired = repair(context, failures)
-
-    # A corrupt physical reader still invalidates every owner relying on its
-    # SELF view. This gate is separate from successful semantic simplification.
-    invalid = close(failures & ~repaired.simplified, context.observer_ids)
-    invalid |= (~jnp.all(context.physical.feasible, axis=-1)[:, None, None]
-                & context.base.retained[..., None])
-    return repaired._replace(
-        feasible=repaired.feasible & ~invalid,
-        support=clear(repaired.support, invalid),
-        dependencies=clear(repaired.dependencies, invalid),
-        sources=clear_sources(repaired.sources, invalid))
+    failures = (~context.feasible | ~consistent) & retained
+    simplified = decisions(context.simplified, failures, physical, context.observer_ids)
+    invalid |= close(failures & ~simplified, context.observer_ids)
+    feasible = (context.feasible | simplified) & valid & ~invalid
+    return _restore(context, simplified, feasible, invalid)
 
 
 def withheld(context):

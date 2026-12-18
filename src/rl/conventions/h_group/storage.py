@@ -109,7 +109,10 @@ def pack_waits(stages, waits):
     tags = (card << jnp.uint32(18)) | (identity << jnp.uint32(24))
     low, high = waits.source_proof[..., 0], waits.source_proof[..., 1]
     proof = jnp.stack((low, high | tags), axis=-1)
-    return WaitLedger(proof, encode(stages, waits.required_masks))
+    # Only Prompts can record a wait. Their candidates belong to a single
+    # four-card hand. A fifth Finesse attempt can name the focus itself, but
+    # it can never consume a Prompt wait.
+    return WaitLedger(proof, encode(stages, waits.required_masks[..., :4]))
 
 
 def read_source(high):
@@ -145,6 +148,10 @@ def unpack_waits(stages, waits):
     words = decode(stages, waits.required_masks)
     if not isinstance(waits, WaitLedger):
         return waits.replace(required_masks=words)
+    # Public records retain all five candidate columns, including the
+    # guaranteed-empty fifth attempt in the five-player training ledger.
+    if words.shape[-1] == 4:
+        words = jnp.concatenate((words, jnp.zeros_like(words[..., :1])), axis=-1)
     cards, masks, high = read_source(waits.source_proof[..., 1])
     proof = jnp.stack((waits.source_proof[..., 0], high), axis=-1)
     return hsm_types.PromptWaits(cards.astype(jnp.int8), masks, proof, words)

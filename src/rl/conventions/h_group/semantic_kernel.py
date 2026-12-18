@@ -56,8 +56,14 @@ def _import(words, low, high, imports, own, column, row, slots, frozen, observer
         second = jnp.where(reuse, frozen[1][(*key, 1)], second)
         source = jnp.where(reuse, frozen[0][key], source)
     overlap = (first & donors[row, 0]) | (second & donors[row, 1])
-    allowed = source | jnp.where(overlap != 0, imports.identities[row, slots], 0)
-    narrowed = jnp.where(imports.outer[row, slots], words & allowed, words)
+    if imports.outer.shape[-1] == 4:
+        # In the compact frame only the observer's concealed slots can import.
+        eligible = imports.outer[row, slots % 4] & (slots // 4 == observer)
+        identities = imports.identities[row, slots % 4]
+    else:
+        eligible, identities = imports.outer[row, slots], imports.identities[row, slots]
+    allowed = source | jnp.where(overlap != 0, identities, 0)
+    narrowed = jnp.where(eligible, words & allowed, words)
     changed = words != narrowed
     return narrowed, low | jnp.where(changed, first, 0), high | jnp.where(changed, second, 0)
 

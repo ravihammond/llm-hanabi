@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from rl.conventions.h_group import matching
+from rl.conventions.h_group import matching, provenance
 from tests.src.rl.conventions.h_group import matching_oracle
 from tests.src.rl.conventions.h_group.matching_test_support import (
     _original_copy_control_rows, _original_redundancy_control_rows,
@@ -34,6 +34,33 @@ def test_spare_copy_prefix_keeps_all_eight_slots(copies, expected):
     identities = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
     spare, _, _ = matching._spare_copies(domains, valid, stock, identities)
     assert bool(spare) is expected
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("diagonal", [False, True])
+def test_concealed_proof_tracks_original_cards_across_both_words(diagonal):
+    """Compare the short copy proof to all original 50-card dependencies."""
+    # The first two cards guarantee both identities together. One reads a
+    # card in the second hand, while a third reads an unrelated public card.
+    ids = jnp.array([0, 32, 12, 35, 49, 22, 31, 44])
+    if diagonal:
+        ids = ids.at[4:].set(ids[:4])
+    occupied = (jnp.arange(8) < 4) | jnp.bool_(not diagonal)
+    domains = jnp.array([3, 3, 4, 8, 16, 32, 64, 128], jnp.uint32)
+    evidence = provenance.card_bits(jnp.array([49, -1, 47, 0, 35, -1, -1, -1]))
+    inputs = domains, occupied, ids, evidence
+    original = matching.required(*inputs)
+    compact = matching.required(*inputs, frame=True)
+
+    # A SELF frame repeats the owner's four positions as inactive padding.
+    # The same stable card must veto a circular proof in either position.
+    held = provenance.card_bits(ids)
+    reads = jnp.any((original.dependencies[:, None] & held[None]) != 0, axis=-1)
+    expected = jnp.sum(reads * (1 << jnp.arange(8)), axis=-1)
+    assert compact.dependencies.tolist() == expected.tolist()
+    assert int(compact.mask) == int(original.mask) == (15 if diagonal else 255)
+    assert int(compact.members) == 15
+    assert bool(compact.feasible)
 
 
 def _original_redundancy_physical_frames():

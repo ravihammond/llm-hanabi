@@ -370,6 +370,144 @@ def _consume(facts, row, lookup, routes):
     return jax.lax.fori_loop(0, 4, advance, initial)
 
 
+def _promises(facts, row, lookup, routes, flags):
+    """Read each original response once to find recipient-owned promises."""
+    # A missing attempt is padding. A live one must refer to an older card
+    # already protected by the recipient for the whole promise to count.
+    found = jnp.zeros_like(flags, jnp.bool_)
+    outside = found
+    ordinary = found
+    for attempt in range(5):
+        label = (routes.windows >> jnp.uint32(attempt * 6)) & 63
+        place = lookup[row, jnp.maximum(label.astype(jnp.int32) - 1, 0)]
+        position = jnp.maximum(place - 1, 0)
+        present = (label != 0) & (place != 0)
+        known = facts.gotten[row, position] & (position != facts.focus[row])
+        target = facts.owners[row, position] == facts.target[row]
+        active = facts.roles[row, position, 2] & facts.playable[row]
+        named = ~facts.conditions[row, position] & ((active & routes.masks) != 0)
+        found |= present
+        outside |= present & ~(known & target)
+        ordinary |= present & ~named
+
+    # Only an unconditional Prompt or a reused Finesse reserves an identity.
+    role = flags & 3
+    allowed = (role == 2) | ((role == 1) & ~ordinary)
+    reserve = found & ~outside & allowed & ((flags & 4) == 0)
+    enabled = routes.giver & ~facts.gotten[row, facts.focus[row]]
+    return jnp.where(enabled, union(jnp.where(reserve, routes.masks, 0), 1), 0)
+
+
+def _reserve(bits, eligible, promises, claimed, protected):
+    """Resolve the original five ranks from highest to lowest."""
+    # Higher meanings can reserve a lower card, so each accepted rank
+    # contributes before the next original rank is considered.
+    keep = jnp.zeros_like(eligible)
+    for index in range(4, -1, -1):
+        take = (jnp.arange(8) == index) & eligible & ((bits & claimed) == 0)
+        take &= (promises & protected) == 0
+        keep |= take
+        claimed |= union(jnp.where(take, promises, 0), 0)
+    return keep, claimed
+
+
+def _prefixes(routes, flags, waits, sources):
+    """Compare the original windows, including all delayed wait conditions."""
+    # Every stage up to the last assumed one must agree with every source.
+    same = routes.masks[:, None, :] == routes.masks[None, :, :]
+    same &= (flags[:, None, :] & 7) == (flags[None, :, :] & 7)
+    same &= routes.windows[:, None, :] == routes.windows[None, :, :]
+    for wait in waits:
+        same &= wait[:, None, :] == wait[None, :, :]
+    mismatch = _any(~same & sources[None, :, None], 1)
+    assumed = (flags & 8) != 0
+    ranks = jnp.arange(4)
+    last = jnp.max(jnp.where(assumed, ranks, -1), 1)
+    earlier = ranks < last[:, None]
+    unresolved = ((flags & 3) != 0) & ((flags & 16) == 0)
+    established = ~_any(unresolved & earlier, 1)
+    shared = ~_any(mismatch & (ranks <= last[:, None]), 1)
+    return shared & _any(sources, 0), established
+
+
+def _qualifications(facts, row, lookup, routes, flags, valid, saved, waits):
+    """Resolve original readings and qualify assumptions in the same warp."""
+    # A third-party observer may retain a hypothetical reading. The giver
+    # and receiver take only the first pass through the original ranks.
+    external = (facts.observer[row] != facts.giver[row]) & (
+        facts.observer[row] != facts.target[row])
+    visible = facts.visible[row, facts.focus[row]]
+    bits = _bit(routes.identity)
+    actual = (bits & visible) != 0
+    original = ~external | ~_any((flags & 8) != 0, 1) | actual
+    promises = _promises(facts, row, lookup, routes, flags)
+    zero = jnp.uint32(0)
+    retained, claimed = _reserve(bits, valid & original, promises, zero, zero)
+    shared, established = _prefixes(routes, flags, waits, retained & actual)
+    shared &= (saved[row] & visible) == 0
+    protected = union(jnp.where(retained, bits, 0), 0)
+    eligible = valid & ~original & (shared | established)
+    accepted, _ = _reserve(bits, eligible, jnp.where(shared, promises, 0), claimed, protected)
+    return retained | accepted, retained | (accepted & shared)
+
+
+def _attach(status, delayed, masks, flags, windows, waits):
+    """Copy the chosen higher reading only through the shared response."""
+    # The first qualified source supplies the original lower attachment.
+    valid = (status & 1) != 0
+    eligible = valid & _any((flags & 3) == 3, 1)
+    lane = _bit(jnp.arange(8))
+    sources = delayed & union(jnp.where(eligible, lane, 0), 0)
+    first = sources & (jnp.uint32(0) - sources)
+    select = first[:, None, None] == lane[None, :, None]
+    steps = jnp.sum(((flags & 3) != 0).astype(jnp.int32), axis=1)
+    use = (valid & (first != 0))[:, None] & (jnp.arange(4) <= steps[:, None])
+
+    def take(field):
+        """Give each lower lane its selected original response."""
+        # Every matched source carries the same window for this prefix.
+        accepted = union(jnp.where(select, field[None, :, :], 0), 1)
+        return jnp.where(use, accepted, field)
+
+    return take(masks), take(flags), take(windows), tuple(take(value) for value in waits)
+
+
+def _established(facts, row, lookup, masks, flags, windows):
+    """Share the stable supplier lookup with final Save displacement."""
+    # Each same-card witness must be independent and name the required rank.
+    matched = jnp.zeros_like(flags, jnp.bool_)
+    for slot in range(5):
+        name = (windows >> jnp.uint32(slot * 6)) & 63
+        position = lookup[row, jnp.maximum(name.astype(jnp.int32) - 1, 0)]
+        index = row, jnp.maximum(position - 1, 0)
+        known = identity_witness.witnessed(
+            facts.conditioned[index], jnp.bool_(False), facts.dead[row],
+            facts.useful_copy_guaranteed[index])
+        eligible = (facts.owners[index] != facts.target[row]) | ((known & masks) != 0)
+        matched |= (name != 0) & (position != 0) & eligible & ~facts.conditions[index]
+
+    # Missing stages carry no obligations. All remaining stages need a Play.
+    ordinary = ((flags & 3) == 1) & ((flags & 16) != 0) & matched
+    return ~_any((masks != 0) & ~ordinary, 1)
+
+
+def _final_answers(lanes, bits, status, unsafe):
+    """Return the recognized masks and keep all independent rejection reasons."""
+    # Recognition and completed routes both require retained evidence.
+    evidence = lanes.valid & lanes.evidence_allowed
+    approved = evidence & lanes.giver_valid
+    unresolved = lanes.structural_possible & ~lanes.valid
+    established = evidence & lanes.refined & ((status & 2048) != 0)
+    completed = evidence & ((status & 8) != 0)
+
+    def mask(enabled):
+        """Collapse just the surviving identity bits."""
+        # A word per decision is enough for every later judgement.
+        return provenance.union(jnp.where(enabled, bits, 0), 1)
+
+    return lanes, mask(approved), unsafe, mask(completed), mask(unresolved), mask(established)
+
+
 def _kernel(facts, identities, saved, votes, lookup, status, masks, stages, cards, *waits):
     """Admit all original response windows under one observer program.
 
@@ -408,19 +546,25 @@ def _kernel(facts, identities, saved, votes, lookup, status, masks, stages, card
     flags |= routes.conditional.astype(jnp.uint32) << jnp.uint32(2)
     flags |= (progress.promises & ~normalize).astype(jnp.uint32) << jnp.uint32(3)
     flags |= (routes.independent | normalize).astype(jnp.uint32) << jnp.uint32(4)
+    valid, evidence = _qualifications(facts, row, lookup, routes, flags, valid, saved,
+                                      progress.waits)
     summary = valid.astype(jnp.uint32) | (routes.giver.astype(jnp.uint32) << jnp.uint32(1))
     summary |= routes.possible.astype(jnp.uint32) << jnp.uint32(2)
     summary |= completed.astype(jnp.uint32) << jnp.uint32(3)
     summary |= unsafe.astype(jnp.uint32) << jnp.uint32(4)
-    summary |= delayed << jnp.uint32(5)
+    summary |= evidence.astype(jnp.uint32) << jnp.uint32(10)
+    required, flags, windows, waiting = _attach(
+        summary, delayed, routes.masks, flags, routes.windows, progress.waits)
+    established = _established(facts, row, lookup, required, flags, windows)
+    summary |= established.astype(jnp.uint32) << jnp.uint32(11)
 
     # Output register padding has unique private positions, never aliases.
     index = row, jnp.arange(8)[:, None], jnp.arange(4)[None, :]
     status[row, jnp.arange(8)] = summary
-    masks[index] = routes.masks
+    masks[index] = required
     stages[index] = flags
-    cards[index] = routes.windows
-    for output, value in zip(waits, progress.waits):
+    cards[index] = windows
+    for output, value in zip(waits, waiting):
         output[index] = value
 
 
@@ -451,16 +595,14 @@ def admit(facts, identities, saved, votes, refined):
     identity = jnp.minimum(identities, 24).astype(jnp.int8)
     bits = jnp.uint32(1) << identity.astype(jnp.uint32)
     unsafe = provenance.union(jnp.where((status & 16) != 0, bits, 0), 1)
-    delayed = (status[..., None] & _bit(jnp.arange(5) + 5)) != 0
     order = jnp.arange(5, dtype=jnp.uint32)
     candidates = ((windows[..., None] >> (order * 6)) & 63).astype(jnp.int32) - 1
     empty = jnp.zeros_like(identity, jnp.bool_)
     lanes = connection_rules.Lane(
         identity, (status & 1) != 0, (status & 2) != 0, masks,
         (flags & 3).astype(jnp.uint8), candidates.astype(facts.cards.dtype),
-        (flags & 4) != 0, (flags & 8) != 0, jnp.ones_like(empty),
+        (flags & 4) != 0, (flags & 8) != 0, (status & 1024) != 0,
         (flags & 16) != 0, (status & 4) != 0, refined != 0,
         empty, jnp.full_like(identity, -1, jnp.int32), None, empty, empty,
         jnp.stack(waiting, axis=-1))
-    return jax.vmap(connection_rules._qualify)(
-        facts, lanes, saved, bits, unsafe, (status & 8) != 0, delayed)
+    return _final_answers(lanes, bits, status, unsafe)

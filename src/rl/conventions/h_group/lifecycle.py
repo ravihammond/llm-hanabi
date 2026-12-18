@@ -1096,12 +1096,12 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         topology: Static standard player and hand geometry.
         trusted_follow: Original actor Follow verdict, frozen before learning.
         response_complete: Whether the frozen actual verdict is operationally resolved.
-        track: Include changed-lane flags for a compact training boundary.
+        track: Optional survival and cursor fields of the indexed preview.
 
     Returns:
         State with public role retirement retained separately from original
         identity compatibility. Original touched cards and suppliers are intact.
-        A tracked compact transition also returns the changed response lanes.
+        Tracked responses also supply changed lanes, departures and new draws.
     """
     # A focus reveal refutes incompatible identities even when the move was an
     # untrusted play or a discard. Its original group and side evidence survive.
@@ -1117,9 +1117,13 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         from . import response_kernel
 
         lookup = _response_lookup(state, before, event.actor)
-        return response_kernel.advance(
+        result = response_kernel.advance(
             state, before, lookup, response, trusted_follow, response_complete,
             event.active, dead, track=track)
+        if track:
+            updated, progress = result
+            return updated, (progress, event.card_id, event.drawn_card_id)
+        return result
     state = _advance_responses(state, before, response, trusted_follow,
                                actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes

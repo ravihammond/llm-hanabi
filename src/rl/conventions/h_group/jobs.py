@@ -561,6 +561,10 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
 
     _, progress = jax.lax.while_loop(pending, evaluate, (jnp.int32(0), progress))
     if selected is not None:
+        history = selected.history
+        if history is not None and history.indexed is not None:
+            from . import index_kernel
+            plan = plan, index_kernel.preview(actor, history.valid)
         return (progress.answers, plan), progress.work
     return progress.answers, progress.work
 
@@ -701,7 +705,7 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
         permitted: Optional verdicts for each play in the acting hand.
 
     Returns:
-        The selected clue plan, alternative availability, failures and work.
+        The selected clue plan, availability, failures, work and preview history.
     """
     # The two questions are disjoint. A full GPU batch can place discard
     # actors in rows that would otherwise pad the selected clue calculation.
@@ -716,6 +720,8 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
         jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work, shared, permitted)
     if shared is not None:
         answers, plan, work = result
+        if history is not None and history.indexed is not None:
+            plan, history = plan
     else:
         # Smaller queues retain their separate bounded actor and clue tiles.
         answers = result[0] if record_work else result
@@ -723,4 +729,4 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
                                     record_work=record_work)
         if record_work:
             work = work_counts.combine(result[1], work)
-    return plan, answers.available, answers.incomplete, work
+    return plan, answers.available, answers.incomplete, work, history

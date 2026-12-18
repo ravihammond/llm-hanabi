@@ -8,8 +8,8 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates, hsm_types, owner_stage, round_kernel
-from .matching_kernel import union
+from . import duplicates, hsm_types, owner_stage, record_geometry, round_kernel
+from .matching_kernel import copy_limits, union
 
 
 class _Frame(NamedTuple):
@@ -32,6 +32,7 @@ class _Frame(NamedTuple):
     closure: object
     slots: jax.Array
     occupied: jax.Array
+    strong: jax.Array
 
 
 class _Ledger(NamedTuple):
@@ -59,6 +60,8 @@ class _Queue(NamedTuple):
     observers: jax.Array
     keep: jax.Array
     counts: jax.Array
+    settled: jax.Array | None
+    feasible: jax.Array
 
 
 class _Hand(NamedTuple):
@@ -69,6 +72,9 @@ class _Hand(NamedTuple):
     support: jax.Array
     ground: jax.Array
     owned: jax.Array
+    pair: jax.Array
+    repeated: jax.Array
+    last_copy: jax.Array
 
 
 class _Group(NamedTuple):
@@ -161,6 +167,55 @@ def _bit(index):
     return jnp.uint32(1) << (index & 31).astype(jnp.uint32)
 
 
+def _pin_limits(frame, row):
+    """Find identity pins whose effects cannot propagate to another donor.
+
+    Args:
+        frame: Current physical copies and semantic owner views.
+        row: One settled hand in this program.
+
+    Returns:
+        Two-choice identities, identities shared by two such cards and
+        identities with at most one uncommitted physical copy.
+    """
+    # Only a two-choice card can become certain when one face disappears.
+    cards, valid = round_kernel._coordinates()
+    held = valid & frame.hidden[row, cards]
+    words = frame.support[row, cards]
+    pair = jax.lax.population_count(words.astype(jnp.int32)) == 2
+    once, twice = copy_limits(jnp.where(held & duplicates.singleton(words), words, 0))
+    zero, one, two, three = (frame.closure.capacity_words[row, i] for i in range(4))
+    last = zero | one | (two & once) | (three & twice)
+    return (*copy_limits(jnp.where(held & pair, words, 0)), last)
+
+
+def _pin_domains(frame, ledger, row, hand, group):
+    """Apply all consequences of a direct pin after ruling out propagation.
+
+    Args:
+        frame: Original capacity and strong usefulness facts.
+        ledger: Stable focus positions shared by all owners.
+        row: Current modeled owner.
+        hand: The four cards receiving owner roles.
+        group: Original alternatives compatible with the focus.
+
+    Returns:
+        Exact target words after the one possible exclusion.
+    """
+    # Independent receiver interpretations never publish nonfocus permissions.
+    focus = hand.cards == group.focus
+    words = jnp.where(group.accepted, hand.support, hand.ground)
+    # The focus's physical position is shared between its compatible readings.
+    card = jnp.maximum(ledger.geometry.focus_position[group.index].astype(jnp.int32), 0)
+    fresh = group.accepted & ~duplicates.singleton(frame.support[row, card])
+    strong = frame.strong[row, hand.positions] & frame.strong[row, card]
+    charge = jnp.where(strong, ~frame.dead[row], 0)
+    qualified = jnp.where(group.allowed, group.identity, 0)
+    denied = qualified[:, None] & (hand.last_copy | charge)
+    changed = jnp.where(fresh & ~duplicates.singleton(words), words & ~denied, words)
+    return jnp.where(focus, words & group.identity[:, None], changed)
+
+
 def _group(frame, ledger, queue, row, hand, slot):
     """Gather one chronological group's lane facts and current focus.
 
@@ -173,7 +228,7 @@ def _group(frame, ledger, queue, row, hand, slot):
         slot: Original chronological group number.
 
     Returns:
-        Ten original readings padded to sixteen register lanes.
+        Ten original readings and a flag for an exact direct answer.
     """
     # Every padded register reads a real position, then loses its vote.
     key = queue.games[row], queue.observers[row], slot
@@ -196,17 +251,75 @@ def _group(frame, ledger, queue, row, hand, slot):
     position = ledger.geometry.focus_position[key].astype(jnp.int32)
     ground = jnp.where(position >= 0, frame.ground[row, jnp.maximum(position, 0)], 0)
     accepted = ledger.accepted[key]
-    local, possible = owner_stage.close(frame, ledger, row, key, focus, accepted)
+    card = jnp.maximum(position, 0)
+    word = jnp.where(accepted, frame.support[row, card], ground)
+    word = jnp.where(position >= 0, word, ledger.geometry.focus_public[key])
+    possible = alive & (lanes < 10) & ((identity & word) != 0)
     # Only a possible Play can contribute a duty or a response. A prior
     # retired stage still names its original prefix for a side reservation.
     stages = (packed >> jnp.uint32(11)) & jnp.uint32(15)
     pending = jnp.where(play & possible, stages, 0)
     historical = play & ((packed & 32768) != 0)
-    group = _Group(key, local, focus, position >= 0, ground, accepted,
+    group = _Group(key, None, focus, position >= 0, ground, accepted,
                    play, alive & (lanes < 10), retired, allowed, identity, kind,
                    ledger.labels[index].astype(jnp.int32), possible, None, pending, historical)
-    domains = owner_stage.domains(frame, row, group, hand.positions[None, :])
-    return group._replace(domains=domains)
+    # A pin of a fixed accepted focus changes no card in a settled hand.
+    # Rejected groups need only the focus itself. Each Grounded identity
+    # already has a full physical matching that witnesses this exact pin.
+    if queue.settled is None:
+        return group, jnp.bool_(False)
+    _, prefix, _ = record_geometry.lane_schedule(ledger.geometry, key, original)
+    stage = possible & play & ((prefix > 0) | (pending != 0))
+    stable = queue.settled[row] & (frame.closure.external_twice[row] == 0)
+    # Exclude the focus itself when it is the only two-choice card with
+    # these faces. A different pair could start a further mandatory move.
+    pair = jax.lax.population_count(word.astype(jnp.int32)) == 2
+    hazard = jnp.where(pair, hand.repeated, hand.pair)
+    choices = union(jnp.where(possible, identity, 0), 0)
+    local = duplicates.singleton(word) | ((hazard & choices) == 0)
+    simple = queue.feasible[row] & (position >= 0) & (~accepted | (stable & local))
+    return group, (simple & ~_any(stage, 0)) | ~_any(possible, 0)
+
+
+def _visit(frame, ledger, queue, row, hand, slot, previous):
+    """Resolve only groups whose alternative interpretations can change a hand.
+
+    Args:
+        frame: Original physical and semantic support.
+        ledger: Shared original clue history.
+        queue: Current numerical owners and fixed-hand certificates.
+        row: Owner processed by this program.
+        hand: Four requested positions.
+        slot: Original group index.
+        previous: Chronological accumulation before this group.
+
+    Returns:
+        Updated roles, certificates and receiver decisions.
+    """
+    # Direct groups can bypass the full responder and local deduction pass.
+    group, simple = _group(frame, ledger, queue, row, hand, slot)
+
+    def direct():
+        """Reuse the exact supported hand for a certified direct focus."""
+        # Rejected readings cannot supply facts for other hand positions.
+        domains = _pin_domains(frame, ledger, row, hand, group)
+        resolved = group._replace(domains=domains)
+        laws = _direct_laws(frame, ledger, row, hand, resolved, previous)
+        return _merge(frame, ledger, row, hand, resolved, previous, laws)
+
+    def connected():
+        """Run every original restriction when a pin may change another card."""
+        # A rejected reading starts again from Grounded support.
+        local, possible = owner_stage.close(
+            frame, ledger, row, group.index, group.focus, group.accepted)
+        pending = jnp.where(possible, group.pending, 0)
+        resolved = group._replace(local=local, possible=possible, pending=pending)
+        domains = owner_stage.domains(frame, row, resolved, hand.positions[None, :])
+        resolved = resolved._replace(domains=domains)
+        laws = _laws(frame, ledger, row, hand, resolved, previous)
+        return _merge(frame, ledger, row, hand, resolved, previous, laws)
+
+    return jax.lax.cond(simple, direct, connected)
 
 
 def _proof(frame, ledger, row, key):
@@ -950,7 +1063,7 @@ def _kernel(frame, ledger, queue, side, *outputs):
     positions = frame.targets[row, jnp.arange(4)].astype(jnp.int32)
     hand = _Hand(positions, frame.cards[row, positions].astype(jnp.int32),
                  frame.support[row, positions], frame.ground[row, positions],
-                 frame.owned[row, positions])
+                 frame.owned[row, positions], *_pin_limits(frame, row))
     low, high = queue.keep[row, 0], queue.keep[row, 1]
 
     def visit(_, carry):
@@ -962,9 +1075,7 @@ def _kernel(frame, ledger, queue, side, *outputs):
         lowest = remaining & (jnp.uint32(0) - remaining)
         offset = jax.lax.population_count((lowest - jnp.uint32(1)).astype(jnp.int32))
         slot = offset | (upper.astype(jnp.int32) << 5)
-        group = _group(frame, ledger, queue, row, hand, slot)
-        laws = _laws(frame, ledger, row, hand, group, previous)
-        current = _merge(frame, ledger, row, hand, group, previous, laws)
+        current = _visit(frame, ledger, queue, row, hand, slot, previous)
         following = remaining ^ lowest
         return jnp.where(upper, low, following), jnp.where(upper, following, high), current
 
@@ -973,7 +1084,7 @@ def _kernel(frame, ledger, queue, side, *outputs):
     _store(row, result, outputs)
 
 
-def project(bank, geometry, owners, initial, keep, counts):
+def project(bank, geometry, owners, initial, keep, counts, feasible):
     """Project all local alternative facts in one GPU launch per physical batch.
 
     Args:
@@ -983,12 +1094,13 @@ def project(bank, geometry, owners, initial, keep, counts):
         initial: Independent side contributions.
         keep: Exact chronological membership words per owner.
         counts: Number of participating local groups per owner.
+        feasible: Which owners have certified physical support.
 
     Returns:
         Roles, responses, condition flags, guarantees and receiver permissions.
     """
     # The existing membership words suffice to read every eligible clue.
-    queue = _Queue(owners.game, owners.observer, keep, counts)
+    queue = _Queue(owners.game, owners.observer, keep, counts, owners.settled, feasible)
     scope = owners.scope
     closure = owners.closure
     # The original seats already determine both halves of the adjustable
@@ -998,7 +1110,7 @@ def project(bank, geometry, owners, initial, keep, counts):
     frame = _Frame(owners.targets, owners.support, scope.cards, scope.bits, scope.owned,
                    scope.hidden, scope.ground, owners.original, scope.dead,
                    scope.playable, owners.qualified, scope.raw, scope.original_dependencies,
-                   owners.proof, closure, slots, occupied)
+                   owners.proof, closure, slots, occupied, scope.strong)
     ledger = _Ledger(bank.focus_card_ids, bank.accepted, bank.interpreted,
                      bank.belief_retired, bank.play_routes.record_ids, bank.save_routes,
                      geometry, bank.touched_card_ids,

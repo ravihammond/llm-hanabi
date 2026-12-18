@@ -715,7 +715,7 @@ def _progress(bank, lookup, event, key, votes, trusted, complete):
     return alive, cursor, done, cards, membership
 
 
-def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
+def _commit(bank, lookup, events, simplified, decisions, votes, preview, *outputs):
     """Commit independent lane results without a second cross-group reduction.
 
     Args:
@@ -725,6 +725,7 @@ def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
         simplified: Observer permissions before the response.
         decisions: Frozen trust, completion, departure and retirement flags.
         votes: Whole-observer authority for each original Play and Save.
+        preview: Optional already-indexed survival and cursor fields.
         *outputs: Original mutable fields in physical observer order.
     """
     # Map consecutive original lanes onto one block of threads. Input padding
@@ -761,9 +762,10 @@ def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
         if len(outputs) > len(fields):
             # Compare progress in its producing warp. Later indexing never
             # needs a second read of all the old and new response operands.
-            changed = (alive != original.alive[key]) | (retired != original.retired[key])
+            expected_alive, expected_cursor = preview
+            changed = (alive != expected_alive[key]) | (retired != original.retired[key])
             changed |= (saved != bank.save.alive[key]) | (protected != bank.save.retired[key])
-            stage_changed = (cursor != original.cursor[stage]) | (
+            stage_changed = (cursor != expected_cursor[stage]) | (
                 words != original.stage_identity_masks[stage])
             fields += (changed | _any(stage_changed, 2),)
     else:
@@ -861,7 +863,7 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
         complete: Operationally resolved actual actions.
         departed: Whether an original card left the current hand.
         dead: Public identities permanently unusable after this action.
-        track: Whether the compact training history needs a changed-lane mask.
+        track: Optional predicted survival and cursor fields of the indexed preview.
 
     Returns:
         Updated tracker and optional changed-lane flags for the compact index.
@@ -901,7 +903,7 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
         _commit, out_shape=outputs, grid=grid, name="hsm_commit_response",
         compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     decisions = (trusted, jnp.broadcast_to(complete, batch), departed, dead)
-    result = run(bank, lookup, events, state.ready.simplified, decisions, votes)
+    result = run(bank, lookup, events, state.ready.simplified, decisions, votes, track or None)
     if play.stage_roles is None:
         alive, cursor, words, retired, saved, protected = result[:6]
         play = play.replace(alive=alive, cursor=cursor, stage_identity_masks=words,

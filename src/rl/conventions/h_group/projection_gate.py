@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates
+from . import duplicates, provenance, record_geometry
 from .matching_kernel import union
 
 
@@ -20,10 +20,7 @@ class _Ledger(NamedTuple):
     retired: jax.Array
     alive: jax.Array
     reserved: jax.Array
-    members: jax.Array
-    touches: jax.Array
-    beliefs: jax.Array
-    strength: jax.Array
+    target: jax.Array
 
 
 class _Readers(NamedTuple):
@@ -40,7 +37,6 @@ class _Members(NamedTuple):
     """Name current cards in this reader's hand and its evidence frame."""
 
     owned: tuple
-    hidden: tuple
     visible: tuple
     mutable: tuple
 
@@ -69,8 +65,7 @@ def _members(frame, row):
         # Cards 32 through 49 occupy the second word.
         return tuple(union(jnp.where(held & mask, word, 0), 0) for word in words)
 
-    return _Members(select(frame.owned[row, cards]), select(hidden),
-                    select(~hidden), select(mutable))
+    return _Members(select(frame.owned[row, cards]), select(~hidden), select(mutable))
 
 
 def _intersects(words, index, members):
@@ -81,43 +76,7 @@ def _intersects(words, index, members):
     return (low | high) != 0
 
 
-def _sides(frame, ledger, row, group, members, accepted, admitted):
-    """Keep side touches and original reservation proofs independently.
-
-    Args:
-        frame: Current public identity availability.
-        ledger: Original observer-specific touches and proofs.
-        row: Current numerical owner.
-        group: One physical observer and all original clue positions.
-        members: Stable-ID words shared by this owner's tests.
-        accepted: Factual acceptance of each original group.
-        admitted: Factual or receiver interpretation of the original group.
-
-    Returns:
-        Side reservations and positive touches in original group order.
-    """
-    # A side reservation must read an original that remains hidden, and
-    # cannot use a reader that is now visible.
-    game, observer, slot = group
-    index = game, observer, slot[:, None], jnp.arange(4)[None, :]
-    hidden = _intersects(ledger.members, index, members.hidden)
-    visible = _intersects(ledger.members, index, members.visible)
-    useful = (ledger.reserved[index] & ~frame.dead[row]) != 0
-    eligible = union((hidden & ~visible & useful).astype(jnp.uint32), 1) != 0
-    reserved = accepted & ledger.alive[group] & eligible
-
-    # Positive touches on the requested hand can either establish their
-    # own belief or constrain an accepted reading of the same focus.
-    card = ledger.touches[game, slot[:, None], jnp.arange(4)[None, :]].astype(jnp.int32)
-    bit = jnp.uint32(1) << (card & 31).astype(jnp.uint32)
-    word = jnp.where(card < 32, members.owned[0], members.owned[1])
-    present = (card >= 0) & ((bit & word) != 0)
-    positive = (ledger.beliefs[index] != 0) | (accepted[:, None] & (ledger.strength[index] != 0))
-    touched = union((present & positive).astype(jnp.uint32), 1) != 0
-    return reserved, admitted & touched
-
-
-def _needed(frame, ledger, row, group, members, touches, accepted, settled):
+def _needed(frame, ledger, row, group, members, accepted, settled):
     """Apply every owner-specific projection test using the current focus.
 
     Args:
@@ -126,7 +85,6 @@ def _needed(frame, ledger, row, group, members, touches, accepted, settled):
         row: Current owner.
         group: Physical observer and original clue positions.
         members: Positions that can still be narrowed.
-        touches: Positive contributions touching the requested hand.
         accepted: Original factual permissions.
         settled: Whether the original physical and useful passes are inert.
 
@@ -150,8 +108,16 @@ def _needed(frame, ledger, row, group, members, touches, accepted, settled):
     # dismiss a rejected interpretation on the strength of factual support.
     narrows = writer & _intersects(geometry.supplier_bits, group, members.mutable)
     narrows |= ~duplicates.singleton(focus) | ~settled
+    # A settled foreign focus cannot grant an unrelated card a role. The
+    # only remaining effects are touch permissions or independent claims.
+    # One visible member already rules out every wholly concealed claim.
+    visible = _intersects(geometry.supplier_bits, group, members.visible)
+    reader = _intersects(geometry.supplier_bits, group, members.owned)
+    # A conditional Finesse can still reserve a lower rank after that veto.
+    fallback = (geometry.stage_plan[group] & jnp.uint32(record_geometry.VISIBLE_FINESSE)) != 0
+    linked &= reader | ~visible | fallback
     live = owned | (held & linked) | narrows
-    live |= held & active & (frame.hidden[row, position] | touches)
+    live |= held & active & frame.hidden[row, position] & ~visible
     live &= accepted & compatible
     return live | (~accepted & owned & ~ledger.retired[group])
 
@@ -178,8 +144,15 @@ def _schedule(frame, ledger, queue, row, owned, settled):
     members = _members(frame, row)
     accepted = ledger.accepted[group]
     admitted = accepted | ledger.interpreted[group]
-    reserved, touches = _sides(frame, ledger, row, group, members, accepted, admitted)
-    live = _needed(frame, ledger, row, group, members, touches, accepted, settled)
+    # A touched card stays in its original recipient's hand until it leaves
+    # play. A held focus therefore already selects the only touched owner.
+    owner = queue.targets[row, 0] // 4
+    touches = admitted & (ledger.target[game, group[2]] == owner)
+
+    # The existing reservation worker checks every card and visible reader.
+    # Only a live reservation can justify visiting it in the first place.
+    reserved = accepted & ledger.alive[group] & ((ledger.reserved[group] & ~frame.dead[row]) != 0)
+    live = _needed(frame, ledger, row, group, members, accepted, settled)
     live |= jnp.max((~owned).astype(jnp.int32)) != 0
     mask = slots < queue.counts[game].astype(jnp.int32)
     bits = jnp.uint32(1) << (slots & 31).astype(jnp.uint32)
@@ -231,9 +204,9 @@ def plan(bank, geometry, owners, settled):
     """
     # Share all original observations. Only the owner words leave this pass.
     alive = bank.play_routes.alive.any(-1) | bank.save_routes.alive.any(-1)
+    reserved = provenance.union(bank.side_reserved_masks, -1)
     ledger = _Ledger(geometry, bank.accepted, bank.interpreted, bank.belief_retired,
-                     alive, bank.side_reserved_masks, bank.side_reserved_dependencies,
-                     bank.touched_card_ids, bank.touch_belief_masks, bank.touch_strength)
+                     alive, reserved, bank.target)
     queue = _Readers(owners.game, owners.observer, owners.targets, bank.count, settled)
     packet = jax.ShapeDtypeStruct((settled.size, 2), jnp.uint32)
     run = pl.pallas_call(
