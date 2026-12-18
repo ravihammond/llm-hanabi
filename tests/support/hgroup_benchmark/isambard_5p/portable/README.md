@@ -456,3 +456,41 @@ on the earlier permission branch. In CUDA, [reading the original clues
 through warp registers](l39physcudaread.csv) took 1.016 ms with 43 extra
 launches. All six jobs matched every slot and all public state digests.
 The draws differ, so the figures support testing the combinations together.
+
+### Updating current positions on removals
+
+[Job 9574952](l39shift.csv) moved original positions by the departing
+slot and kept matching public reveals in the same word. This adds
+16,384,000 bytes to the private carry across the batch. With packed
+connection votes and count closure it averaged 14.657 ms over 58 turns
+and 15.156 ms over 48 fully active turns. All three paired means were
+between 14.601 and 14.721 ms. The 54,266 live decisions, padding and
+public state digests matched. No turn met the 1 ms target.
+
+The [profile](l39shift-work.csv) averaged 3,148 extra events, 170,303
+mapped HLO operations and 26.24 billion logical results. At this mix the
+1 ms allowances are about 215 events, 11,619 operations or 1.79 billion
+logical results. The event allowance is 238 on the slowest turn and
+181 at its minimum. On a different draw the [parent](l39steady.csv)
+averaged 15.663 ms and 3,425 extra events. Adding [strided history
+reduction](l39strides.csv) increased the measured mean to 15.286 ms.
+[Rank permissions](l39ranks.csv) and [selective lane reads](l39streamq.csv)
+averaged 15.123 and 15.346 ms on the parent. Their effects in combination
+with moving positions need separate measurements.
+
+### Hardware instruction comparison on turn 40
+
+Each capture replayed through the sampled turn, checked the collected
+outputs and matched the separate trace's graph and direct launch counts.
+As with the JAX sample above, subtract the plain counters on the same draw.
+The costs below come from the unprofiled pairs. The backends used different
+deals. One Pallas lane had already finished.
+
+| Implementation | Active | Extra warp instructions | Extra thread instructions | Added ms |
+|---|---:|---:|---:|---:|
+| [JAX permission votes](l39graph.csv) | 1,024 | 3,753,383,183 | 106,054,504,404 | 16.821 |
+| [Pallas](pallasl39count.csv) | 1,023 | 347,501,377 | 10,918,524,536 | 2.428 |
+| [CUDA](l39cudacount.csv) | 1,024 | 308,916,754 | 6,730,343,082 | 1.050 |
+
+These counts cover one turn on the indicated builds. The current fastest
+JAX implementation still needs its own hardware sample.
