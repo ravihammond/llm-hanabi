@@ -5,6 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from . import record_geometry
 from . import clue_sources, hsm_types, projection_batch, provenance, scope_records, storage, workers
 
 
@@ -97,6 +98,7 @@ def needed_owners(changes, state, initial, observers, giver, physical, geometry,
     # have simplified the scope. An unchanged hand thus fixes every word and
     # proof at all four stages. Only an unanswered supplier can add a packet.
     accepted = state.clues.accepted
+    geometry = record_geometry.unpack_geometry(geometry)
     routes = geometry.program
     flags = geometry.routes.flags
     present = (flags & hsm_types.CANDIDATE_MEMBERSHIP_MASK) != 0

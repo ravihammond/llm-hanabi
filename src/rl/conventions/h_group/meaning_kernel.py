@@ -467,10 +467,17 @@ def _kernel(facts, identities, saved, old, attempts, selected, windows, refined)
         mask_index = color * 5 + jnp.minimum(height + stage, 4)
         return _advance(table, cards, save, prefix, stage, mask_index, height + stage < rank)
 
-    prefix = jax.lax.fori_loop(0, 4, advance, start)
+    prefix = jax.lax.fori_loop(0, jnp.maximum(rank - height, 0), advance, start)
     stages = jnp.arange(4)
     required = _bit(color * 5 + jnp.minimum(height + stages, 4))
-    flags, choices = _blind(facts, row, table, cards, prefix, required, height + stages < rank)
+    # A blind proposal is possible only for one missing prerequisite.
+    active = height + stages < rank
+    needs = active & ((prefix.flags & 132) == 0)
+    possible = ((prefix.flags & 3) != 0).astype(jnp.uint32) << jnp.uint32(5)
+    flags, choices = jax.lax.cond(
+        jnp.sum(needs.astype(jnp.int32)) == 1,
+        lambda: _blind(facts, row, table, cards, prefix, required, active),
+        lambda: (prefix.flags | possible, prefix.candidates))
     key = row, lane, stages
     old[key] = prefix.flags
     attempts[key] = prefix.candidates

@@ -13,9 +13,39 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import knowledge, preview_history, prompt_waits, records
-from rl.conventions.h_group import prospective, storage, workers
+from rl.conventions.h_group import prospective, record_geometry, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
+
+
+@pytest.mark.jax
+def test_compact_stages_restore_original_windows_and_attempts():
+    """Read the same field from one attempt and from the full public stage."""
+    # The last slot and the first slot both need to survive a cursor move.
+    # The separate flag byte distinguishes a missing attempt from position zero.
+    slots = jnp.array([[0, 19, 3, 16], [19, 0, 0, 0]], jnp.uint32)
+    flags = jnp.array([255, 1], jnp.uint32)
+    positions = flags
+    for index in range(4):
+        positions |= slots[:, index] << jnp.uint32(8 + 5 * index)
+
+    # The last identity, all eleven status bits and the high cursor bit each
+    # sit at a field boundary. None may change its neighbouring field.
+    words = jnp.array([25 | (2047 << 5) | (65535 << 16), 0], jnp.uint32)
+    program = record_geometry.PackedProgram(jnp.uint16(0), words)
+    waits = jnp.arange(10, dtype=jnp.uint16).reshape(2, 5)
+    routes = record_geometry.PackedRoutes(positions, waits)
+    group = record_geometry.GroupGeometry(routes, None, None, None, None, program)
+    restored = record_geometry.unpack_geometry(group)
+
+    # A kernel loads a single attempt. A general JAX reader expands the group.
+    assert int(routes.positions[0, 1]) == 19
+    np.testing.assert_array_equal(restored.routes.positions, slots)
+    np.testing.assert_array_equal(restored.routes.flags, flags)
+    np.testing.assert_array_equal(restored.routes.wait_masks, waits[:, :4])
+    np.testing.assert_array_equal(restored.program.stage_identity_masks, [1 << 24, 0])
+    np.testing.assert_array_equal(restored.program.stage_words, [2047, 0])
+    np.testing.assert_array_equal(restored.program.window_words, [65535, 0])
 
 
 def _deal(visible_five):

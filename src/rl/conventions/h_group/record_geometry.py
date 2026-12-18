@@ -15,6 +15,86 @@ FINESSE_BLOCKER = 1 << 30
 VISIBLE_FINESSE = 1 << 31
 
 
+class _StageField:
+    """Read one field of the compact GPU stage at its original address."""
+
+    def __init__(self, words, shift):
+        """Remember a word array and the bit range this rule consumes."""
+        # A field view does not read a stage before the rule requests it.
+        self.words = words
+        self.shift = shift
+
+    @property
+    def shape(self):
+        """Expose the ordered four-attempt window of each five-seat hand."""
+        # Membership and all other stage fields have just one value per stage.
+        return self.words.shape + (4,) if self.shift == 8 else self.words.shape
+
+    def __getitem__(self, key):
+        """Share a word across matching loads of this stage's properties."""
+        # The first word keeps the flag byte and all four five-bit positions.
+        if self.shift == 8:
+            position = self.words[key[:-1]] >> jnp.uint32(8 + 5 * key[-1])
+            return (position & jnp.uint32(31)).astype(jnp.int8)
+        word = self.words[key]
+        if self.shift == 0:
+            return word.astype(jnp.uint8)
+
+        # The second word holds a five-bit label, eleven status bits and the
+        # complete sixteen-bit window, including every unused upper flag.
+        if self.shift == 5:
+            status = (word >> jnp.uint32(5)) & jnp.uint32(2047)
+            return status.astype(jnp.uint16)
+        if self.shift == 16:
+            return (word >> jnp.uint32(16)).astype(jnp.uint16)
+        return storage._decode(word)[0]
+
+
+class PackedRoutes(NamedTuple):
+    """Share one position and membership word among all five owner readers."""
+
+    words: jax.Array
+    wait_masks: jax.Array | None = None
+    wait_sources: jax.Array | None = None
+
+    @property
+    def positions(self):
+        """Select the address of a requested attempt."""
+        # All four positions came from the same original hand lookup.
+        return _StageField(self.words, 8)
+
+    @property
+    def flags(self):
+        """Select the complete membership and discharge byte."""
+        # Every answer and original fallback survives a cursor advance.
+        return _StageField(self.words, 0)
+
+
+class PackedProgram(NamedTuple):
+    """Share a single stage word between the ordered walks and projection."""
+
+    lane_words: jax.Array
+    words: jax.Array
+
+    @property
+    def stage_identity_masks(self):
+        """Locate the required identity for this original prerequisite."""
+        # A missing prerequisite has an empty mask.
+        return _StageField(self.words, None)
+
+    @property
+    def stage_words(self):
+        """Read the role, conditional flag and both completion bits."""
+        # The eleven bits follow the five-bit identity.
+        return _StageField(self.words, 5)
+
+    @property
+    def window_words(self):
+        """Read the original enabled byte and cursor."""
+        # Neither current membership nor a withdrawal changes the cursor.
+        return _StageField(self.words, 16)
+
+
 class RouteGeometry(NamedTuple):
     """Keep compact positions, original membership and stage policy flags.
 
@@ -188,12 +268,12 @@ class GroupGeometry(NamedTuple):
         projections: Identity sets tested against the final owner focus.
     """
 
-    routes: RouteGeometry
+    routes: RouteGeometry | PackedRoutes
     focus_position: jax.Array
     focus_public: jax.Array
     reader_bits: jax.Array
     supplier_bits: jax.Array
-    program: record_program.PlayProgram | None = None
+    program: record_program.PlayProgram | PackedProgram | None = None
     waits: object | None = None
     readings: ReadingMasks | None = None
     retained: jax.Array | None = None
@@ -612,6 +692,23 @@ def focus_domain(group, words):
     )
 
 
+def unpack_geometry(geometry):
+    """Resolve an ordinary JAX reader's selected stages and attempt positions."""
+    # Most readers consume one address at a time. A generic reader can still
+    # request the original tuple of dense arrays for a particular group.
+    program = geometry.program
+    if not isinstance(program, PackedProgram):
+        return geometry
+    routes = geometry.routes
+    shifts = jnp.arange(4, dtype=jnp.uint32) * jnp.uint32(5) + jnp.uint32(8)
+    positions = ((routes.words[..., None] >> shifts) & jnp.uint32(31)).astype(jnp.int8)
+    expanded = RouteGeometry(positions, routes.words.astype(jnp.uint8),
+                             routes.wait_masks[..., :4], routes.wait_sources)
+    stages = record_program.PlayProgram(program.lane_words, program.stage_identity_masks[...],
+                                        program.stage_words[...], program.window_words[...])
+    return geometry._replace(routes=expanded, program=stages)
+
+
 def group_at(geometry, game, observer, index):
     """Gather one small record inside the worker, never a bank per owner.
 
@@ -630,7 +727,8 @@ def group_at(geometry, game, observer, index):
         return None
     # Supported observer profiles are canonical all-seat order or one actor.
     column = observer if geometry.focus_position.shape[1] > 1 else 0
-    return jax.tree.map(lambda value: value[game, column, index], geometry)
+    selected = jax.tree.map(lambda value: value[game, column, index], geometry)
+    return unpack_geometry(selected)
 
 
 def prepare(state, observer_ids):

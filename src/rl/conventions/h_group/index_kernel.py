@@ -30,7 +30,7 @@ def _bits(card, half):
     return jnp.where((card >> 5) == half, bit, jnp.uint32(0))
 
 
-def _candidates(data, row, stage, focus, program, positions, destination):
+def _candidates(data, row, stage, focus, program):
     """Read all original suppliers and assemble flags and both reader words."""
     # Each thread follows one stage. Even the fifth original, normally absent
     # from the four-card hand, can contribute to the original certificate.
@@ -49,9 +49,8 @@ def _candidates(data, row, stage, focus, program, positions, destination):
         held = member & (place > 0)
         if slot < 4:
             flags |= held.astype(jnp.uint32) << jnp.uint32(slot)
-            target = (*destination, jnp.arange(32) // 4, stage % 4, slot)
-            pl.store(positions, target, jnp.maximum(place - 1, 0).astype(jnp.int8),
-                     mask=jnp.arange(32) < 20)
+            position = jnp.maximum(place - 1, 0).astype(jnp.uint32)
+            flags |= position << jnp.uint32(8 + 5 * slot)
 
         low |= jnp.where(member, _bits(card, 0), 0)
         high |= jnp.where(member, _bits(card, 1), 0)
@@ -67,7 +66,7 @@ def _candidates(data, row, stage, focus, program, positions, destination):
     withdrawn = program.supplier_withdrawn & program.done & (answer >= 0)
     flags |= withdrawn.astype(jnp.uint32) << jnp.uint32(6)
     # Membership of the fifth slot contributes only to retention.
-    return flags.astype(jnp.uint8), (low, high), held
+    return flags, (low, high), held
 
 
 def _witnesses(data, row, target, focus, readers, required, result):
@@ -249,12 +248,8 @@ def _unused(result, target):
              jnp.full((8,), 255, jnp.uint16), mask=lanes < 5)
     slots = jnp.arange(32)
     stages = (*target, slots // 4, slots % 4)
-    pl.store(result.program.stage_words, stages, jnp.zeros(32, jnp.uint16), mask=slots < 20)
-    pl.store(result.program.window_words, stages, jnp.zeros(32, jnp.uint16), mask=slots < 20)
-    pl.store(result.routes.flags, stages, jnp.zeros(32, jnp.uint8), mask=slots < 20)
-    cards = jnp.arange(128)
-    positions = (*target, cards // 16, (cards // 4) % 4, cards % 4)
-    pl.store(result.routes.positions, positions, jnp.zeros(128, jnp.int8), mask=cards < 80)
+    pl.store(result.program.words, stages, jnp.zeros(32, jnp.uint32), mask=slots < 20)
+    pl.store(result.routes.words, stages, jnp.zeros(32, jnp.uint32), mask=slots < 20)
     pl.store(result.waits, (*target, slots), jnp.zeros(32, jnp.uint32), mask=slots < 20)
 
 
@@ -283,15 +278,20 @@ def _live(data, result):
 
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
+    # A generated stage names one original identity, or zero for padding.
+    original = data.plays.stage_identity_masks[(*row, stage // 4, stage % 4)]
+    if data.plays.stage_roles is not None:
+        original = (32 - jax.lax.clz(original.astype(jnp.int32))).astype(jnp.uint32)
     data = data._replace(plays=storage.read_routes(data.plays))
     program = _program(data.plays, row, stage)
-    flags, readers, fifth = _candidates(
-        data, row, stage, focus, program, result.routes.positions, target)
-    _readings(data, row, target, flags, fifth, program, result)
+    flags, readers, fifth = _candidates(data, row, stage, focus, program)
+    _readings(data, row, target, flags.astype(jnp.uint8), fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
-    pl.store(result.routes.flags, index, flags, mask=offsets < 20)
-    pl.store(result.program.stage_words, index, program.stage_words, mask=offsets < 20)
-    pl.store(result.program.window_words, index, program.window_words, mask=offsets < 20)
+    code = original & jnp.uint32(31)
+    code |= program.stage_words.astype(jnp.uint32) << jnp.uint32(5)
+    code |= program.window_words.astype(jnp.uint32) << jnp.uint32(16)
+    pl.store(result.routes.words, index, flags, mask=offsets < 20)
+    pl.store(result.program.words, index, code, mask=offsets < 20)
     _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
 
 
@@ -318,10 +318,10 @@ def prepare(state, seats, cards):
         return jax.ShapeDtypeStruct(shape + tail, dtype)
 
     pairs = entry((2,), jnp.uint32)
-    short = entry((5, 4), jnp.uint16)
-    program = record_program.PlayProgram(entry((5,), jnp.uint16), None, short, short)
+    words = entry((5, 4), jnp.uint32)
+    program = record_geometry.PackedProgram(entry((5,), jnp.uint16), words)
     outside = entry((20,), jnp.uint32)
-    routes = record_geometry.RouteGeometry(entry((5, 4, 4), jnp.int8), entry((5, 4), jnp.uint8))
+    routes = record_geometry.PackedRoutes(words)
     readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
     projections = record_geometry.ProjectionMasks(*(entry((), jnp.uint32),) * 4)
     output = record_geometry.GroupGeometry(
@@ -334,12 +334,11 @@ def prepare(state, seats, cards):
                           compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
                           name="hsm_index_originals")
     groups, = call(ledger)
-    index = jnp.arange(shape[0])[:, None], seats
-    stages = storage.read_routes(plays).stage_identity_masks[index]
-    requirements = waits.required_masks[index][..., :4]
-    # Candidates decode a single original attempt only when needed.
+    # Whole columns share original waits. A single actor keeps that seat's
+    # unchanged source labels even when another seat has advanced its cursor.
+    requirements = waits.required_masks
+    if seats.shape[1] == 1:
+        requirements = requirements[jnp.arange(shape[0])[:, None], seats]
     slots = jnp.zeros_like(groups.program.lane_words, dtype=jnp.uint32)
-    groups = groups._replace(
-        program=groups.program._replace(stage_identity_masks=stages),
-        routes=groups.routes._replace(wait_masks=requirements, wait_sources=slots))
-    return groups
+    routes = groups.routes._replace(wait_masks=requirements, wait_sources=slots)
+    return groups._replace(routes=routes)
