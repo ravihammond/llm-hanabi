@@ -319,3 +319,42 @@ counts. Subtracting only mapped results can yield a negative difference.
 on average](pallasl39ledclaim2-events.csv) and 367 at peak. At the measured
 cost per event the 1 ms budget is 157 events. All three replays matched
 the original decisions, padding and per-turn digests.
+
+## Limiting responses to relevant original clues
+
+[Shared fixed-slot windows](l39slotsboth.csv) at revision `b493bc08` added
+16.866 ms overall and 17.038 ms on 31 fully active turns. The earlier
+[GPU schedule](l39slots.csv) took 17.308 and 16.418 ms, with only 19 full
+turns before the first game ended. Early padding can change this comparison.
+
+[Job 9572158](l39slotwidth.csv) kept those shared windows and selected only
+groups with a pending response or a possible visible explanation. It checked
+ordinary plays against the complete history. Rejected clues could still
+advance. The original full calculation handled any temporary width overflow.
+All 54,309 live decisions, padded rows and 67 leaves agreed. The pairs
+averaged 16.014–16.083 ms. At **16.047 ms overall**, **16.638 ms over 48 full
+turns** and a peak of 20.393 ms, zero of 58 turns met the 1 ms goal.
+
+[Events](l39slotwidth-events.csv) averaged 3,539 extra per turn, peaking at
+5,143. At the same costs the average, slowest-turn and minimum allowances
+are 221, 242 and 187 events. [Mapped work](l39slotwidth-work.csv) averaged
+3,273 net executions with 55.1 array operations each, 180,442 operations
+and 31.14 billion result elements per turn. At 1 ms the corresponding
+estimates are 11,244 operations or 1.94 billion elements. In the tracked
+response stage, logical elements fell from 4.80 to 1.95 billion per turn
+while events rose from 62 to 91. On turn 40 this stage took 427 microseconds
+versus 863 on the shared fixed-slot draw. These are different deals.
+
+The [shared address map](l39ledindex.csv) took 17.058 ms on the earlier
+supplier baseline. [Split queues](l39wavefront.csv), [direct owners](l39projpin.csv),
+[bank selection](l39ledbank.csv) and [simultaneous matching roots](l39physroots.csv)
+measured 17.529, 17.797, 17.616 and 18.022 ms. Split queues reduced the
+logical results of context preparation but increased its event count.
+
+On the earlier fixed-slot schedule, [one preview](l39ledsingle.csv) and
+[side proof reuse](l39projside.csv) took 17.151 and 16.946 ms.
+[Packed duplicate counts](l39projbits.csv) reached 16.722 ms overall and
+17.061 ms fully active. They removed the four-target by twenty-card by
+twenty-five-identity expansion from that calculation. Combining these
+changes requires another fresh replay. [Forced assignments in CUDA](l39physcudaunits.csv)
+took 0.974 ms overall and 0.996 ms fully active with 43 extra kernels.
