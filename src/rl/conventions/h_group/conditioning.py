@@ -52,8 +52,15 @@ def _literal_pairs(state, authority, clue, original):
     """
     # Every changed frame hides the recipient and one other seat. Public counts
     # remain unchanged, so their already prepared capacities are reusable.
-    del authority
     batch, players, hand = state.hand_card_ids.shape
+    ledger = public_authority.condition_literals(state, clue)
+    if workers.parallel_tiles() and (players, hand) == (5, 4):
+        from . import literal_kernel
+        physical = original.physical
+        condition = (physical.grounded_masks, physical.feasible,
+                     physical.capacities, clue.target)
+        return literal_kernel.prepare(
+            authority, state.hand_card_ids, ledger, condition=condition), ledger
     games = jnp.arange(batch)[:, None]
     seats = jnp.arange(players)[None, :]
     first = jnp.broadcast_to(
@@ -64,7 +71,6 @@ def _literal_pairs(state, authority, clue, original):
     )
     cards = jnp.concatenate((first, second), axis=-1)
     valid = cards >= 0
-    ledger = public_authority.condition_literals(state, clue)
     domains = ledger[games[..., None], jnp.maximum(cards, 0)]
     domains = jnp.where(valid, domains, jnp.uint32(0))
     capacity = original.physical.capacities[games, clue.target[:, None], seats]
@@ -534,6 +540,10 @@ def _foreign_stage(original, current, foreign, imports, counts, changed, number)
     if counts is not None:
         saved += (original.self_sources,)
     donor = knowledge.select_inputs(saved, (number, foreign.games, foreign.columns))
+    if donor[0].shape[-1] == 4:
+        # A general reader can use a compact donor by projecting local slots.
+        slots = jnp.arange(20) % 4
+        donor = jax.tree.map(lambda field: field[:, :, slots], donor)
     if changed is not None:
         own = _slice_queue(current, slice(0, 1))
         donor = _choose_self(changed, own[:3], donor)
@@ -724,6 +734,10 @@ def _match_final(original, queue, words, evidence, simplified, imports):
         Final queued support, evidence, feasibility and simplification decisions.
     """
     # The same final SELF barrier serves both unchanged and changed observers.
+    if workers.parallel_tiles() and words.shape[1:] == (9, 20):
+        from . import semantic_kernel
+        return semantic_kernel.condition(original, queue, words, evidence, simplified, imports)
+
     own_queue, foreign = _slice_queue(queue, slice(0, 1)), _slice_queue(
         queue, slice(1, None)
     )

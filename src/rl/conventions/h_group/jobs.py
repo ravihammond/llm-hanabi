@@ -244,7 +244,7 @@ def _requested_clues(action_ids, legal, possible, topology):
     return requested & possible
 
 
-def _initial_answers(state, authority_state, action_ids, needed, topology, profile):
+def _initial_answers(state, authority_state, action_ids, needed, topology, profile, permitted):
     """Answer original permitted plays before preparing any clue questions.
 
     Args:
@@ -254,6 +254,7 @@ def _initial_answers(state, authority_state, action_ids, needed, topology, profi
         needed: Games requiring Early Game alternative existence.
         topology: Fixed standard hand dimensions.
         profile: Static inspection flag; false keeps the training result narrow.
+        permitted: Optional verdicts for each play in the acting hand.
 
     Returns:
         Empty requested clue fields and any existing play witness or failure.
@@ -261,11 +262,12 @@ def _initial_answers(state, authority_state, action_ids, needed, topology, profi
     # A permitted play settles availability, but requested clues still need
     # their own answers. Neither operation changes the original state.
     batch, hand = action_ids.shape[0], topology.hand_size
-    plays = jnp.broadcast_to(jnp.arange(hand, 2 * hand), (batch, hand))
-    permitted = card_rules.classify_plays(state, authority_state, plays,
-        jnp.broadcast_to(needed[:, None], plays.shape), topology)
-    available = jnp.any(permitted.follows, -1)
-    incomplete = jnp.any(permitted.unresolved | permitted.capacity_overflow, -1)
+    if permitted is None:
+        plays = jnp.broadcast_to(jnp.arange(hand, 2 * hand), (batch, hand))
+        permitted = card_rules.classify_plays(
+            state, authority_state, plays, jnp.broadcast_to(needed[:, None], plays.shape), topology)
+    available = needed & jnp.any(permitted.follows, -1)
+    incomplete = needed & jnp.any(permitted.unresolved | permitted.capacity_overflow, -1)
     empty = jnp.zeros(action_ids.shape, jnp.bool_)
     classification = hsm_types.HSMClassification(empty, empty, empty, empty)
     if profile:
@@ -564,7 +566,7 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
 
 
 def _dispatch_questions(state, authority_state, action_ids, legal, needed, topology,
-                        profile, record_work=False, selected=None):
+                        profile, record_work=False, selected=None, permitted=None):
     """Share actor clue work between requested verdicts and Early Game discards.
 
     Args:
@@ -577,6 +579,7 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
         profile: Static inspection switch with no rich training output arrays.
         record_work: Static switch retaining actual worker queue counts.
         selected: Selected clue jobs on the same original GPU batch, if any.
+        permitted: Optional verdicts for each play in the acting hand.
 
     Returns:
         ActorAnswers with clue classifications [B, A], availability [B], and
@@ -586,7 +589,8 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     # distinct candidate, rather than replicated across requested action slots.
     possible = _legal_clues(state, authority_state, topology)
     requested = _requested_clues(action_ids, legal, possible, topology)
-    initial = _initial_answers(state, authority_state, action_ids, needed, topology, profile)
+    initial = _initial_answers(
+        state, authority_state, action_ids, needed, topology, profile, permitted)
     pending = requested | (possible & (needed & ~initial.available)[:, None])
     active = jnp.any(pending, -1)
     # Actor-only preparation expands each queued game into P owner scopes.
@@ -621,7 +625,7 @@ def _dispatch_questions(state, authority_state, action_ids, legal, needed, topol
     return (result, work) if record_work else result
 
 
-def actor_questions(state, authority_state, action_ids, legal, needed, topology):
+def actor_questions(state, authority_state, action_ids, legal, needed, topology, *, permitted=None):
     """Return requested clue verdicts and one shared alternative-action answer.
 
     Args:
@@ -631,13 +635,14 @@ def actor_questions(state, authority_state, action_ids, legal, needed, topology)
         legal: Separate legality for every caller column.
         needed: Games requiring Early Game alternative existence [B].
         topology: Static standard player and hand geometry.
+        permitted: Optional verdicts for each play in the acting hand.
 
     Returns:
         Narrow ActorAnswers without allocating any diagnostic result arrays.
     """
     # The profile choice is Python-static, never an expensive per-game branch.
     return _dispatch_questions(state, authority_state, action_ids, legal,
-                                needed, topology, False)
+                                needed, topology, False, permitted=permitted)
 
 
 def evaluate_catalogue(state, authority_state, legal_mask, topology):
@@ -657,16 +662,20 @@ def evaluate_catalogue(state, authority_state, legal_mask, topology):
     # from those same rows, so neither a second queue nor another context is used.
     actions = jnp.broadcast_to(jnp.arange(legal_mask.shape[-1]), legal_mask.shape)
     unused = jnp.zeros((actions.shape[0],), jnp.bool_)
-    clues = _dispatch_questions(state, authority_state, actions, legal_mask,
-                                 unused, topology, True)
-    play_facts = card_rules.prepare_plays(state, authority_state, actions, legal_mask, topology)
+    hand = card_rules.acting_hand(state, authority_state)
+    play_facts = card_rules.prepare_plays(
+        state, authority_state, actions, legal_mask, topology, hand=hand)
     plays = card_rules.classify_prepared_plays(state, play_facts)
+    clues = _dispatch_questions(state, authority_state, actions, legal_mask,
+                                 unused, topology, True, permitted=plays)
     minimum = clues.diagnostics.facts[..., action_diagnostics.ACTION_FACT_NAMES.index("minimum_value")]
     available = jnp.any(plays.follows | (clues.clues.follows & minimum), -1)
     failures = plays.unresolved | plays.capacity_overflow
     failures |= clues.clues.unresolved | clues.clues.capacity_overflow
     incomplete = jnp.any(failures, -1) & ~available
-    discard_facts = discard_rules.prepare_discards(state, authority_state, actions, legal_mask, topology)
+    original = discard_rules.actor_facts(state, authority_state, hand=hand)
+    discard_facts = discard_rules.prepare_discards(
+        state, authority_state, actions, legal_mask, topology, facts=original)
     discards = discard_rules.classify_prepared_discards(state, discard_facts, available, incomplete)
     classification = jax.tree.map(lambda a, b, c: a | b | c, plays, discards, clues.clues)
     diagnostics = action_diagnostics.merge(clues.diagnostics,
@@ -677,7 +686,7 @@ def evaluate_catalogue(state, authority_state, legal_mask, topology):
 
 
 def selected_questions(state, authority_state, action_ids, legal, needed, topology,
-                       *, record_work=False, history=None):
+                       *, record_work=False, history=None, permitted=None):
     """Prepare actual clues and the discard questions for the current batch.
 
     Args:
@@ -689,6 +698,7 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
         topology: Static standard game geometry.
         record_work: Static profiler switch retaining actual queue counts.
         history: Optional training evidence in the original batch order.
+        permitted: Optional verdicts for each play in the acting hand.
 
     Returns:
         The selected clue plan, alternative availability, failures and work.
@@ -703,7 +713,7 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
     shared = selected if _parallel_queue(active.size) else None
     actions = jnp.zeros((needed.shape[0], 0), jnp.int32)
     result = _dispatch_questions(state, authority_state, actions,
-        jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work, shared)
+        jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work, shared, permitted)
     if shared is not None:
         answers, plan, work = result
     else:

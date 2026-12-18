@@ -115,7 +115,7 @@ def _solve_frames(domains, valid, capacity):
     return words.reshape((batch, pairs, cards)), feasible.reshape((batch, pairs))
 
 
-def prepare(authority, hand_card_ids, literal_masks, *, prior=None):
+def prepare(authority, hand_card_ids, literal_masks, *, prior=None, previous=None):
     """Prepare exact Grounded identities for all observer/owner hand pairs.
 
     Args:
@@ -123,6 +123,7 @@ def prepare(authority, hand_card_ids, literal_masks, *, prior=None):
         hand_card_ids: Stable-card IDs, or minus one, shaped [batch, players, hand].
         literal_masks: Uint32 public clue words shaped [batch, 50].
         prior: Committed Grounded hands and failure flags for a clue preview.
+        previous: Stable positions and domains from before the current transition.
 
     Returns:
         Grounded words shaped [batch, observer, owner, hand] and feasibility
@@ -130,6 +131,10 @@ def prepare(authority, hand_card_ids, literal_masks, *, prior=None):
     """
     # Symmetric physical frames share answers; convention scopes remain separate.
     _, players, hand_size = hand_card_ids.shape
+    if ((previous is not None or prior is not None) and (players, hand_size) == (5, 4)
+            and workers.parallel_tiles()):
+        from . import literal_kernel
+        return literal_kernel.prepare(authority, hand_card_ids, literal_masks, previous, prior)
     pairs, lookup = _pair_geometry(players)
     inputs = _frame_inputs(authority, hand_card_ids, literal_masks, pairs)
 

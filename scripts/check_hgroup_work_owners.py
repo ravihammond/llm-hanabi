@@ -17,7 +17,20 @@ OWNERS = {
     "matching.support": {
         "literal._solve_frames": 1,
         "knowledge._semantic_scope": 1,
+        "literal_kernel._solve": 1,
+        "semantic_kernel._solve": 1,
     },
+    # Each GPU grid replaces one existing stage. Check the entire chain so
+    # a second grid cannot borrow the first one's count.
+    "literal_kernel._solve": {"literal_kernel._kernel": 1},
+    "literal_kernel._kernel": {"literal_kernel.prepare": 1},
+    "literal_kernel.prepare": {"literal.prepare": 1, "conditioning._literal_pairs": 1},
+    "semantic_kernel._solve": {"semantic_kernel._match": 1},
+    "semantic_kernel._match": {"semantic_kernel._kernel": 1},
+    "semantic_kernel._kernel": {"semantic_kernel._run": 1},
+    "semantic_kernel._run": {"semantic_kernel.apply": 2, "semantic_kernel.condition": 2},
+    "semantic_kernel.apply": {"knowledge._semantic_jobs": 1},
+    "semantic_kernel.condition": {"conditioning._match_final": 1},
     "matching.required": {"knowledge._cohort_scope": 1},
     "literal._solve_frames": {
         "literal.prepare": 1,
@@ -70,6 +83,26 @@ OWNERS = {
 # Keep the complete calls tied to their owner so an unchanged sibling cannot
 # conceal a larger queue in another function.
 GEOMETRY = {
+    ("literal_kernel.py", "prepare"): (
+        "pairs, _ = literal._pair_geometry(5)",
+        "pl.pallas_call(_kernel, out_shape=outputs, grid=(15, batch), "
+        "name='hsm_literal_pairs', compiler_params=plgpu.TritonCompilerParams("
+        "num_warps=1, num_stages=1))",
+    ),
+    ("literal_kernel.py", "_solve"): (
+        "untouched = (target[game] != first) & (target[game] != second)",
+        "stable = untouched | (~missing & ~changed)",
+        "jax.lax.cond(stable, lambda: matching.SupportResult(saved, feasible), "
+        "lambda: matching.support(allowed, valid, copies, inline=True))",
+    ),
+    ("semantic_kernel.py", "_run"): (
+        "columns = data.observers.size",
+        "fanout = 4 if data.frozen is None else 8",
+        "pl.pallas_call(_kernel, out_shape=tuple(output), "
+        "grid=(columns if own is None else columns * fanout,), "
+        "name='hsm_match_self' if own is None else 'hsm_match_foreign', "
+        "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
     ("knowledge.py", None): (
         "width = 128 // (topology.num_players ** 2)",
         "prefix = shape[:-1]",

@@ -142,13 +142,14 @@ def capture(context, giver):
         context.feasible, context.simplified)
 
 
-def _restore(snapshot, data, giver):
+def _restore(snapshot, data, giver, compact=False):
     """Restore only the original inputs consumed by unchanged clue previews.
 
     Args:
         snapshot: Previous full preparation aligned with the games and giver.
         data: Records, physical frames, unary facts, inputs, geometry and seats.
         giver: Same next physical seats used during capture.
+        compact: Whether SELF readers accept original four-slot hands.
 
     Returns:
         Candidate input context for the full observer set.
@@ -173,6 +174,8 @@ def _restore(snapshot, data, giver):
         """Restore the round axis and original SELF card positions."""
         # Foreign imports consume only the concealed observer's own slots.
         current = jnp.moveaxis(field, 2, 0)
+        if compact:
+            return current
         shape = (current.shape[0], batch, players, players * hand) + field.shape[4:]
         return jnp.zeros(shape, field.dtype).at[stages].set(current)
 
@@ -189,6 +192,27 @@ def _restore(snapshot, data, giver):
         proof.at[concealed].set(hidden.dependencies),
         jax.tree.map(restore_source, hidden.sources), *history, counts,
         snapshot.feasible, observers, snapshot.simplified, geometry)
+
+
+def _compact_stages(context):
+    """Keep only the four original cards consumed by each SELF donor.
+
+    Args:
+        context: A complete donor context after processing the response.
+
+    Returns:
+        The same context with SELF stages indexed by hand slot.
+    """
+    # Every foreign import reads the observer's own hand. Keep these four
+    # positions in their existing order and leave final scope facts intact.
+    observers = context.observer_ids
+    games, columns = jnp.indices(observers.shape)
+    positions = observers[..., None] * 4 + jnp.arange(4)
+    index = slice(None), games[..., None], columns[..., None], positions
+    return context._replace(
+        self_support=context.self_support[index],
+        self_dependencies=context.self_dependencies[index],
+        self_sources=jax.tree.map(lambda value: value[index], context.self_sources))
 
 
 def _merge(current, indices, updated):
@@ -282,11 +306,12 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
         changed |= failed[:, None]
         affected |= jnp.any(changed, -1)
     width = prospective.projection_width(affected.size)
+    compact = project is not None and knowledge.packed_rounds(state.clues, data[4])
 
     def sparse():
         """Patch all affected games together at the sparse projection width."""
         # Unchanged hands only need the saved slices and current counts.
-        current = _restore(snapshot, data, giver)
+        current = _restore(snapshot, data, giver, compact)
 
         def repair():
             """Derive once, then return both results to their physical games."""
@@ -300,7 +325,7 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
                 updates = _project(inputs[0], fresh, changed[source], project)
                 ready = jax.tree.map(
                     lambda old, new: old.at[games].set(new, mode="drop"), original, updates)
-            return _merge(current, games, fresh), ready
+            return _merge(current, games, _compact_stages(fresh) if compact else fresh), ready
 
         return jax.lax.cond(jnp.any(affected), repair, lambda: (current, original))
 
@@ -313,7 +338,7 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
             ready = jax.lax.cond(jnp.any(changed),
                                  lambda: _project(state, context, changed, project),
                                  lambda: original)
-        return context, ready
+        return (_compact_stages(context) if compact else context), ready
 
     context, ready = jax.lax.cond(affected.sum() <= width, sparse, full)
     if project is None:

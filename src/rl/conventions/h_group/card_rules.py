@@ -85,7 +85,41 @@ def remaining_copies(authority: object) -> jax.Array:
     return jnp.asarray([3, 2, 2, 2, 1] * 5) - discarded.astype(jnp.int32) - played
 
 
-def _play_permissions(state, authority, games, actors, slots, active):
+class ActingHand(NamedTuple):
+    """Share each observer's decisions for the current actor's hand."""
+
+    cards: jax.Array
+    positive: jax.Array
+    decisions: receiver_decisions.DecisionFacts
+
+
+def acting_hand(state, authority, *, own_only=False):
+    """Read the acting hand once for all play and discard questions.
+
+    Args:
+        state: Prepared knowledge and positive clues before the action.
+        authority: Public board and current actor.
+        own_only: Whether only the actor will use the decisions.
+
+    Returns:
+        Original card IDs, positive clue flags and observer decisions.
+    """
+    # Other observers can disagree over which discard ends Early Game.
+    # A play itself uses only the acting observer's row.
+    games = jnp.arange(state.hand_card_ids.shape[0])
+    actors = jnp.argmax(authority.cur_player_idx, axis=-1)
+    observers = actors[:, None] if own_only else jnp.arange(state.early_game.shape[1])
+    index = games[:, None], observers, actors[:, None]
+    knowledge = jax.tree.map(lambda value: value[index], state.ready)
+    cards = state.hand_card_ids[games, actors]
+    positive = state.literal_positive[games[:, None], jnp.maximum(cards, 0)] & (cards >= 0)
+    decisions = receiver_decisions.current(
+        knowledge, dead_mask(authority), playable_mask(authority),
+        remaining_copies(authority), clued=positive[:, None])
+    return ActingHand(cards, positive, decisions)
+
+
+def _play_permissions(state, authority, games, actors, slots, active, hand):
     """Combine ordinary knowledge with each card's original response permissions.
 
     Args:
@@ -95,17 +129,16 @@ def _play_permissions(state, authority, games, actors, slots, active):
         actors: Broadcast acting seats [B, 1].
         slots: Requested original hand slots [B, A].
         active: Publicly legal occupied play requests [B, A].
+        hand: Optional shared decisions about the original acting hand.
 
     Returns:
         Permission, violation, and supported identity words for each request.
     """
     # Good Touch can justify a play while duplicated identity alternatives remain.
-    own = jax.tree.map(lambda value: value[games[:, 0], actors[:, 0], actors[:, 0]], state.ready)
-    cards = state.hand_card_ids[games[:, 0], actors[:, 0]]
-    clued = state.literal_positive[games, jnp.maximum(cards, 0)] & (cards >= 0)
-    decisions = receiver_decisions.current(
-        own, dead_mask(authority), playable_mask(authority), remaining_copies(authority),
-        clued=clued)
+    if hand is None:
+        hand = acting_hand(state, authority, own_only=True)
+    readers = 0 if hand.decisions.support_masks.shape[1] == 1 else actors[:, 0]
+    decisions = jax.tree.map(lambda value: value[games[:, 0], readers], hand.decisions)
     support = decisions.support_masks[games, slots]
     good = decisions.good_touch_masks[games, slots]
     ready = decisions.ready_masks[games, slots]
@@ -137,7 +170,7 @@ def _play_permissions(state, authority, games, actors, slots, active):
                      focus_alternative, uncertain)
 
 
-def prepare_plays(state, authority, action_ids, legal_mask, topology):
+def prepare_plays(state, authority, action_ids, legal_mask, topology, *, hand=None):
     """Prepare original play reasons once for classification and inspection.
 
     Args:
@@ -146,6 +179,7 @@ def prepare_plays(state, authority, action_ids, legal_mask, topology):
         action_ids: Requested canonical actions [B, A].
         legal_mask: Independent authority legality [B, A].
         topology: Fixed standard hand dimensions.
+        hand: Optional shared decisions about the original acting hand.
 
     Returns:
         Shared PlayFacts with legal activity and independent rule reasons.
@@ -159,7 +193,7 @@ def prepare_plays(state, authority, action_ids, legal_mask, topology):
                & (action_ids < 2 * topology.hand_size))
     active = (legal_mask.astype(jnp.bool_) & is_play & occupied
               & ~authority.terminal[:, None].astype(jnp.bool_))
-    return _play_permissions(state, authority, games, actors, slots, active)
+    return _play_permissions(state, authority, games, actors, slots, active, hand)
 
 
 def classify_prepared_plays(state, facts):

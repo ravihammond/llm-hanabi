@@ -27,33 +27,61 @@ def _initial_ground(authority_state, hand_card_ids, literal_masks):
     return physical.grounded_masks, jnp.any(~physical.feasible, axis=-1)
 
 
-def _card_judgements(state, authority_state, action_ids, legal, available,
-                     incomplete, topology):
-    """Apply original card rules using a shared alternative-action answer.
+def _card_inputs(state, authority_state, action_ids, legal, topology):
+    """Read every acting card once for selected plays and discard alternatives.
 
     Args:
         state: Original prepared tracker state.
         authority_state: Original public authority.
         action_ids: Canonical requested actions [B, A].
-        legal: Original authority legality [B, A].
-        available: Games with a proved permitted alternative [B].
-        incomplete: Games whose alternative question remains unresolved [B].
+        legal: Authority legality for each request.
         topology: Static game dimensions.
 
     Returns:
-        Requested card classifications without building diagnostic reports.
+        Verdicts for all plays, discard observations and requested discards.
     """
-    # Plays and discards consume the same original facts. Their caller supplies
-    # the one existence answer shared by every requested Early Game discard.
-    plays = card_rules.classify_plays(
-        state, authority_state, action_ids, legal, topology)
-    discards = discard_rules.classify_discards(
-        state, authority_state, action_ids, legal, available, incomplete, topology)
-    return jax.tree.map(jnp.logical_or, plays, discards)
+    # A legal play that counts as a discard alternative has the same judgement
+    # when the player actually chooses it. Keep one answer for each occupied slot.
+    hand = card_rules.acting_hand(state, authority_state)
+    size = topology.hand_size
+    actions = jnp.broadcast_to(jnp.arange(size, 2 * size), hand.cards.shape)
+    play_facts = card_rules.prepare_plays(
+        state, authority_state, actions, jnp.ones_like(actions, bool), topology, hand=hand)
+    plays = card_rules.classify_prepared_plays(state, play_facts)
+    original = discard_rules.actor_facts(state, authority_state, hand=hand)
+    discards = discard_rules.prepare_discards(
+        state, authority_state, action_ids, legal, topology, facts=original)
+    return plays, original, discards
+
+
+def _card_judgements(state, plays, discards, action_ids, legal, available, incomplete):
+    """Apply authority legality to the corresponding original hand answers.
+
+    Args:
+        state: Original prepared tracker state.
+        plays: Play verdicts in physical hand order.
+        discards: Original discard facts in requested action order.
+        action_ids: Requested canonical actions [B, A].
+        legal: Authority legality for each request.
+        available: Games with a proved permitted alternative [B].
+        incomplete: Games whose alternative question remains unresolved [B].
+
+    Returns:
+        Requested card classifications without allocating diagnostic reports.
+    """
+    # Play lookups share the same hand even when requests repeat or arrive
+    # out of order. The clipped slot stays invisible for every other action.
+    size = plays.follows.shape[1]
+    games = jnp.arange(action_ids.shape[0])[:, None]
+    slots = jnp.clip(action_ids - size, 0, size - 1)
+    active = legal.astype(bool) & (action_ids >= size) & (action_ids < 2 * size)
+    discarded = discard_rules.classify_prepared_discards(state, discards, available, incomplete)
+    return jax.tree.map(lambda play, discard: (active & play[games, slots]) | discard,
+                        plays, discarded)
 
 
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
-                      plan, verdict, topology, *, history=None):
+                      plan, verdict, topology, *, original, history=None):
     """Apply the frozen verdict before preparing the next boundary once.
 
     Args:
@@ -66,6 +94,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         plan: Incoming clue records prepared before public learning.
         verdict: Frozen original action classification.
         topology: Fixed standard game dimensions.
+        original: Original hand discard facts for every observer.
         history: Optional training evidence to replace at this boundary.
 
     Returns:
@@ -73,7 +102,8 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
-    early_game = discard_rules.end_early_game(state, before, action_ids, legal, topology)
+    early_game = discard_rules.end_early_game(
+        state, before, action_ids, legal, topology, facts=original)
     retired = lifecycle.advance_public_duties(
         state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
         response_complete=~(verdict.capacity_overflow | verdict.unresolved))
@@ -82,12 +112,17 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
     # Reset lanes have their new cards and an empty bank before any donor is
     # saved. A real play, discard or clue also replaces all earlier donors.
-    result = knowledge.prepare_ready(advanced, after, topology, capture=history is not None)
+    active = legal & ~before.terminal
+    active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
+    previous = None
+    if storage.packed(state.clues):
+        reusable = active & ~state.unresolved & ~reset_mask
+        previous = state.hand_card_ids, state.ready.grounded_masks, reusable, actual_clue
+    result = knowledge.prepare_ready(
+        advanced, after, topology, capture=history is not None, previous=previous)
     if history is not None:
         result, history = result
     next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)
-    active = legal & ~before.terminal
-    active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
     # Inactive lanes retain their original records; explicit resets still apply.
     committed = active | reset_mask
     # Every original clue write is already gated by a legal clue, response,
@@ -126,18 +161,18 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
         The public update, optionally paired with training donors or work counts.
     """
     # The original verdict is frozen before any revealed identity is learned.
-    needed = jnp.any(discard_rules.needs_alternatives(
-        state, before, action_ids[:, None], legal[:, None], topology), -1)
+    actions, legality = action_ids[:, None], legal[:, None]
+    plays, original, discards = _card_inputs(state, before, actions, legality, topology)
+    needed = jnp.any(discards.active & discards.early, -1)
     plan, available, incomplete, work = jobs.selected_questions(
         state, before, action_ids, legal, needed, topology,
-        record_work=record_work, history=history)
-    cards = _card_judgements(state, before, action_ids[:, None], legal[:, None],
-                              available, incomplete, topology)
+        record_work=record_work, history=history, permitted=plays)
+    cards = _card_judgements(state, plays, discards, actions, legality, available, incomplete)
     verdict = jax.tree.map(lambda card, clue: card[:, 0] | clue,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
                                  reset_mask, plan, verdict, topology,
-                                 history=history)
+                                 original=original, history=history)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
         work = work_counts.combine(work, boundary)
@@ -209,13 +244,13 @@ class HSM:
         """
         # Requested clues and Early Game alternatives borrow one actor context.
         # Duplicate requests share their calculation, preserving caller order.
-        needed = jnp.any(discard_rules.needs_alternatives(
-            state, authority_state, action_ids, legal_mask, self.topology), -1)
+        plays, _, discards = _card_inputs(
+            state, authority_state, action_ids, legal_mask, self.topology)
+        needed = jnp.any(discards.active & discards.early, -1)
         answers = jobs.actor_questions(
-            state, authority_state, action_ids, legal_mask, needed, self.topology)
+            state, authority_state, action_ids, legal_mask, needed, self.topology, permitted=plays)
         cards = _card_judgements(
-            state, authority_state, action_ids, legal_mask, answers.available,
-            answers.incomplete, self.topology)
+            state, plays, discards, action_ids, legal_mask, answers.available, answers.incomplete)
         return jax.tree.map(jnp.logical_or, cards, answers.clues)
 
     def step_selected(self, state, authority_before, authority_after,

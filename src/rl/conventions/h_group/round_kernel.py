@@ -532,7 +532,7 @@ def _packet(source, prefix, present):
     # A rejected packet has no competing identity. The original dependency
     # and reader words remain separate for any accepted packet.
     cards, _ = _coordinates()
-    key = (*prefix, cards)
+    key = (*prefix, cards % source.masks.shape[-1])
     return suppliers._Packet(
         jnp.where(present, source.masks[key], 0),
         source.dependencies[(*key, 0)], source.dependencies[(*key, 1)],
@@ -556,7 +556,9 @@ def _read_donor(source, counts, number, donor, owned, withdrawn):
     """
     # Keep count and original evidence distinct even when their masks agree.
     cards, _ = _coordinates()
-    key = number, donor, cards
+    # A frozen hand retains only the owner-local slots. Fresh deductions
+    # still carry every physical position until they publish their result.
+    key = number, donor, cards % source.words.shape[-1]
     established = (source.sources.established[key] != 0) & owned
     packet = _packet(source.sources, (number, donor), established)
     ordinary = suppliers._empty((32,))._replace(
@@ -582,8 +584,8 @@ def _donor(inputs, row, number):
     if inputs.counts is None:
         # An actor-only question reads its four saved stages and publishes
         # no new cross-owner certificate. Its original observer remains fixed.
-        key = number, row, cards
         stages = inputs.stages
+        key = number, row, cards % stages.words.shape[-1]
         empty = suppliers._empty((32,))
         current = (stages.words[key], stages.proof[(*key, 0)], stages.proof[(*key, 1)],
                    empty, empty)

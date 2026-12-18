@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import card_rules, hsm_types, receiver_decisions
+from . import card_rules, hsm_types
 
 
 class DiscardFacts(NamedTuple):
@@ -45,29 +45,23 @@ def _contained(words, allowed):
     return (words != 0) & ((words & ~allowed) == 0)
 
 
-def actor_facts(state, authority):
+def actor_facts(state, authority, *, hand=None):
     """Prepare all observers' discard facts about the original acting hand.
 
     Args:
         state: Original stable-card ledger and cached card knowledge.
         authority: Public board and current actor, before any action.
+        hand: Optional shared decisions from the acting hand.
 
     Returns:
         Compact facts with game, observer and acting-hand axes.
     """
     # Every observer shares the same literal Chop but may disagree about whether
     # it is expendable. That difference controls their own Early Game lifetime.
-    games = jnp.arange(state.hand_card_ids.shape[0])
-    actors = jnp.argmax(authority.cur_player_idx, axis=-1)
-    observers = jnp.arange(state.early_game.shape[1])
-    cards = state.hand_card_ids[games, actors]
+    if hand is None:
+        hand = card_rules.acting_hand(state, authority)
+    cards, positive, decisions = hand
     occupied = cards >= 0
-    positive = state.literal_positive[games[:, None], jnp.maximum(cards, 0)] & occupied
-    acting = jax.tree.map(lambda value: value[games[:, None], observers, actors[:, None]],
-                          state.ready)
-    decisions = receiver_decisions.current(
-        acting, card_rules.dead_mask(authority), card_rules.playable_mask(authority),
-        card_rules.remaining_copies(authority), clued=positive[:, None])
     support = decisions.support_masks
     slots = jnp.arange(cards.shape[-1])
     first = jnp.min(jnp.where(occupied & ~positive, slots, cards.shape[-1]), axis=-1)
@@ -127,7 +121,7 @@ def needs_alternatives(state, authority, action_ids, legal, topology):
             & ~facts.known[games, actors, slots])
 
 
-def prepare_discards(state, authority, action_ids, legal, topology):
+def prepare_discards(state, authority, action_ids, legal, topology, *, facts=None):
     """Prepare original discard reasons once for either result consumer.
 
     Args:
@@ -136,12 +130,14 @@ def prepare_discards(state, authority, action_ids, legal, topology):
         action_ids: Requested canonical IDs [B, A].
         legal: Independent authority legality for those requests.
         topology: Static hand dimensions.
+        facts: Optional original discard facts for every observer.
 
     Returns:
         Shared discard facts before applying alternative-action existence.
     """
     # Original owner knowledge and literal Chop supply ordinary discard reasons.
-    facts = actor_facts(state, authority)
+    if facts is None:
+        facts = actor_facts(state, authority)
     games = jnp.arange(action_ids.shape[0])[:, None]
     actors = jnp.argmax(authority.cur_player_idx, axis=-1)[:, None]
     slots = jnp.clip(action_ids, 0, topology.hand_size - 1)
@@ -200,7 +196,7 @@ def classify_discards(state, authority, action_ids, legal, available,
     return classify_prepared_discards(state, facts, available, incomplete)
 
 
-def end_early_game(state, authority, action_ids, legal, topology):
+def end_early_game(state, authority, action_ids, legal, topology, *, facts=None):
     """End each observer's Early Game after a real nonexpendable Chop discard.
 
     Args:
@@ -209,13 +205,15 @@ def end_early_game(state, authority, action_ids, legal, topology):
         action_ids: Selected canonical IDs [B].
         legal: Authority legality [B].
         topology: Static hand dimensions.
+        facts: Optional original discard facts for every observer.
 
     Returns:
         Observer-specific next phase flags [B, O].
     """
     # Compliance does not gate this public transition. Read expendability before
     # the reveal, because the revealed identity cannot explain the old decision.
-    facts = actor_facts(state, authority)
+    if facts is None:
+        facts = actor_facts(state, authority)
     games = jnp.arange(action_ids.shape[0])
     slots = jnp.clip(action_ids, 0, topology.hand_size - 1)
     active = _active(authority, action_ids[:, None], legal[:, None],

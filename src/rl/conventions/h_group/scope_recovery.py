@@ -160,6 +160,11 @@ def repair(context, failures):
     games, columns = jnp.indices(context.observer_ids.shape)
     own = (games, columns, context.observer_ids)
     self_mask = simplified[own]
+    ground = context.inputs.ground[own]
+    if context.self_support.shape[-1] == 4:
+        # Compact training snapshots keep exactly the four concealed slots.
+        positions = context.observer_ids[..., None] * 4 + jnp.arange(4)
+        ground = jnp.take_along_axis(ground, positions, axis=-1)
 
     # Keep immutable raw premises for reconsideration on a later boundary.
     # Current readers receive Grounded plus empty semantic evidence as a unit.
@@ -169,7 +174,7 @@ def repair(context, failures):
         dependencies=clear(context.dependencies, simplified),
         sources=clear_sources(context.sources, simplified),
         self_support=jnp.where(self_mask[None, ..., None],
-                               context.inputs.ground[own][None], context.self_support),
+                               ground[None], context.self_support),
         self_dependencies=clear(context.self_dependencies, self_mask[None]),
         self_sources=clear_sources(context.self_sources, self_mask[None]),
         self_count_sources=clear_sources(context.self_count_sources, self_mask),

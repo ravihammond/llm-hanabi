@@ -815,6 +815,11 @@ def _semantic_jobs(support, proof, inputs, observer_ids, simplified, physical, i
         Support, dependencies, feasibility and simplifications after matching.
     """
     # This final barrier uses exactly P graphs per observer, without re-solving.
+    if workers.parallel_tiles() and support.shape[1:] == (5, 5, 20):
+        from . import semantic_kernel
+        return semantic_kernel.apply(support, proof, inputs, observer_ids,
+                                     simplified, physical, imports)
+
     players = support.shape[2]
     own_index, foreign = scope_indices(observer_ids, players)
     indices, valid = _semantic_geometry(support.shape, inputs.hidden, observer_ids)
@@ -1068,7 +1073,7 @@ def _actor_pairs(physical, authority, topology, actor_mask):
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology", "project_pass"), inline=False)
 def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None,
-                    changes=None, history=None, project_pass=None):
+                    changes=None, history=None, project_pass=None, previous=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -1081,6 +1086,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         changes: Observer changes and requested games for committed previews.
         history: Previous training donors for shared full-observer previews.
         project_pass: Optional projection for changed permissions at the scope width.
+        previous: Optional stable cards and grounded bounds before the last event.
 
     Returns:
         Shared scopes with all four original SELF stages. When project_pass
@@ -1092,7 +1098,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
             jnp.arange(topology.num_players), state.hand_card_ids.shape[:2])
         prior = None if changes is None else (state.ready.grounded_masks, state.unresolved)
         physical = literal.prepare(
-            authority, state.hand_card_ids, state.literal_masks, prior=prior)
+            authority, state.hand_card_ids, state.literal_masks, prior=prior, previous=previous)
         physical = _actor_pairs(physical, authority, topology, actor_mask)
     else:
         if observer_ids.shape[1] != 1:
@@ -1559,7 +1565,7 @@ def project_ready(context, bank, topology):
     return KnowledgeResult(facts, failed)
 
 
-def prepare_ready(state, authority, topology, *, capture=False):
+def prepare_ready(state, authority, topology, *, capture=False, previous=None):
     """Prepare and project the next complete ready boundary exactly once.
 
     Args:
@@ -1567,6 +1573,7 @@ def prepare_ready(state, authority, topology, *, capture=False):
         authority: Matching batched physical authority.
         topology: Static standard player and hand dimensions.
         capture: Whether the training loop will consume next-turn donor inputs.
+        previous: Optional stable cards and grounded bounds before the last event.
 
     Returns:
         Ready facts and failure flags, optionally paired with preview donors.
@@ -1574,20 +1581,21 @@ def prepare_ready(state, authority, topology, *, capture=False):
 
     # Each game expands into P squared observer-owner scopes. Gather a bounded
     # game tile before that expansion, then retain only its compact card facts.
-    def prepare_tile(current, physical):
+    def prepare_tile(current, physical, prior):
         """Prepare every observer in one tile after its real public event.
 
         Args:
             current: Original tracker states for this bounded game tile.
             physical: Corresponding physical authorities after the selected
                 events.
+            prior: Grounded bounds for these same games before the event.
 
         Returns:
             Ready facts, inference-failure flags and any requested donor inputs.
         """
         # Four SELF/foreign rounds and original group order stay inside the
         # unchanged producer; neighboring games never exchange evidence.
-        context = prepare_context(current, physical, topology)
+        context = prepare_context(current, physical, topology, previous=prior)
         projected = project_ready(context, current.clues, topology)
         if not capture:
             return projected
@@ -1595,4 +1603,4 @@ def prepare_ready(state, authority, topology, *, capture=False):
         return projected, preview_history.capture(context, giver)
 
     width = 128 // (topology.num_players**2)
-    return workers.map_batches(prepare_tile, state, authority, width=width)
+    return workers.map_batches(prepare_tile, state, authority, previous, width=width)

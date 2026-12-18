@@ -399,13 +399,14 @@ def _graph(domains, valid, capacity, cards):
     return bits, allowed, *answer
 
 
-def support(domains, valid, capacity):
+def support(domains, valid, capacity, *, inline=False):
     """Return all physical identity possibilities from one shared matching.
 
     Args:
         domains: Uint32 identity words for N fixed card slots, shaped [N].
         valid: Occupied-slot flags, shaped [N].
-        capacity: Int32 available-copy counts, shaped [25].
+        capacity: Available copies for 25 identities, padded inside a warp.
+        inline: Whether a caller already owns the GPU program for this frame.
 
     Returns:
         Supported uint32 words and an explicit scalar feasibility flag. Padding
@@ -422,7 +423,7 @@ def support(domains, valid, capacity):
         masks = _reduction(bits.size)(jnp.where(supported, bits[None, :], 0), axis=1)
         return SupportResult(jnp.where(feasible, allowed & masks, 0), feasible)
 
-    if workers.parallel_tiles() and cards in (4, 8):
+    if not inline and workers.parallel_tiles() and cards in (4, 8):
         from . import matching_kernel
         output = SupportResult(jax.ShapeDtypeStruct((cards,), jnp.uint32),
                                jax.ShapeDtypeStruct((), jnp.bool_))
