@@ -54,7 +54,13 @@ class HGroupTrainingState:
                 history = preview_history.empty(batch, players, hand)
                 # Only standard games obey the bound on the private clue ledger.
                 if players == 5 and authority.info_tokens.shape[-1] <= 8:
+                    from . import index_kernel, record_geometry
+
+                    # Pair the initial committed bank with its own empty index.
                     tracker = storage.trim(tracker)
+                    seats = jnp.broadcast_to(jnp.arange(5), (batch, 5))
+                    geometry = record_geometry.prepare(tracker, seats)
+                    history = history._replace(indexed=index_kernel.snapshot(geometry))
                     return _PackedTrainingState(authority, Carry.pack(tracker, history))
         return cls(authority, tracker, history)
 

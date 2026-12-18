@@ -19,6 +19,16 @@ class PreparedClues(NamedTuple):
     original_ready: hsm_types.ReadyFacts
 
 
+def _response_changes(state, passed):
+    """Identify the original clues affected by the hypothetical silence."""
+    # A pass can change only the life of a reading or its response cursor.
+    before = state.clues.play_routes
+    after = passed.clues.play_routes
+    retired = jnp.any(before.alive != after.alive, axis=-1)
+    advanced = jnp.any(before.cursor != after.cursor, axis=(-2, -1))
+    return retired | advanced
+
+
 def changed_observers(state, passed, failed):
     """Identify observers whose previous projection needs another calculation.
 
@@ -32,10 +42,7 @@ def changed_observers(state, passed, failed):
     """
     # A clue pass can retire a reading or move its cursor. Other observers
     # keep the same cards, evidence and public facts as the committed boundary.
-    before = state.clues.play_routes
-    after = passed.clues.play_routes
-    changed = jnp.any(before.alive != after.alive, axis=(2, 3))
-    changed |= jnp.any(before.cursor != after.cursor, axis=(2, 3, 4))
+    changed = jnp.any(_response_changes(state, passed), axis=-1)
     return changed | (state.unresolved | failed)[:, None]
 
 
@@ -166,8 +173,11 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
     passed = lifecycle.pass_clue_response(state, authority, active, topology)
     # Only shared training queues start at a fully committed boundary.
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
-    changed = changed_observers(state, passed, state.unresolved) if reuse else None
-    requested = (changed, active) if reuse else None
+    requested = None
+    if reuse:
+        dirty = _response_changes(state, passed)
+        changed = jnp.any(dirty, axis=-1) | state.unresolved[:, None]
+        requested = (changed, active, dirty) if history is not None else (changed, active)
 
     def project(current, bank):
         """Project only those games with a pending response to refresh."""

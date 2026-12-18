@@ -758,6 +758,14 @@ def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
         words = storage.progress(original.stage_identity_masks[stage], membership,
                                  done, finished, cards)
         fields = alive, cursor, words, retired, saved, protected
+        if len(outputs) > len(fields):
+            # Compare progress in its producing warp. Later indexing never
+            # needs a second read of all the old and new response operands.
+            changed = (alive != original.alive[key]) | (retired != original.retired[key])
+            changed |= (saved != bank.save.alive[key]) | (protected != bank.save.retired[key])
+            stage_changed = (cursor != original.cursor[stage]) | (
+                words != original.stage_identity_masks[stage])
+            fields += (changed | _any(stage_changed, 2),)
     else:
         fields = alive, cursor, done, cards, membership, retired, finished, saved, protected
     dest = game, observer, offsets // 5, offsets % 5
@@ -841,7 +849,7 @@ def _evidence(state, before, lookup, actor):
                      visible(paired), readers)
 
 
-def advance(state, before, lookup, events, trusted, complete, departed, dead):
+def advance(state, before, lookup, events, trusted, complete, departed, dead, *, track=False):
     """Resolve each actor certificate and commit all observer changes together.
 
     Args:
@@ -853,9 +861,10 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
         complete: Operationally resolved actual actions.
         departed: Whether an original card left the current hand.
         dead: Public identities permanently unusable after this action.
+        track: Whether the compact training history needs a changed-lane mask.
 
     Returns:
-        Updated original tracker with observer progress and public retirement.
+        Updated tracker and optional changed-lane flags for the compact index.
     """
     # The actor produces just one four-field certificate before every observer
     # independently resolves its retained alternatives for this public move.
@@ -885,6 +894,8 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
         fields = (play.alive, play.cursor, play.stage_identity_masks,
                   play.retired, save.alive, save.retired)
     outputs = tuple(_shape(field) for field in fields)
+    if track:
+        outputs += (_shape(play.alive),)
     grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
     run = pl.pallas_call(
         _commit, out_shape=outputs, grid=grid, name="hsm_commit_response",
@@ -892,7 +903,7 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
     decisions = (trusted, jnp.broadcast_to(complete, batch), departed, dead)
     result = run(bank, lookup, events, state.ready.simplified, decisions, votes)
     if play.stage_roles is None:
-        alive, cursor, words, retired, saved, protected = result
+        alive, cursor, words, retired, saved, protected = result[:6]
         play = play.replace(alive=alive, cursor=cursor, stage_identity_masks=words,
                             retired=retired)
     else:
@@ -900,4 +911,5 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
         play = play.replace(alive=alive, cursor=cursor, done=done, fulfilled_by=cards,
                             candidate_enabled=enabled, retired=retired, stage_retired=finished)
     save = save.replace(alive=saved, retired=protected)
-    return state.replace(clues=history.replace(play_routes=play, save_routes=save))
+    updated = state.replace(clues=history.replace(play_routes=play, save_routes=save))
+    return (updated, result[-1]) if track else updated

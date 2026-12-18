@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+from flax import struct
 import jax
 import jax.numpy as jnp
 
@@ -13,6 +14,84 @@ FOCUS_FALLBACK_FLAG = 1 << 7
 # Five six-bit schedules leave two flags for the original SELF response walk.
 FINESSE_BLOCKER = 1 << 30
 VISIBLE_FINESSE = 1 << 31
+
+
+@struct.dataclass
+class OriginalPositions:
+    """Resolve a candidate position on demand within the same physical hand."""
+
+    candidates: jax.Array
+    lookup: jax.Array
+
+    @property
+    def shape(self):
+        """Expose the four-card hand window to the existing reader selection."""
+        # All five original IDs remain stored on the same physical record.
+        return self.candidates.shape + (4,)
+
+    def __getitem__(self, key):
+        """Read one requested position or the complete original group."""
+        # Generic scope readers select whole groups. The GPU only selects
+        # single attempts from groups it has proved can still contribute.
+        if len(key) == 6:
+            label = storage._candidate(self.candidates[key[:-1]], key[-1])
+        else:
+            label = storage._candidate(self.candidates[key][..., None], jnp.arange(4))
+        card = jnp.maximum(label.astype(jnp.int32), 0)
+        position = self.lookup[key[0], card].astype(jnp.int32)
+        return jnp.maximum(position - 1, 0).astype(jnp.int8)
+
+
+@struct.dataclass
+class OriginalSuppliers:
+    """Resolve historical outside sources only for a pending Prompt."""
+
+    evidence: jax.Array
+    lookup: jax.Array
+    focus: jax.Array
+
+    def __getitem__(self, key):
+        """Restore the original independent predecessor and current position."""
+        from . import index_kernel
+
+        # Each original belongs to its physical game and is still filtered
+        # against that exact focus before the owner applies fresh evidence.
+        if len(key) == 4:
+            low = self.evidence[(*key, 0)]
+            high = self.evidence[(*key, 1)]
+            focus = self.focus[key[:3]]
+        else:
+            packet = self.evidence[key]
+            low, high = packet[..., 0], packet[..., 1]
+            focus = self.focus[key][..., None]
+        card, masks, high = storage.read_source(high)
+        dependent = (low & index_kernel._bits(focus, 0)) | (high & index_kernel._bits(focus, 1))
+        position = self.lookup[key[0], jnp.maximum(card, 0)].astype(jnp.int32)
+        return prompt_waits.pack_source(card, position, focus, dependent != 0, masks)
+
+
+def original_field(value):
+    """Keep original supplier addresses together during group selection."""
+    # Each supplier consults a game-only lookup shared by every observer.
+    return isinstance(value, (OriginalPositions, OriginalSuppliers))
+
+
+@struct.dataclass
+class OriginalProgram:
+    """Expose one compact program word directly from a retained prerequisite."""
+
+    labels: jax.Array
+    cursor: jax.Array
+
+    def __getitem__(self, key):
+        """Pack the original label and flags where the owner needs them."""
+        # Preserve the low fourteen role and identity bits unchanged. Move
+        # only the answer flags and the enabled byte, then append the cursor.
+        labels = self.labels[key]
+        code = labels & jnp.uint32(16383)
+        code |= (labels >> jnp.uint32(8)) & jnp.uint32(49152)
+        code |= (labels << jnp.uint32(2)) & jnp.uint32(0x00ff0000)
+        return code | (self.cursor[key].astype(jnp.uint32) << jnp.uint32(24))
 
 
 class _StageField:
@@ -268,17 +347,108 @@ class GroupGeometry(NamedTuple):
         projections: Identity sets tested against the final owner focus.
     """
 
-    routes: RouteGeometry | PackedRoutes
+    routes: RouteGeometry
     focus_position: jax.Array
     focus_public: jax.Array
     reader_bits: jax.Array
     supplier_bits: jax.Array
-    program: record_program.PlayProgram | PackedProgram | None = None
+    program: record_program.PlayProgram | None = None
     waits: object | None = None
     readings: ReadingMasks | None = None
     retained: jax.Array | None = None
     stage_plan: jax.Array | None = None
     projections: ProjectionMasks | None = None
+
+
+class _Column:
+    """Read a group permission or either word of its provenance pair."""
+
+    def __init__(self, table, column):
+        """Identify one original field in a contiguous compact record."""
+        # No read happens before the consumer supplies its actual group.
+        self.table = table
+        self.column = column
+
+    def __getitem__(self, key):
+        """Match the consumer's observer and stage to a compact field."""
+        # A proof reader supplies a fourth coordinate for its selected half.
+        column = self.column if len(key) == 3 else self.column + key[3]
+        value = self.table[(*key[:3], column)]
+        if self.column == 15:
+            return value & jnp.uint32((1 << 26) - 1)
+        return value
+
+
+class PackedGroups(NamedTuple):
+    """Share one sixteen-word permission record across all numerical owners.
+
+    Attributes:
+        routes: Prepared four-position execution windows and wait requirements.
+        focus_position: Location in the current hand or minus one.
+        table: Six reading masks, four projection masks, four evidence words,
+            stage plan, and public focus word with retention in its high bit.
+        program: Complete original lane and prerequisite fields.
+        waits: Original outside witnesses for pending Prompts.
+    """
+
+    routes: object
+    focus_position: jax.Array
+    table: jax.Array
+    program: PackedProgram
+    waits: object
+
+    @property
+    def readings(self):
+        """Locate each reading gate without expanding the table."""
+        # All six words precede the projection-only decisions.
+        return ReadingMasks(*(_Column(self.table, i) for i in range(6)))
+
+    @property
+    def projections(self):
+        """Expose the four original projection permissions."""
+        # Owner eligibility uses each of the four masks independently.
+        return ProjectionMasks(*(_Column(self.table, i) for i in range(6, 10)))
+
+    @property
+    def reader_bits(self):
+        """Locate the entire historical membership pair."""
+        # The first pair includes every reader and wait witness.
+        return _Column(self.table, 10)
+
+    @property
+    def supplier_bits(self):
+        """Locate only the membership behind a supply claim."""
+        # This second pair cannot replace the full history in a join.
+        return _Column(self.table, 12)
+
+    @property
+    def stage_plan(self):
+        """Locate stage counts and the original conditional-role permissions."""
+        # All owner and supplier walks share this exact schedule.
+        return _Column(self.table, 14)
+
+    @property
+    def focus_public(self):
+        """Read only the revealed identity of a departed focus."""
+        # The high retention bit never contributes an identity.
+        return _Column(self.table, 15)
+
+    @property
+    def retained(self):
+        """Keep the original retention test beside the public focus mask."""
+        # Ordinary JAX combines these flags before scheduling owner work.
+        return (self.table[..., 15] & jnp.uint32(1 << 31)) != 0
+
+    def expand(self):
+        """Expose ordinary arrays only for a selected generic reader."""
+        # Scalar readers still receive the original dense field definitions.
+        words = self.table
+        readings = ReadingMasks(*(words[..., i] for i in range(6)))
+        projections = ProjectionMasks(*(words[..., i] for i in range(6, 10)))
+        public = words[..., 15] & jnp.uint32((1 << 26) - 1)
+        return GroupGeometry(self.routes, self.focus_position, public, words[..., 10:12],
+                             words[..., 12:14], self.program, self.waits, readings,
+                             self.retained, words[..., 14], projections)
 
 
 def stage_schedule(group, key):
@@ -696,14 +866,18 @@ def unpack_geometry(geometry):
     """Resolve an ordinary JAX reader's selected stages and attempt positions."""
     # Most readers consume one address at a time. A generic reader can still
     # request the original tuple of dense arrays for a particular group.
+    if isinstance(geometry, PackedGroups):
+        geometry = geometry.expand()
     program = geometry.program
     if not isinstance(program, PackedProgram):
         return geometry
     routes = geometry.routes
-    shifts = jnp.arange(4, dtype=jnp.uint32) * jnp.uint32(5) + jnp.uint32(8)
-    positions = ((routes.words[..., None] >> shifts) & jnp.uint32(31)).astype(jnp.int8)
-    expanded = RouteGeometry(positions, routes.words.astype(jnp.uint8),
-                             routes.wait_masks[..., :4], routes.wait_sources)
+    if isinstance(routes, PackedRoutes):
+        shifts = jnp.arange(4, dtype=jnp.uint32) * jnp.uint32(5) + jnp.uint32(8)
+        positions = ((routes.words[..., None] >> shifts) & jnp.uint32(31)).astype(jnp.int8)
+        routes = RouteGeometry(positions, routes.words.astype(jnp.uint8),
+                               routes.wait_masks, routes.wait_sources)
+    expanded = routes._replace(wait_masks=routes.wait_masks[..., :4])
     stages = record_program.PlayProgram(program.lane_words, program.stage_identity_masks[...],
                                         program.stage_words[...], program.window_words[...])
     return geometry._replace(routes=expanded, program=stages)
@@ -727,11 +901,12 @@ def group_at(geometry, game, observer, index):
         return None
     # Supported observer profiles are canonical all-seat order or one actor.
     column = observer if geometry.focus_position.shape[1] > 1 else 0
-    selected = jax.tree.map(lambda value: value[game, column, index], geometry)
+    selected = jax.tree.map(lambda value: value[game, column, index], geometry,
+                            is_leaf=original_field)
     return unpack_geometry(selected)
 
 
-def prepare(state, observer_ids):
+def prepare(state, observer_ids, history=None, changes=None):
     """Prepare each public group geometry once, shared across all owner scopes.
 
     Args:
@@ -739,9 +914,11 @@ def prepare(state, observer_ids):
             registry.
         observer_ids: Actual observer seats for each requested context column
             [B, O].
+        history: Optional previous training boundary with compact indexed stages.
+        changes: Changed response permissions in a preview of that boundary.
 
     Returns:
-        Context geometry [B, O, 64, ...], shared by all modeled owners.
+        Context geometry by game, observer and clue, shared by all modeled owners.
     """
     # Every observer prepares its original records once for all modeled owners.
     batch, observers = observer_ids.shape
@@ -753,7 +930,7 @@ def prepare(state, observer_ids):
     cards = state.hand_card_ids.reshape((batch, -1))
     if storage.packed(state.clues):
         from . import index_kernel
-        return index_kernel.prepare(state, observer_ids, cards)
+        return index_kernel.prepare(state, observer_ids, cards, history, changes)
     games = jnp.broadcast_to(jnp.arange(batch)[:, None], observer_ids.shape)
 
     def observer(game, seat):

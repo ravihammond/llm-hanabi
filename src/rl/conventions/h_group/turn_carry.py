@@ -41,9 +41,13 @@ class Carry:
         positions = {}
         layout = []
         lengths = []
+        # The saved group index is already a compact block. Keep its physical
+        # addresses intact so the next response can update changed rows.
+        indexed = getattr(history, "indexed", None)
+        stop = len(leaves) - len(jax.tree.leaves(indexed))
         for index, field in enumerate(leaves):
             width = field.size // batch
-            small = field.nbytes <= batch * _MAX_FIELD_BYTES_PER_GAME
+            small = index < stop and field.nbytes <= batch * _MAX_FIELD_BYTES_PER_GAME
             block = positions.setdefault(field.dtype if small else index, len(groups))
             if block == len(groups):
                 groups.append([])

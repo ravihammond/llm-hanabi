@@ -894,14 +894,24 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     context = _context(state, authority, clue, topology, prepared, original_ready)
     state = state.replace(ready=context.ready)
     original_ready = context.original_ready
-    touch_inputs = _prepare_touch_inputs(state, context)
+    if context.conditioned_sources is not None:
+        from . import touch_kernel
+        touch_inputs, domain = touch_kernel.prepare(state, context)
+    else:
+        touch_inputs = _prepare_touch_inputs(state, context)
+        immediate, future = _direct_masks(state, authority, context)
+        domain = immediate | future
     known_side, useful = _touch_sides(touch_inputs)
-    immediate, future = _direct_masks(state, authority, context)
-    inputs = _connection_inputs(state, authority, context, immediate | future, known_side, prepared)
-    candidates, remaining = _possible_save_masks(state, authority, context, future, useful)
-    saved = save_rules.build(candidates, clue, inputs, original_ready,
-                             _all_chop_slots(state), remaining,
-                             receiver_sources=_receiver_save_sources(context))
+    inputs = _connection_inputs(state, authority, context, domain, known_side, prepared)
+    remaining = context.remaining
+    if context.conditioned_sources is not None:
+        from . import save_kernel
+        saved = save_kernel.settle(state, context, inputs, useful)
+    else:
+        candidates, remaining = _possible_save_masks(state, authority, context, future, useful)
+        saved = save_rules.build(candidates, clue, inputs, original_ready,
+                                 _all_chop_slots(state), remaining,
+                                 receiver_sources=_receiver_save_sources(context))
     # Actor-only previews have no receiving observer. In a selected clue,
     # a simplified giver scope has already withdrawn its supplier evidence.
     if context.conditioned.supplier_readers is not None:

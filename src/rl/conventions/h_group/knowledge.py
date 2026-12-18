@@ -1108,7 +1108,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
             raise ValueError("an explicit observer profile must contain one actor")
         physical = literal.prepare_observers(
             authority, state.hand_card_ids, state.literal_masks, observer_ids)
-    geometry = record_geometry.prepare(state, observer_ids)
+    geometry = record_geometry.prepare(state, observer_ids, history, changes)
     base = _base_facts(state, observer_ids, geometry if workers.parallel_tiles() else None)
     ground = _scoped_ground(state, authority, physical, observer_ids)
     inputs = working_inputs(state, authority, base, ground, physical, observer_ids)
@@ -1584,7 +1584,7 @@ def project_ready(context, bank, topology):
     return KnowledgeResult(facts, failed)
 
 
-def prepare_ready(state, authority, topology, *, capture=False, previous=None):
+def prepare_ready(state, authority, topology, *, capture=False, previous=None, index=None):
     """Prepare and project the next complete ready boundary exactly once.
 
     Args:
@@ -1593,6 +1593,7 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None):
         topology: Static standard player and hand dimensions.
         capture: Whether the training loop will consume next-turn donor inputs.
         previous: Optional stable cards and grounded bounds before the last event.
+        index: Previous clue positions and changes to the original responses.
 
     Returns:
         Ready facts and failure flags, optionally paired with preview donors.
@@ -1600,7 +1601,7 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None):
 
     # Each game expands into P squared observer-owner scopes. Gather a bounded
     # game tile before that expansion, then retain only its compact card facts.
-    def prepare_tile(current, physical, prior):
+    def prepare_tile(current, physical, prior, earlier):
         """Prepare every observer in one tile after its real public event.
 
         Args:
@@ -1608,18 +1609,20 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None):
             physical: Corresponding physical authorities after the selected
                 events.
             prior: Grounded bounds for these same games before the event.
+            earlier: Original reader permissions for this tile.
 
         Returns:
             Ready facts, inference-failure flags and any requested donor inputs.
         """
         # Four SELF/foreign rounds and original group order stay inside the
         # unchanged producer; neighboring games never exchange evidence.
-        context = prepare_context(current, physical, topology, previous=prior)
+        context = prepare_context(current, physical, topology, previous=prior, history=earlier)
         projected = project_ready(context, current.clues, topology)
         if not capture:
             return projected
         giver = jnp.argmax(physical.cur_player_idx, -1)
-        return projected, preview_history.capture(context, giver)
+        saved = preview_history.capture(context, giver, keep_index=storage.packed(current.clues))
+        return projected, saved
 
     width = 128 // (topology.num_players**2)
-    return workers.map_batches(prepare_tile, state, authority, previous, width=width)
+    return workers.map_batches(prepare_tile, state, authority, previous, index, width=width)

@@ -33,6 +33,7 @@ class PreviewHistory(NamedTuple):
         simplified: Original withdrawals before final cohort simplification.
         count_masks: Physical count certificates for each observer's own cards.
         count_proofs: Dependencies of those original count certificates.
+        indexed: Optional permission and stage views of this same boundary.
     """
 
     giver: jax.Array
@@ -45,6 +46,7 @@ class PreviewHistory(NamedTuple):
     simplified: jax.Array
     count_masks: jax.Array
     count_proofs: jax.Array
+    indexed: object = None
 
 
 def _empty_hand(shape):
@@ -112,12 +114,13 @@ def _indices(observers, giver, players, hand):
     return owned, concealed, (slice(None), *rows, cards)
 
 
-def capture(context, giver):
+def capture(context, giver, *, keep_index=False):
     """Extract the next clue's donor inputs from an ordinary full preparation.
 
     Args:
         context: Validated full-observer context before the cohort projection.
         giver: Physical seats acting on the prepared boundary, one per game.
+        keep_index: Whether this real boundary supplies the next preview.
 
     Returns:
         Game-first donor slices and the original count proof of each SELF card.
@@ -140,6 +143,10 @@ def capture(context, giver):
         original = field if field.shape[3] == hand else field[stages]
         return jnp.moveaxis(original, 0, 2)
 
+    indexed = None
+    if keep_index:
+        from . import index_kernel
+        indexed = index_kernel.snapshot(context.geometry)
     counts = context.self_count_sources
     if counts.masks.shape[-1] != hand:
         counts = jax.tree.map(lambda value: value[stages[1:]], counts)
@@ -149,7 +156,7 @@ def capture(context, giver):
         giver, jnp.all(context.physical.feasible, -1),
         context.support[owned], context.dependencies[owned],
         jax.tree.map(read_giver, final), jax.tree.map(read_stage, history),
-        context.feasible, context.simplified, counts.masks, counts.dependencies)
+        context.feasible, context.simplified, counts.masks, counts.dependencies, indexed)
 
 
 def _restore(snapshot, data, giver):
@@ -355,8 +362,11 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
 
     # An unpaired giver or incomplete capture cannot supply reliable donor
     # evidence. A changed response also needs its permissions re-evaluated.
+    # Geometry has already been refreshed. Only donor hands enter sparse
+    # substitutions and must share the same field layout as fresh captures.
+    snapshot = snapshot._replace(indexed=None)
     state, physical = data[:2]
-    changed, requested = changes
+    changed, requested = changes[:2]
     giver = jnp.argmax(acting, -1)
     failed = ~jnp.all(physical.feasible, -1)
     stale = ~snapshot.valid | (snapshot.giver != giver) | failed

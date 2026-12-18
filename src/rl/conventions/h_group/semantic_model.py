@@ -102,9 +102,11 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     """
     # Only the completed original judgement authorizes new retained evidence.
     actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
-    retired = lifecycle.advance_public_duties(
+    track = history is not None and history.indexed is not None
+    result = lifecycle.advance_public_duties(
         state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
-        response_complete=~(verdict.capacity_overflow | verdict.unresolved))
+        response_complete=~(verdict.capacity_overflow | verdict.unresolved), track=track)
+    retired, progress = result if track else (result, None)
     learned = records.insert(retired.replace(early_game=early_game), plan, actual_clue)
     advanced = authority.advance_public(learned, before, after, action_ids, legal, topology)
     advanced = authority.reset_public(advanced, after, reset_mask, topology)
@@ -112,12 +114,14 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     # saved. A real play, discard or clue also replaces all earlier donors.
     active = legal & ~before.terminal
     active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
-    previous = None
+    previous = index = None
     if storage.packed(state.clues):
+        from . import index_kernel
+        index = index_kernel.transition(history, state, advanced, progress)
         reusable = active & ~state.unresolved & ~reset_mask
         previous = state.hand_card_ids, state.ready.grounded_masks, reusable, actual_clue
     result = knowledge.prepare_ready(
-        advanced, after, topology, capture=history is not None, previous=previous)
+        advanced, after, topology, capture=history is not None, previous=previous, index=index)
     if history is not None:
         result, history = result
     next_state = advanced.replace(ready=result.ready, unresolved=result.unresolved)

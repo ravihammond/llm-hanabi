@@ -1084,7 +1084,7 @@ def _retire_focus_roles(routes, departed, identity, dead):
 
 
 def advance_public_duties(state, before, after, action_ids, legal, topology,
-                           *, trusted_follow, response_complete):
+                           *, trusted_follow, response_complete, track=False):
     """Retire public duties and condition a departed focus on its real reveal.
 
     Args:
@@ -1096,10 +1096,12 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         topology: Static standard player and hand geometry.
         trusted_follow: Original actor Follow verdict, frozen before learning.
         response_complete: Whether the frozen actual verdict is operationally resolved.
+        track: Include changed-lane flags for a compact training boundary.
 
     Returns:
         State with public role retirement retained separately from original
         identity compatibility. Original touched cards and suppliers are intact.
+        A tracked compact transition also returns the changed response lanes.
     """
     # A focus reveal refutes incompatible identities even when the move was an
     # untrusted play or a discard. Its original group and side evidence survive.
@@ -1117,7 +1119,7 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         lookup = _response_lookup(state, before, event.actor)
         return response_kernel.advance(
             state, before, lookup, response, trusted_follow, response_complete,
-            event.active, dead)
+            event.active, dead, track=track)
     state = _advance_responses(state, before, response, trusted_follow,
                                actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes

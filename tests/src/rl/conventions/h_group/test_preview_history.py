@@ -12,10 +12,31 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import knowledge, preview_history, prompt_waits, records
+from rl.conventions.h_group import index_kernel, knowledge, preview_history, prompt_waits, records
 from rl.conventions.h_group import prospective, record_geometry, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
+
+
+@pytest.mark.jax
+def test_changed_clue_rows_cover_departures_new_focus_and_resets():
+    """Invalidate exactly the records whose inputs changed in each game."""
+    # A supplier left group zero. In the same game a response advanced group
+    # one and a new clue referred to the same focus as group two.
+    table = jnp.zeros((3, 1, 5, 16), jnp.uint32).at[0, 0, 0, 11].set(8)
+    moved = jnp.zeros((3, 2), jnp.uint32).at[0, 1].set(8)
+    progress = jnp.zeros((3, 1, 5, 5), jnp.bool_).at[0, 0, 1, 4].set(True)
+    history = index_kernel.Transition(
+        SimpleNamespace(table=table), jnp.array([True, True, False]),
+        jnp.array([4, 3, 1]), moved, progress)
+
+    # The second game reset. The third has no valid previous index, so
+    # every position must be initialized, even in the unused suffix.
+    focus = jnp.array([[[1, 7, 4, 5, 4]], [[-1] * 5], [[2, -1, -1, -1, -1]]])
+    current = SimpleNamespace(lengths=jnp.array([5, 0, 1]), focus=focus)
+    changed = index_kernel._changes(history, current)
+    np.testing.assert_array_equal(
+        changed[:, 0], [[1, 1, 1, 0, 1], [1, 1, 1, 0, 0], [1, 1, 1, 1, 1]])
 
 
 @pytest.mark.jax

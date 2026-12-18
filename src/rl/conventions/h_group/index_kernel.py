@@ -7,7 +7,7 @@ from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
 from . import matching_kernel, prompt_waits, record_geometry, record_program
-from . import storage
+from . import provenance, storage
 
 
 class Ledger(NamedTuple):
@@ -100,18 +100,21 @@ def _witnesses(data, row, target, focus, readers, required, result):
         masks = data.waits.source_masks[source]
     position = data.lookup[game, jnp.maximum(card, 0)].astype(jnp.int32)
     dependent = jnp.zeros_like(card, jnp.bool_)
+    readers_out, suppliers_out = [], []
     for half, names in enumerate(readers):
         proof = (low, high)[half]
         dependent |= (proof & _bits(focus, half)) != 0
         suppliers = matching_kernel.union(jnp.where(required & live, names, 0), 0)
         all_cards = matching_kernel.union(jnp.where(live, names | proof, 0), 0)
-        result.reader_bits[(*target, half)] = all_cards | _bits(focus, half)
-        result.supplier_bits[(*target, half)] = suppliers | _bits(focus, half)
+        readers_out.append(all_cards | _bits(focus, half))
+        suppliers_out.append(suppliers | _bits(focus, half))
 
     # Keep every historical reader above, even if its own original source
     # cannot supply this focus. Only the numerical helper needs this filter.
     packed = prompt_waits.pack_source(card, position, focus, dependent, masks)
-    pl.store(result.waits, (*target, offsets), packed, mask=live)
+    if result.waits is not None:
+        pl.store(result.waits, (*target, offsets), packed, mask=live)
+    return tuple(readers_out + suppliers_out)
 
 
 def _program(routes, row, stage):
@@ -196,8 +199,7 @@ def _readings(data, row, target, flags, fifth, program, result):
     pending = ((flags & jnp.uint8(15)) != 0) | fifth
     pending &= (flags & jnp.uint8(32)) == 0
     retained = live & pending & program.alive & (program.stage_roles != 0)
-    result.retained[target] = _stage_any(retained, 0)
-    result.stage_plan[target] = _stage_plan(program, flags)
+    retained = _stage_any(retained, 0)
 
     # Every stage of a lane has the same original identity and permissions.
     # Keep one copy, then apply the same eligibility rules as ordinary JAX.
@@ -227,45 +229,53 @@ def _readings(data, row, target, flags, fifth, program, result):
     active_save = _combine(jnp.where(active & ~data.saves.retired[index], bit, 0), 0)
     masks = record_geometry.projection_masks(
         groups, mask, active_save, stage_any=_stage_any, combine=_combine)
-    for output, value in zip(result.readings + result.projections, readings + masks, strict=True):
-        output[target] = value
+    return readings + masks, _stage_plan(program, flags), retained
+
+
+def _publish(result, target, words):
+    """Write the sixteen group words together in one contiguous transaction."""
+    # Values from the stage and supply reductions are common to the warp.
+    # Place each in its own lane before writing the whole observer record.
+    slots = jnp.arange(16)
+    packed = jnp.zeros_like(slots, dtype=jnp.uint32)
+    for column, word in enumerate(words):
+        packed |= jnp.where(slots == column, word, 0)
+    result.table[(*target, slots)] = packed
 
 
 def _unused(result, target):
     """Leave a canonical inert program when no original clue occupies this row."""
     # No lookup is needed for an absent focus, wait, or candidate.
-    result.retained[target] = jnp.bool_(False)
-    result.stage_plan[target] = jnp.uint32(0)
-    for mask in result.readings + result.projections:
-        mask[target] = jnp.uint32(0)
     result.focus_position[target] = jnp.int8(-1)
-    result.focus_public[target] = jnp.uint32(1 << 25)
-    halves = (*target, jnp.arange(2))
-    result.reader_bits[halves] = jnp.zeros(2, jnp.uint32)
-    result.supplier_bits[halves] = jnp.zeros(2, jnp.uint32)
+    columns = jnp.arange(16)
+    result.table[(*target, columns)] = jnp.where(columns == 15, jnp.uint32(1 << 25), 0)
     lanes = jnp.arange(8)
     pl.store(result.program.lane_words, (*target, lanes),
              jnp.full((8,), 255, jnp.uint16), mask=lanes < 5)
     slots = jnp.arange(32)
     stages = (*target, slots // 4, slots % 4)
-    pl.store(result.program.words, stages, jnp.zeros(32, jnp.uint32), mask=slots < 20)
-    pl.store(result.routes.words, stages, jnp.zeros(32, jnp.uint32), mask=slots < 20)
-    pl.store(result.waits, (*target, slots), jnp.zeros(32, jnp.uint32), mask=slots < 20)
+    if result.program.words is not None:
+        pl.store(result.program.words, stages, jnp.zeros(32, jnp.uint32), mask=slots < 20)
+    pl.store(result.routes.words, stages, jnp.zeros(32, result.routes.words.dtype), mask=slots < 20)
+    if result.waits is not None:
+        pl.store(result.waits, (*target, slots), jnp.zeros(32, jnp.uint32), mask=slots < 20)
 
 
-def _kernel(data, result):
+def _kernel(data, result, group=None):
     """Dispatch each warp according to its original clue ordinal."""
     # Only the prefix with real records needs interpretation.
-    group, column, game = pl.program_id(0), pl.program_id(1), pl.program_id(2)
+    column, game = pl.program_id(1), pl.program_id(2)
+    if group is None:
+        group = pl.program_id(0)
     jax.lax.cond(group < data.lengths[game],
-                 lambda: _live(data, result),
+                 lambda: _live(data, result, group),
                  lambda: _unused(result, (game, column, group)))
 
 
-def _live(data, result):
+def _live(data, result, group):
     """Read one observer's original group and map every stable card once."""
     # Dispatch the complete observer and original clue axes in parallel.
-    group, column, game = pl.program_id(0), pl.program_id(1), pl.program_id(2)
+    column, game = pl.program_id(1), pl.program_id(2)
     row = game, data.seats[game, column], group
     target = game, column, group
     focus = data.focus[row].astype(jnp.int32)
@@ -274,7 +284,7 @@ def _live(data, result):
     result.focus_position[target] = jnp.where(focus >= 0, place - 1, -1).astype(jnp.int8)
     identity = data.public[game, safe].astype(jnp.int32)
     identity = jnp.where(identity >= 0, identity, 25)
-    result.focus_public[target] = jnp.uint32(1) << identity.astype(jnp.uint32)
+    public = jnp.uint32(1) << identity.astype(jnp.uint32)
 
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
@@ -285,23 +295,177 @@ def _live(data, result):
     data = data._replace(plays=storage.read_routes(data.plays))
     program = _program(data.plays, row, stage)
     flags, readers, fifth = _candidates(data, row, stage, focus, program)
-    _readings(data, row, target, flags.astype(jnp.uint8), fifth, program, result)
+    masks, schedule, retained = _readings(
+        data, row, target, flags.astype(jnp.uint8), fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
     code = original & jnp.uint32(31)
     code |= program.stage_words.astype(jnp.uint32) << jnp.uint32(5)
     code |= program.window_words.astype(jnp.uint32) << jnp.uint32(16)
-    pl.store(result.routes.words, index, flags, mask=offsets < 20)
-    pl.store(result.program.words, index, code, mask=offsets < 20)
-    _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
+    pl.store(result.routes.words, index, flags.astype(result.routes.words.dtype), mask=offsets < 20)
+    if result.program.words is not None:
+        pl.store(result.program.words, index, code, mask=offsets < 20)
+    proofs = _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
+    public |= retained.astype(jnp.uint32) << jnp.uint32(31)
+    _publish(result, target, masks + proofs + (schedule, public))
 
 
-def prepare(state, seats, cards):
+def snapshot(groups):
+    """Keep computed stage words but borrow original waits in place next turn."""
+    # Wait requirements are already present in the immutable clue ledger.
+    routes = record_geometry.PackedRoutes(groups.routes.flags)
+    program = groups.program._replace(words=None)
+    return groups._replace(routes=routes, program=program, waits=None)
+
+
+class Transition(NamedTuple):
+    """Keep the old mutable stage fields until their replacements are known."""
+
+    indexed: object
+    valid: jax.Array
+    lengths: jax.Array
+    changed: jax.Array
+    progress: jax.Array
+
+
+def transition(history, before, after, progress):
+    """Track changed stable-card membership once for the whole real turn.
+
+    Args:
+        history: Saved numerical premises of the original real boundary.
+        before: Tracker before the selected action.
+        after: Tracker after the response, learned clue and physical update.
+        progress: Changed response and retirement flags per original lane.
+
+    Returns:
+        Previous reader fields and the exact stable cards that changed hands.
+    """
+    # Moving a slot does not change a supplier. Only a departure or a draw
+    # affects its membership, and the next lookup resolves all shifted slots.
+    if history is None or history.indexed is None:
+        return None
+
+    def held(state):
+        """Record all current stable IDs in two unsigned words per game."""
+        # The membership of every concealed and visible hand is public.
+        return provenance.union(provenance.card_bits(state.hand_card_ids), (1, 2))
+
+    bank = before.clues
+    return Transition(history.indexed, history.valid, bank.count,
+                      held(before) ^ held(after), progress)
+
+
+def _changes(history, ledger):
+    """Select the exact response changes and superseded or affected clues.
+
+    Args:
+        history: Last committed index with this move's updated lane flags.
+        ledger: Current original focus IDs and lengths after insertion.
+
+    Returns:
+        One refresh flag per chronological group of every observer.
+    """
+    # Every enabled original, even a passed supplier, has a stable reader bit.
+    proof = history.indexed.table[..., 10:12]
+    touched = jnp.any((proof & history.changed[:, None, None, :]) != 0, -1)
+    dirty = touched | jnp.any(history.progress, axis=-1)
+
+    # A fresh accepted clue can retire older meanings for its own focus.
+    # Keep all same-focus records here, even when a new meaning is rejected.
+    width = ledger.focus.shape[-1]
+    incoming = jnp.minimum(history.lengths, width - 1)
+    current = jnp.take_along_axis(ledger.focus, incoming[:, None, None], axis=2)
+    inserted = ledger.lengths > history.lengths
+    dirty |= inserted[:, None, None] & (current == ledger.focus)
+    old = jnp.arange(width) < history.lengths[:, None, None]
+    new = jnp.arange(width) < ledger.lengths[:, None, None]
+    return (dirty & new) | (old != new) | ~history.valid[:, None, None]
+
+
+def _moved(ledger, result):
+    """Locate all current focuses after a shift or a replacement draw."""
+    # A card can move within a hand without losing its original identity.
+    # Other positions already use the same lookup only when a rule needs them.
+    games = jnp.arange(ledger.focus.shape[0])[:, None, None]
+    focus = ledger.focus.astype(jnp.int32)
+    place = ledger.lookup[games, jnp.maximum(focus, 0)].astype(jnp.int32)
+    live = jnp.arange(focus.shape[-1]) < ledger.lengths[:, None, None]
+    current = jnp.where(live & (focus >= 0), place - 1, -1)
+    return result._replace(focus_position=current.astype(jnp.int8))
+
+
+def _refresh(previous, ledger, changed, result):
+    """Replace only the original groups that received new information.
+
+    Args:
+        previous: Committed index aliased by the updated result.
+        ledger: Current original observations for all games.
+        changed: Changed observer or original group membership.
+        result: Updated group index at the same physical coordinates.
+    """
+    # Every game and observer runs at once. One eight-bit mask covers eight
+    # independent original groups, and an empty mask performs no group work.
+    del previous
+    start = pl.program_id(0) * 8
+    game, observer = pl.program_id(2), pl.program_id(1)
+    lanes = jnp.arange(8)
+    bits = jnp.uint32(1) << lanes.astype(jnp.uint32)
+    pending = matching_kernel.union(
+        jnp.where(changed[game, observer, start + lanes], bits, 0), 0)
+
+    def patch(_, remaining):
+        """Refresh the lowest pending ordinal exactly once."""
+        # Writes to untouched records are unnecessary because their original
+        # cards and progress could not have acquired a different meaning.
+        bit = remaining & (jnp.uint32(0) - remaining)
+        slot = jax.lax.population_count((bit - jnp.uint32(1)).astype(jnp.int32))
+        _kernel(ledger, result, start + slot)
+        return remaining ^ bit
+
+    count = jax.lax.population_count(pending.astype(jnp.int32))
+    jax.lax.fori_loop(0, count, patch, pending)
+
+
+def _index(ledger, shape, output, history, changes):
+    """Build all current records once or refresh their changed observer rows.
+
+    Args:
+        ledger: Current reader columns and their original evidence.
+        shape: Unpadded game, observer and original clue counts.
+        output: Compact group geometry allocated by the caller.
+        history: Indexed previous boundary, if the caller owns one.
+        changes: Actual observers changed by passing an earlier response.
+
+    Returns:
+        Group geometry corresponding to the current physical ledger.
+    """
+    # A real turn must compare all original progress. A preview can only
+    # change the observers identified by the prospective response test.
+    options = {"triton": {"num_warps": 1, "num_stages": 1}}
+    if history is None or history.indexed is None:
+        run = pl.pallas_call(_kernel, out_shape=(output,), grid=shape[::-1],
+                             compiler_params=options, name="hsm_index_originals")
+        return run(ledger)[0]
+
+    changed = (_changes(history, ledger) if changes is None else
+               changes[2] | ~history.valid[:, None, None])
+    aliases = {i: i for i in range(len(jax.tree.leaves(output)))}
+    grid = shape[2] // 8, shape[1], shape[0]
+    run = pl.pallas_call(_refresh, out_shape=(output,), grid=grid,
+                         compiler_params=options, input_output_aliases=aliases,
+                         name="hsm_index_changed")
+    result = run(history.indexed, ledger, changed)[0]
+    return _moved(ledger, result) if changes is None else result
+
+
+def prepare(state, seats, cards, history=None, changes=None):
     """Index immutable helper eligibility beside the original clue groups.
 
     Args:
         state: Retained records aligned with this numerical reader queue.
         seats: Physical observer for every requested column.
         cards: Current stable IDs for each reader's hands.
+        history: Optional previous committed index for this training queue.
+        changes: Shared reader response changes, or None for actual actions.
 
     Returns:
         Indexed observer geometry with all outside witness fields aligned.
@@ -317,23 +481,28 @@ def prepare(state, seats, cards):
         # Allocation only reflects the logical shape, never the padded registers.
         return jax.ShapeDtypeStruct(shape + tail, dtype)
 
-    pairs = entry((2,), jnp.uint32)
     words = entry((5, 4), jnp.uint32)
     program = record_geometry.PackedProgram(entry((5,), jnp.uint16), words)
     outside = entry((20,), jnp.uint32)
     routes = record_geometry.PackedRoutes(words)
-    readings = record_geometry.ReadingMasks(*(entry((), jnp.uint32),) * 6)
-    projections = record_geometry.ProjectionMasks(*(entry((), jnp.uint32),) * 4)
-    output = record_geometry.GroupGeometry(
-        routes, entry((), jnp.int8), entry((), jnp.uint32), pairs, pairs,
-        program, outside, readings, entry((), jnp.bool_), entry((), jnp.uint32), projections)
+    output = record_geometry.PackedGroups(
+        routes, entry((), jnp.int8), entry((16,), jnp.uint32), program, outside)
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
                     bank.focus_card_ids, plays, bank.save_routes, waits)
-    call = pl.pallas_call(_kernel, out_shape=(output,), grid=shape[::-1],
-                          compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
-                          name="hsm_index_originals")
-    groups, = call(ledger)
+    borrow = (seats.shape[1] == 5 and plays.stage_roles is None
+              and isinstance(waits, storage.WaitLedger))
+    if borrow:
+        flags = record_geometry.PackedRoutes(entry((5, 4), jnp.uint8))
+        output = output._replace(routes=flags, program=program._replace(words=None), waits=None)
+    groups = _index(ledger, shape, output, history, changes)
+    if borrow:
+        codes = record_geometry.OriginalProgram(plays.stage_identity_masks, plays.cursor)
+        outside = record_geometry.OriginalSuppliers(waits.source_proof, lookup, ledger.focus)
+        positions = record_geometry.OriginalPositions(plays.candidate_ids, lookup)
+        routes = record_geometry.RouteGeometry(positions, groups.routes.words)
+        groups = groups._replace(routes=routes, program=groups.program._replace(words=codes),
+                                 waits=outside)
     # Whole columns share original waits. A single actor keeps that seat's
     # unchanged source labels even when another seat has advanced its cursor.
     requirements = waits.required_masks

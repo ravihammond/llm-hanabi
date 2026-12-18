@@ -239,7 +239,8 @@ def select_geometry(geometry, game, observer):
     if geometry is None:
         return None
     column = observer if geometry.focus_position.shape[1] > 1 else 0
-    return jax.tree.map(lambda value: value[game, column][None, None], geometry)
+    return jax.tree.map(lambda value: value[game, column][None, None], geometry,
+                        is_leaf=record_geometry.original_field)
 
 
 def map_owners(
