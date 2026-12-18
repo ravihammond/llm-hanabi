@@ -671,3 +671,23 @@ states, 1,304 had a proposed response. After priority checks 1,232 games had
 a change. All 1,767 changed observer readings matched the forecast. A width
 of 48 would have missed seven games on two turns. A width of 64 covered
 this draw. The complete fallback remains necessary.
+
+### Compressing the validated forecast
+
+[Compressed forecast data](l40carryboth.csv) produced 14.222 ms over
+58 turns, with 54,275 decisions and all 67 tracker fields checked. The
+three pairs measured 14.203, 14.195 and 14.268 ms. Only 16 turns started
+with all games active. Their mean was 14.094 ms. On turns 2 through 16,
+this run averaged 14.119 ms versus 14.618 ms for [observer validation
+alone](l40carryscopeowners.csv) and 14.688 ms for [packed positions](l39boards.csv).
+There were no post-opening forecast repairs on these draws. The compressed
+trial retained 234,049,536 bytes, up from 209,268,736. The 3,127 extra
+events per turn imply a budget of about 220 events at 1 ms for this mix.
+
+Two additional hardware samples matched the independent replays and the
+graph and direct launch counts on turn 40 with 1,022 active games each.
+[Active owner JAX](l39rowcount.csv) added 2,852,649,114 warp and
+78,724,135,945 thread instructions at 15.180 ms. The [Pallas eligibility
+check](pallasl39grantscount.csv) added 339,646,941 warp and 10,667,210,751
+thread instructions at 2.376 ms. These samples cover different source
+versions and draws from the compressed forecast result.
