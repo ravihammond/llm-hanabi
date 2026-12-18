@@ -136,6 +136,39 @@ first trained turn.
 | [JAX Pallas combined actor and proofs](sideactor.csv), 9549689 | 0.1068 s | 0.2654 s | 0.1586 s | 2.73 ms | 2.82 ms |
 | [JAX Pallas combined actor and owner](roleactors.csv), 9549759 | 0.1066 s | 0.2621 s | 0.1555 s | 2.68 ms | 2.76 ms |
 | [JAX Pallas direct actor evidence](directwitness.csv), 9549743 | 0.1075 s | 0.2629 s | 0.1554 s | 2.68 ms | 2.76 ms |
+| [882736bc](882736bc.csv), 9549883 | 0.1064 s | 0.2675 s | 0.1611 s | 2.78 ms | 2.86 ms |
+| [Independent 882736bc deals](882736bc-holdout.csv), 9549882 | 0.1033 s | 0.2654 s | 0.1621 s | 2.89 ms | 2.97 ms |
+| [Repeat of independent 882736bc deals](882736bc-repeat.csv), 9550240 | 0.1046 s | 0.2633 s | 0.1587 s | 2.83 ms | 2.90 ms |
+| [dd6f2506](dd6f2506.csv), 9550292 | 0.1069 s | 0.2621 s | 0.1552 s | 2.68 ms | 2.76 ms |
+| [Independent dd6f2506 deals](dd6f2506-holdout.csv), 9550291 | 0.1040 s | 0.2583 s | 0.1542 s | 2.75 ms | 2.82 ms |
+| [Independent direct actor evidence](directwitness-holdout.csv), 9549944 | 0.1044 s | 0.2583 s | 0.1539 s | 2.75 ms | 2.81 ms |
+| [JAX Pallas direct hand inputs](roledual.csv), 9549948 | 0.1076 s | 0.2616 s | 0.1540 s | 2.65 ms | 2.73 ms |
+| [Independent direct hand inputs](roledual-holdout.csv), 9550304 | 0.1033 s | 0.2543 s | 0.1510 s | 2.70 ms | 2.76 ms |
+| [JAX Pallas early transfer exit](pathloop.csv), 9550184 | 0.1076 s | 0.2606 s | 0.1530 s | 2.64 ms | 2.71 ms |
+| [Independent early transfer exit](pathloop-holdout.csv), 9550345 | 0.1039 s | 0.2522 s | 0.1483 s | 2.65 ms | 2.72 ms |
+| [JAX Pallas accepted clues only](lineaxis.csv), 9550305 | 0.1071 s | 0.2582 s | 0.1511 s | 2.61 ms | 2.68 ms |
+| [JAX Pallas flexible copy test](linesupply.csv), 9550327 | 0.1075 s | 0.2557 s | 0.1482 s | 2.55 ms | 2.63 ms |
+| [JAX Pallas hand transfers and accepted clues](linepath36.csv), 9550340 | 0.1096 s | 0.2575 s | 0.1479 s | 2.55 ms | 2.63 ms |
+| [JAX Pallas promised identities](usefulbits.csv), 9550344 | 0.1081 s | 0.2541 s | 0.1460 s | 2.52 ms | 2.60 ms |
+| [JAX Pallas combined copy test](usefulflow36.csv), 9550350 | 0.1105 s | 0.2580 s | 0.1475 s | 2.54 ms | 2.62 ms |
+| [JAX Pallas fused stage writes](jointstages.csv), 9550295 | 0.1077 s | 0.2662 s | 0.1585 s | 2.73 ms | 2.81 ms |
+| [CUDA shared role flags](steadycallers.csv), 9550102 | 0.1073 s | 0.1726 s | 0.0653 s | 1.13 ms | 1.16 ms |
+| [CUDA selective window clearing](steadywindowclear.csv), 9550559 | 0.1085 s | 0.1716 s | 0.0631 s | 1.09 ms | 1.12 ms |
+
+The 882736bc layout stores ten sets of permissions in two words by using
+the five identities that a clue can name. Its independent runs averaged
+2.894 and 2.834 ms. In dd6f2506 one program now handles both hand checks
+for each proposed discard clue. Its measured addition was 2.677 ms on
+the original deals and 2.754 ms on the independent deals. Both commits
+matched all public state fingerprints and all 21 approved game replays.
+
+The promised identities trial used a membership bit whenever the only
+question was whether a copy had already been promised. The full batch
+took 0.1081 s plain and 0.2541 s with HSM. The 2.517 ms difference per
+turn was 2.599 ms over the turns with all games live. That live rate
+would add 0.333 s per 128-step rollout and roughly 7.05 hours for
+9,765,504 synchronized turns. Adding the flexible copy check to this
+configuration cost another 0.027 ms per turn on these deals.
 
 Commit 11c4e656 assigns discard questions and repairs only the affected
 observations. Its two deal sets averaged 2.831 and 2.880 ms added. Direct
@@ -470,6 +503,11 @@ operations would still exceed the budget. The separate
 [actual response trace](freshpass-events.csv) averaged 809 added events
 and peaked at 868. Grouped field trials reduce the number of returned
 arrays and are measured separately from this trace.
+
+The [direct actor trace](directwitness-events.csv) added 433 events on
+average and 465 at peak. The [paired measurements](directwitness.csv)
+give a budget of 161 events at the mean cost and 119 at the highest
+per-turn average cost. The directly measured time remains the criterion.
 
 The [shared permissions trace](e414d3d4-events.csv) averaged 468 extra
 events and the [discard trace](assignclues-events.csv) averaged 456. The
