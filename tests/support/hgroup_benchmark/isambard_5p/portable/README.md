@@ -691,3 +691,31 @@ graph and direct launch counts on turn 40 with 1,022 active games each.
 check](pallasl39grantscount.csv) added 339,646,941 warp and 10,667,210,751
 thread instructions at 2.376 ms. These samples cover different source
 versions and draws from the compressed forecast result.
+
+### Observer imports and response eligibility
+
+All twelve fresh allocations through job 9585288 matched every slot, including
+the inactive rows and the 67 tracker fields. The best two new means were very
+close. [Incoming offers](l39incoming.csv) gave 14.142 ms over 58 turns,
+14.606 ms over 47 fully active turns and a 15.841 ms peak. It combined
+conditioned owner selection, a shared SELF offer, early Prompt checks and
+response eligibility. [Progress before response](l40portincoming.csv)
+kept the owner changes and evaluated the progress test first. It measured
+14.134 ms over 57 turns and 14.422 ms over 36 fully active turns. Its peak
+was 16.243 ms. Neither job needed a post-opening forecast repair.
+The pair ranges overlap and the deals differ.
+
+Incoming offers averaged 3,127 additional events with 2,896 mapped to bodies,
+164,219 mapped array operations and 23.19 billion logical results. The second
+job averaged 3,196 additional events, 2,956 mapped, 170,370 operations and
+22.77 billion results. Its wall-based event budgets for a millisecond are
+226 at the mean, 242 on the slowest turn and 189 at the lowest allowance.
+These estimates hold the work mix fixed. The same mean rate gives 12,054
+mapped operations or 1.61 billion logical results.
+
+Keeping only four concealed positions in conditioned offers measured
+14.393 ms overall in [the separate outer trial](l40dedouter.csv).
+Deferring duty work until the ordinary winner was known proved expensive
+at 15.206 ms in [the separate duty trial](l39demand.csv).
+[Pallas response windows](pallasl40window.csv) averaged 2.199 ms.
+The turn 40 response commit cost 71.5 µs against 65.2 µs on the earlier repeat.
