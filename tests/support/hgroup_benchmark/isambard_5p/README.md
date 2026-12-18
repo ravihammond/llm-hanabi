@@ -6,7 +6,7 @@ the corresponding plain call. There is no division by the number of games.
 
 ## Workload
 
-On 17 December 2026 each job ran on one NVIDIA GH200 with JAX 0.4.33.
+On 17–18 December 2026 each job ran on one NVIDIA GH200 with JAX 0.4.33.
 The direct MaxEnt IPPO configuration used five players, 1,024 environments,
 5,120 actor rows, two 512-unit LSTM layers and the trained policy from seed 0
 of the 14 December four-policy run. The checkpoint SHA-256 was
@@ -23,6 +23,37 @@ The batch stayed at width 1,024 until the last first game ended. Ended games
 became padding after the terminal action. All 1,024 were active on turns 1–49.
 The 58 calls contained 54,313 live moves. The sum of call times is gameplay
 time. It excludes optimizer updates, policy evaluation and checkpoint writes.
+
+## Repeated timing after a complete rehearsal
+
+Starting with job 9544983, the repeated measurements below discarded one
+full replay of the trained policy in each mode. This also warms branches
+that the initialization policy missed. Three timed replays start again from
+the same deals. The middle replay uses the reverse order, HSM first.
+Each file contains the three samples for every turn and their mean in
+seconds. Each sample represents a single synchronized call across the whole
+batch. No elapsed time is divided by the number of games. Earlier single-run
+measurements are retained as historical results and can include a slower
+first trained turn.
+
+| Revision and job | Plain total | Tracked total | Added total | Mean added | Added when all active |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [909c1852](909c1852-warm.csv), 9544983 | 0.1077 s | 0.5312 s | 0.4235 s | 7.30 ms | 7.49 ms |
+| [ccbb441b](ccbb441b.csv), 9545040 | 0.1098 s | 0.5106 s | 0.4008 s | 6.91 ms | 7.05 ms |
+| [e31a0e48](e31a0e48.csv), 9545301 | 0.1086 s | 0.4908 s | 0.3822 s | 6.59 ms | 6.72 ms |
+| [d2104f52](d2104f52.csv), 9545329 | 0.1073 s | 0.4717 s | 0.3644 s | 6.28 ms | 6.42 ms |
+| [Independent d2104f52 deals](d2104f52-holdout.csv), 9545455 | 0.1047 s | 0.4642 s | 0.3595 s | 6.42 ms | 6.53 ms |
+| [Ordinary JAX experiment](plainbarrier.csv), 9545128 | 0.1092 s | 1.4181 s | 1.3089 s | 22.57 ms | 23.00 ms |
+| [JAX Pallas response reuse](barrierless.csv), 9545130 | 0.1071 s | 0.4731 s | 0.3661 s | 6.31 ms | 6.45 ms |
+| [JAX Pallas shared eligibility](readerplan.csv), 9545512 | 0.1091 s | 0.4550 s | 0.3458 s | 5.96 ms | 6.10 ms |
+
+At d2104f52 the primary means were 1.850 ms plain and 8.133 ms with
+tracking. The largest paired increase averaged over the three replays
+was 7.798 ms. The [ccbb441b](ccbb441b-holdout.csv) and
+[e31a0e48](e31a0e48-holdout.csv) independent replays averaged 6.97 and
+6.63 ms extra. The [response reuse trial](barrierless-holdout.csv) added
+6.63 ms on those deals. Public output checks passed for both sets of
+deals, including inactive slots in all 67 tracker fields.
 
 ## Reference points
 
@@ -52,6 +83,7 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Shared ledger](c56e7945.csv) c56e7945, 9543570 | 0.1123 s | 0.7621 s | 0.6498 s | 11.20 ms | 11.47 ms |
 | [Live response votes](74fb3a5c.csv) 74fb3a5c, 9544225 | 0.1111 s | 0.6515 s | 0.5404 s | 9.32 ms | 9.57 ms |
 | [Shared indexing and duplicate proofs](82fa1df1.csv) 82fa1df1, 9544468 | 0.1108 s | 0.5665 s | 0.4556 s | 7.86 ms | 8.09 ms |
+| [Settled hands](909c1852.csv) 909c1852, 9544585 | 0.1092 s | 0.5471 s | 0.4379 s | 7.55 ms | 7.76 ms |
 | [Experimental JAX Pallas bounded propagation](countproof.csv) 9544357 | 0.1089 s | 0.5475 s | 0.4386 s | 7.56 ms | 7.79 ms |
 | [Repeat with separate profiling](proofprofile-events.csv) 9544479 | 0.1088 s | 0.5436 s | 0.4348 s | 7.50 ms | 7.73 ms |
 | [Experimental JAX Pallas supplier eligibility](countagenda.csv) 9544584 | 0.1113 s | 0.5344 s | 0.4231 s | 7.30 ms | 7.51 ms |
@@ -63,6 +95,9 @@ time. It excludes optimizer updates, policy evaluation and checkpoint writes.
 | [Experimental CUDA occupied clues](activecuda-events.csv) 9543306 | 0.1112 s | 0.3250 s | 0.2139 s | 3.69 ms | 3.86 ms |
 | [Experimental CUDA overlapping owner passes](pipeblockcuda-events.csv) 9544355 | 0.1110 s | 0.2827 s | 0.1716 s | 2.96 ms | 3.08 ms |
 | [Experimental CUDA card votes](votesweepcuda-events.csv) 9544577 | 0.1113 s | 0.2720 s | 0.1607 s | 2.77 ms | 2.89 ms |
+| [CUDA copy limits](supplycuda-events.csv) 9545147 | 0.1103 s | 0.2517 s | 0.1413 s | 2.44 ms | 2.55 ms |
+| [CUDA split projection](splitcommit-events.csv) 9545483 | 0.1129 s | 0.2413 s | 0.1285 s | 2.21 ms | 2.30 ms |
+| [CUDA hand publication](directhands-events.csv) 9545528 | 0.1111 s | 0.2390 s | 0.1279 s | 2.21 ms | 2.28 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -105,9 +140,11 @@ The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
 | proofprofile | `fefef19d134fa127723ea32be02d182ef7b9c5a4664cffe6d5bcd2f88d9541a5` |
 | countagenda | `56976ca0f2654f41125ffad2a79b49d0488e9a64a7652128269be675f0d4bb10` |
 | votesweepcuda | `71cf25004a8465c4da570f68d0e6a08d2be09d8298cf8e481a54d1f9686bad0a` |
+| splitcommit | `2a073d42fef3834340c86e8ea6e3b9e3c9379068d4e82fbd2114d78e5f9bbf7b` |
+| directhands | `e4986f8f04c2017fa036dd1eb6a2e9a376ce470c5d4b6ad0033872d77834faad` |
 
 The [experiment table](trials.csv) includes slower trials. Each row reports
-one job. `mean_ms` covers all paired turns and `full_ms` covers turns with
+one job, using the first recorded trial for repeated jobs. `mean_ms` covers all paired turns and `full_ms` covers turns with
 all 1,024 games active. A positive `difference_ms` means the job took longer
 than its named comparator. Comparators may include several changes together.
 The source identifier hashes the sorted overlay filenames, each followed by
@@ -163,6 +200,10 @@ and [7.94 ms](82fa1df1-holdout.csv) added per turn. The
 [CUDA card votes](votesweepcuda-holdout.csv) added 2.83 ms. Replaying
 the CUDA archive in job 9544688 gave 2.83 ms on the original deals.
 
+The [909c1852 independent run](909c1852-holdout.csv) added 7.59 ms.
+The [CUDA hand publication holdout](directhands-holdout.csv) added
+2.29 ms. CUDA job 9545576 repeated the original deals at 2.20 ms.
+
 Two timing anomalies deserve attention. [CUDA job 9544630](warpsweepcuda-holdout.csv)
 had several slow plain calls, including a 5.92 ms plain turn 33, which makes
 its 2.22 ms difference misleading. [Job 9544575](xlagraph.csv) enabled extra
@@ -180,16 +221,14 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 
 ## Cost of a training rollout
 
-For 128 steps with **all 1,024 games active**, job 9544468 implies
-0.25 s plain and 1.28 s with the JAX tracker at 82fa1df1. The added
-1.04 s exceeds the target of 0.128 s. Experimental jobs 9544479 and
-9544577 imply 1.23 s with JAX Pallas and 0.62 s with CUDA, respectively.
+For 128 steps with **all 1,024 games active**, the three replays of
+d2104f52 imply 0.237 s plain and 1.059 s with JAX tracking. The extra
+0.822 s exceeds the target of 0.128 s.
 
 The [training setup](../../../../src/rl/training/training_setup.py)
 rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
 batched turns. At these rates, collecting those rollouts on one GH200
-would take about 5.2 h plain and 27.2 h tracked at 82fa1df1. The
-experiments imply 26.1 h with JAX Pallas and 13.1 h with CUDA.
+would take about 5.0 h plain and 22.4 h tracked at d2104f52.
 These are linear extrapolations of synchronized
 steps with one frozen policy. Training uses a compiled scan, resets games,
 changes policy and incurs optimization, evaluation and checkpoint costs.
@@ -233,6 +272,18 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | [CUDA job 9543306](activecuda-events.csv) | 105 | 110 | 28 | 12 |
 | [CUDA job 9544355](pipeblockcuda-events.csv) | 48 | 48 | 16 | 11 |
 | [CUDA job 9544577](votesweepcuda-events.csv) | 48 | 48 | 17 | 12 |
+| [CUDA job 9545528](directhands-events.csv) | 48 | 48 | 21 | 13 |
+
+Using all three warmed timings from [d2104f52](d2104f52.csv) and counts
+from the [separate profile](d2104f52-events.csv) of the same code gives
+833 extra events on average and 1,330 at peak. The ratios imply budgets
+of 132 extra events at the average cost or 109 at the slowest cost.
+The [response reuse profile](barrierprofile-events.csv) and
+[three warmed runs](barrierless.csv) give 811 and 1,324 extra events and
+budgets of 128 and 106. These are estimates at a fixed mix of costs.
+In particular, merging the CUDA projection into the hand calculation made
+it slower despite saving one launch. Splitting it again cut the time on
+turn 40 from 738 to 585 microseconds for the two calculations combined.
 
 Job 9544479 would allow 574 total events at the average rate and 499
 at the slowest rate. The 30 HSM programs in its turn 40 trace used
