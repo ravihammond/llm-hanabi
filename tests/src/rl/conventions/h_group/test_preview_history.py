@@ -6,7 +6,6 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +13,7 @@ import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
 from rl.conventions.h_group import knowledge, preview_history, prompt_waits, records
-from rl.conventions.h_group import response_preview, storage, workers
+from rl.conventions.h_group import prospective, storage, workers
 from tests.src.rl.conventions.h_group import scenario_support
 
 
@@ -113,39 +112,43 @@ def test_shared_preview_refreshes_invalid_givers_and_passed_windows():
 
 
 @pytest.mark.jax
-def test_response_preview_requires_the_same_cursor_and_a_covered_game():
-    """Use predicted evidence only in the exact observer and game that passed."""
-    # The first two games have proposed responses. A padded third row must
-    # never overwrite the game that fell outside the prediction workspace.
+def test_pass_refreshes_only_the_changed_observer_and_its_donors():
+    """Advance a single cursor and preserve every other observer's decisions."""
+    # The changed game is in the middle. Extra sparse slots must never write
+    # the first or last game's original permissions.
     runtime = HGroupRuntime.from_environment(scenario_support.environment(2))
     physical = jax.tree.map(lambda value: jnp.repeat(value, 3, axis=0), _deal(4))
     state = runtime.initialize(physical)
+    giver = jnp.argmax(physical.cur_player_idx, -1).astype(jnp.int32)
+    context = knowledge.prepare_context(state, physical, runtime.topology)
+    history = preview_history.capture(context, giver)
+    stale = history._replace(support=history.support.at[1].set(0))
+
+    # A passed cursor invalidates the second game's first observer. Mark all
+    # previous hand words so that an unintended refresh is visible as well.
     routes = state.clues.play_routes
-    batch = jnp.arange(6)
-    facts = jax.tree.map(lambda value: value[batch % 3], state.ready)
-    facts = facts.replace(support_masks=facts.support_masks.at[3:].set(31))
-    readings = knowledge.KnowledgeResult(facts, jnp.zeros(6, bool))
-    donors = preview_history.empty(6, 2, 5)
-    donors = donors._replace(
-        giver=jnp.zeros(6, jnp.int32), valid=jnp.ones(6, bool),
-        support=donors.support.at[3:].set(15))
+    cursor = routes.cursor.at[1, 0, 0, 0, 0].set(1)
+    hand = jnp.full_like(state.ready.support_masks, 31)
+    passed = state.replace(
+        ready=state.ready.replace(support_masks=hand),
+        clues=state.clues.replace(play_routes=routes.replace(cursor=cursor)))
+    changed = prospective.changed_observers(state, passed, state.unresolved)
 
-    # The new ready hand vetoes a cursor change in game one. It must
-    # refresh its own evidence just like the uncovered game two.
-    predicted = routes.cursor.at[1, 0, 0, 0, 0].set(1)
-    extra = jnp.array([0, 1, 3]), routes.alive, predicted
-    actual, history = response_preview.split((readings, donors), extra, active_size=3)
-    changed = jnp.zeros((3, 2), bool).at[:, 0].set(True)
-    selected, stale, ready = response_preview.resolve(
-        history, state, changed, physical, actual.ready)
+    def project(current, bank):
+        """Compute permissions from the freshly repaired observer scopes."""
+        # Use exactly the same projection as a real response.
+        return knowledge.project_ready(current, bank, runtime.topology)
 
-    np.testing.assert_array_equal(stale, changed.at[0].set(False))
-    # A rejected prediction lost its committed donor and must be rebuilt.
-    # An uncovered game still has its original donor even when the hand is empty.
-    np.testing.assert_array_equal(selected.valid, [True, False, True])
-    np.testing.assert_array_equal(selected.support[:, 0, 0, 0], [15, 0, 0])
-    expected = state.ready.support_masks.at[0, 0].set(31)
+    context, ready = knowledge.prepare_context(
+        passed, physical, runtime.topology, changes=(changed, jnp.ones(3, bool)),
+        history=stale, project_pass=project)
+
+    # All donor evidence in that game is current, but the other observer's
+    # original permissions remain untouched.
+    expected = hand.at[1, 0].set(state.ready.support_masks[1, 0])
     np.testing.assert_array_equal(ready.support_masks, expected)
+    restored = preview_history.capture(context, giver)
+    jax.tree.map(np.testing.assert_array_equal, restored, history)
 
 
 @pytest.mark.jax

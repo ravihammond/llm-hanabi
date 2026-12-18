@@ -374,11 +374,12 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only,
     if owner_only:
         targets = jnp.arange(owners)[:, None] * hand + jnp.arange(hand)
         fields += (jnp.broadcast_to(targets[None, None], shape[:-1] + (hand,)),)
-        # Only full, prepared five-player projections have the shared owner
-        # geometry and both proof channels required by the packed reduction.
-        if (workers.parallel_tiles() and shape[0] > 128 and shape[1:] == (5, 5, 20)
+        # Compact training records retain the same proof channels when a
+        # small set of changed observers needs its decisions refreshed.
+        shared = storage.packed(bank) or (
+            shape[0] > 128 and bank.accepted.shape[-1] == hsm_types.MAX_CLUES)
+        if (workers.parallel_tiles() and shared and shape[1:] == (5, 5, 20)
                 and visible_sources is not None and include_receivers
-                and (bank.accepted.shape[-1] == hsm_types.MAX_CLUES or storage.packed(bank))
                 and context.geometry is not None and context.geometry.program is not None):
             return projection_batch.project(context, bank, fields[-1], visible_sources)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in fields]

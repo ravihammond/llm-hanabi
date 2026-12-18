@@ -8,8 +8,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, workers
-from . import response_preview, storage
+from . import hsm_types, knowledge, lifecycle, literal, scope_recovery, storage, workers
 
 
 class PreparedClues(NamedTuple):
@@ -73,6 +72,23 @@ def projection_width(batch):
     return min(batch, 32)
 
 
+def changed_bank(bank, changed):
+    """Restrict a projection to observers with changed response windows.
+
+    Args:
+        bank: Original records after responding to the hypothetical clue.
+        changed: A boolean for each game and observer requiring projection.
+
+    Returns:
+        The unchanged ledger with nonparticipating observer rows disabled.
+    """
+    # Neither an accepted nor a receiver interpretation should generate a
+    # new decision in an observer whose original evidence is being retained.
+    return bank.replace(count=jnp.where(jnp.any(changed, -1), bank.count, 0),
+                        accepted=bank.accepted & changed[..., None],
+                        interpreted=bank.interpreted & changed[..., None])
+
+
 def _refresh_ready(context, bank, project, changed, original):
     """Recompute exactly the changed readings, preserving untouched permissions.
 
@@ -89,9 +105,7 @@ def _refresh_ready(context, bank, project, changed, original):
     # On a busy turn choose the ordinary full pass. Otherwise select all games
     # needing attention at once. No game waits for a second pass.
     affected = jnp.any(changed, -1)
-    bank = bank.replace(count=jnp.where(affected, bank.count, 0),
-                        accepted=bank.accepted & changed[..., None],
-                        interpreted=bank.interpreted & changed[..., None])
+    bank = changed_bank(bank, changed)
     width = projection_width(affected.size)
 
     def sparse():
@@ -153,16 +167,25 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
     # Only shared training queues start at a fully committed boundary.
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
     changed = changed_observers(state, passed, state.unresolved) if reuse else None
-    projected = original
-    if reuse and isinstance(history, response_preview.Boundary):
-        history, changed, projected = response_preview.resolve(
-            history, passed, changed, authority, original)
     requested = (changed, active) if reuse else None
-    # Standalone actor previews have their own physical frames. A shared
-    # preview always starts at the matching committed full observer boundary.
+
+    def project(current, bank):
+        """Project only those games with a pending response to refresh."""
+        # The sparse and full widths use exactly the same inference rules.
+        return knowledge.project_ready(current, bank, topology)
+
+    together = reuse and history is not None and storage.packed(state.clues)
     context = knowledge.prepare_context(
         passed, authority, topology, observer_ids, actor_mask=actor_mask,
-        changes=requested, history=history if reuse else None)
+        changes=requested, history=history if reuse else None,
+        project_pass=project if together else None)
+    if together:
+        # The changed hands and their decisions were refreshed together.
+        context, ready = context
+        failed = jnp.any(~context.physical.feasible, -1)
+        passed = passed.replace(ready=ready, unresolved=passed.unresolved | failed)
+        return PreparedClues(passed, context, original)
+
     # A hypothetical response cannot revive assumptions withdrawn at this
     # boundary. Only a real later boundary reconsiders the original records.
     context = scope_recovery.repair(context, original.simplified)
@@ -170,16 +193,11 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
     if reuse:
         changed |= failed[:, None]
 
-    def project(current, bank):
-        """Project only those games with a pending response to refresh."""
-        # The sparse and full widths use exactly the same inference rules.
-        return knowledge.project_ready(current, bank, topology)
-
     if reuse:
         ready = jax.lax.cond(
             jnp.any(changed),
-            lambda: _refresh_ready(context, passed.clues, project, changed, projected),
-            lambda: projected)
+            lambda: _refresh_ready(context, passed.clues, project, changed, original),
+            lambda: original)
         facts = knowledge.KnowledgeResult(ready, failed)
     else:
         facts = project(context, passed.clues)

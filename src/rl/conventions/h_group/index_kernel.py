@@ -7,7 +7,7 @@ from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
 from . import matching_kernel, prompt_waits, record_geometry, record_program
-from . import response_preview, storage
+from . import storage
 
 
 class Ledger(NamedTuple):
@@ -21,7 +21,6 @@ class Ledger(NamedTuple):
     plays: object
     saves: object
     waits: object
-    original_rows: jax.Array | None
 
 
 def _bits(card, half):
@@ -116,19 +115,17 @@ def _witnesses(data, row, target, focus, readers, required, result):
     pl.store(result.waits, (*target, offsets), packed, mask=live)
 
 
-def _program(routes, row, original, stage):
+def _program(routes, row, stage):
     """Read only the original fields needed to classify each code word."""
-    # Silence only changes compatibility and the cursor. The immutable
-    # prerequisites and original suppliers keep their physical game index.
+    # Every stage reads its original lane and its latest response cursor.
     lane = (*row, stage // 4)
-    current = (*lane, stage % 4)
-    index = (*original, stage // 4, stage % 4)
+    index = (*lane, stage % 4)
     return record_program.prepare(routes.replace(
         identities=routes.identities[lane], alive=routes.alive[lane],
         retired=routes.retired[lane], evidence_allowed=routes.evidence_allowed[lane],
         stage_roles=routes.stage_roles[index], conditional=routes.conditional[index],
         done=routes.done[index], stage_retired=routes.stage_retired[index],
-        candidate_enabled=routes.candidate_enabled[index], cursor=routes.cursor[current],
+        candidate_enabled=routes.candidate_enabled[index], cursor=routes.cursor[index],
         stage_identity_masks=routes.stage_identity_masks[index]))
 
 
@@ -277,13 +274,10 @@ def _live(data, result):
 
     offsets = jnp.arange(32)
     stage = jnp.minimum(offsets, 19)
-    # Extra readers refer to the exact same public cards as their source.
-    physical = game if data.original_rows is None else data.original_rows[game]
-    original = physical, row[1], group
     data = data._replace(plays=storage.read_routes(data.plays))
-    program = _program(data.plays, row, original, stage)
+    program = _program(data.plays, row, stage)
     flags, readers, fifth = _candidates(
-        data, original, stage, focus, program, result.routes.positions, target)
+        data, row, stage, focus, program, result.routes.positions, target)
     _readings(data, row, target, flags, fifth, program, result)
     index = (*target, offsets // 4, offsets % 4)
     pl.store(result.routes.flags, index, flags, mask=offsets < 20)
@@ -291,7 +285,7 @@ def _live(data, result):
     pl.store(result.program.window_words, index, program.window_words, mask=offsets < 20)
     pl.store(result.program.lane_words, (*target, offsets // 4), program.lane_words,
              mask=(offsets < 20) & (offsets % 4 == 0))
-    _witnesses(data, original, target, focus, readers, program.stage_roles != 0, result)
+    _witnesses(data, row, target, focus, readers, program.stage_roles != 0, result)
 
 
 def prepare(state, seats, cards):
@@ -305,14 +299,10 @@ def prepare(state, seats, cards):
     Returns:
         Indexed observer geometry with all outside witness fields aligned.
     """
-    # Each reader can use a different hypothetical response while sharing
-    # the original physical ledger with the committed observation.
+    # Responses and their original witnesses use the same physical game row.
     bank = state.clues
     plays = bank.play_routes
     waits = bank.prompt_waits
-    rows = None
-    if isinstance(waits, response_preview.OriginalRows):
-        rows, waits = waits
     shape = (*seats.shape, bank.accepted.shape[-1])
 
     def entry(tail, dtype):
@@ -332,15 +322,14 @@ def prepare(state, seats, cards):
         program, outside, readings, entry((), jnp.bool_), entry((), jnp.uint32), projections)
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.count, lookup, state.revealed_identities,
-                    bank.focus_card_ids, plays, bank.save_routes, waits, rows)
+                    bank.focus_card_ids, plays, bank.save_routes, waits)
     call = pl.pallas_call(_kernel, out_shape=(output,), grid=shape[::-1],
                           compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
                           name="hsm_index_originals")
     groups, = call(ledger)
     index = jnp.arange(shape[0])[:, None], seats
-    original = index if rows is None else (rows[:, None], seats)
-    stages = storage.read_routes(plays).stage_identity_masks[original]
-    requirements = waits.required_masks[original][..., :4]
+    stages = storage.read_routes(plays).stage_identity_masks[index]
+    requirements = waits.required_masks[index][..., :4]
     # Candidates decode a single original attempt only when needed.
     slots = jnp.zeros_like(groups.program.lane_words, dtype=jnp.uint32)
     groups = groups._replace(

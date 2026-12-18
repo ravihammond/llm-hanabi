@@ -1066,9 +1066,9 @@ def _actor_pairs(physical, authority, topology, actor_mask):
 
 # Selected clues and the next boundary reuse this compiled preparation body.
 # Only immutable geometry is static; every game's evidence remains an input.
-@functools.partial(jax.jit, static_argnames=("topology",), inline=False)
+@functools.partial(jax.jit, static_argnames=("topology", "project_pass"), inline=False)
 def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None,
-                    changes=None, history=None):
+                    changes=None, history=None, project_pass=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -1080,9 +1080,11 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         actor_mask: Games using only the actor row in a shared full batch.
         changes: Observer changes and requested games for committed previews.
         history: Previous training donors for shared full-observer previews.
+        project_pass: Optional projection for changed permissions at the scope width.
 
     Returns:
-        Shared temporary scopes with the exact four original SELF stages.
+        Shared scopes with all four original SELF stages. When project_pass
+        is requested with donor history, also return updated decisions.
     """
     # Candidate consumers reuse this bank instead of projecting another report.
     if observer_ids is None:
@@ -1100,8 +1102,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     geometry = record_geometry.prepare(state, observer_ids)
     base = _base_facts(state, observer_ids, geometry if workers.parallel_tiles() else None)
     ground = _scoped_ground(state, authority, physical, observer_ids)
-    inputs = working_inputs(
-        state, authority, base, ground, physical, observer_ids)
+    inputs = working_inputs(state, authority, base, ground, physical, observer_ids)
 
     def derive(state, physical, base, inputs, geometry, observer_ids):
         """Run the full original deduction on the selected game rows.
@@ -1149,7 +1150,8 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     data = state, physical, base, inputs, geometry, observer_ids
     if history is None or changes is None:
         return derive(*data)
-    return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive)
+    return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive,
+                                   project_pass)
 
 
 def supplier_readers(context):

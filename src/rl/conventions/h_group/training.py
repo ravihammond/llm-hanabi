@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import game_topology, hsm_types, jobs, preview_history, semantic_model
-from . import response_preview, storage
+from . import storage
 
 
 @struct.dataclass
@@ -28,7 +28,7 @@ class HGroupTrainingState:
 
     env_state: Any
     hsm_state: hsm_types.HSMState
-    history: preview_history.PreviewHistory | response_preview.Boundary | None = None
+    history: preview_history.PreviewHistory | None = None
 
     @classmethod
     def initialize(cls, runtime, authority):
@@ -48,12 +48,13 @@ class HGroupTrainingState:
         if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
+                # Save the real boundary once. Only a changed response or
+                # a missing donor requires another deduction before a clue.
+                history = preview_history.empty(batch, players, hand)
                 # Only standard games obey the bound on the private clue ledger.
                 if players == 5 and authority.info_tokens.shape[-1] <= 8:
                     tracker = storage.trim(tracker)
-                    return _PackedTrainingState(authority, tracker, response_preview.empty(tracker))
-                else:
-                    history = preview_history.empty(batch, players, hand)
+                    return _PackedTrainingState(authority, tracker, history)
         return cls(authority, tracker, history)
 
     def advance(self, runtime, after, actions, legal, resets):
@@ -87,7 +88,7 @@ class _PackedTrainingState:
 
     env_state: Any
     tracker: hsm_types.HSMState
-    history: response_preview.Boundary
+    history: preview_history.PreviewHistory
 
     @property
     def hsm_state(self):

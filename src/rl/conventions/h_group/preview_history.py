@@ -229,44 +229,94 @@ def _merge(current, indices, updated):
         simplified=replace(current.simplified, updated.simplified))
 
 
-def refresh(snapshot, acting, changes, data, derive):
-    """Reuse committed donors only while every premise of a game still holds.
+def _project(state, context, changed, project):
+    """Project changed observer decisions while their evidence is still local.
 
     Args:
-        snapshot: Inputs saved beside the preceding real training transition.
-        acting: One-hot acting seats on the physical boundary.
-        changes: Observers changed by passing and games requesting a preview.
-        data: Current game-first inputs for the ordinary deduction.
-        derive: Shared deduction over a whole set of game rows.
+        state: Tracker with actual passed response cursors and old decisions.
+        context: Fully derived scopes at this refresh width.
+        changed: Observer columns that need updated permissions.
+        project: The caller's ordinary hand projection.
 
     Returns:
-        The donor inputs needed by the selected clues and discard questions.
+        The new decisions with all unaffected columns carried forward.
     """
-    from . import knowledge, prospective
+    from . import prospective, scope_recovery, workers
 
-    # Passing a clue can move a cursor or end an interpretation. Recompute
-    # the whole game if any observer changed, the expected giver differs, or
-    # a physical failure or uninitialized snapshot prevents safe reuse.
+    # A hypothetical pass cannot restore evidence already withdrawn at the
+    # current boundary. Other observers retain their original interpretations.
+    original = state.ready
+    context = scope_recovery.repair(context, original.simplified)
+    bank = prospective.changed_bank(state.clues, changed)
+    ready = project(context, bank).ready
+    return workers.select_lanes(changed, ready, original)
+
+
+def refresh(snapshot, acting, changes, data, derive, project=None):
+    """Refresh donors and optional decisions together for changed games.
+
+    Args:
+        snapshot: Inputs saved beside the preceding real transition.
+        acting: One-hot acting seats on the physical boundary.
+        changes: Observers changed by passing and games asking a question.
+        data: Current game-first inputs for ordinary deduction.
+        derive: Shared deduction over a set of game rows.
+        project: Optional projection to run on the refreshed scopes.
+
+    Returns:
+        Updated donor context and, when requested, the matching decisions.
+    """
+    from . import knowledge, prospective, scope_recovery
+
+    # An unpaired giver or incomplete capture cannot supply reliable donor
+    # evidence. A changed response also needs its permissions re-evaluated.
+    state, physical = data[:2]
     changed, requested = changes
     giver = jnp.argmax(acting, -1)
-    affected = jnp.any(changed, -1) | ~snapshot.valid | (snapshot.giver != giver)
-    affected |= ~jnp.all(data[1].feasible, -1)
-    affected &= requested
+    failed = ~jnp.all(physical.feasible, -1)
+    stale = ~snapshot.valid | (snapshot.giver != giver) | failed
+    affected = requested & (stale | jnp.any(changed, -1))
+    original = None
+    if project is not None:
+        original = state.ready
+        changed |= failed[:, None]
+        affected |= jnp.any(changed, -1)
     width = prospective.projection_width(affected.size)
 
     def sparse():
-        """Refresh all affected games together at the sparse projection width."""
-        # An unchanged preview needs only the saved slices and current counts.
+        """Patch all affected games together at the sparse projection width."""
+        # Unchanged hands only need the saved slices and current counts.
         current = _restore(snapshot, data, giver)
 
-        def replace_affected():
-            """Derive the affected games once before merging their full results."""
-            # Padding can read a real row, but its write destination is absent.
+        def repair():
+            """Derive once, then return both results to their physical games."""
+            # Padding has no destination. It can never overwrite a real game.
             games = jnp.nonzero(affected, size=width, fill_value=affected.size)[0]
-            inputs = knowledge.select_inputs(data, jnp.minimum(games, affected.size - 1))
-            return _merge(current, games, derive(*inputs))
+            source = jnp.minimum(games, affected.size - 1)
+            inputs = knowledge.select_inputs(data, source)
+            fresh = derive(*inputs)
+            ready = None
+            if project is not None:
+                updates = _project(inputs[0], fresh, changed[source], project)
+                ready = jax.tree.map(
+                    lambda old, new: old.at[games].set(new, mode="drop"), original, updates)
+            return _merge(current, games, fresh), ready
 
-        return jax.lax.cond(jnp.any(affected), replace_affected, lambda: current)
+        return jax.lax.cond(jnp.any(affected), repair, lambda: (current, original))
 
-    # A busier turn takes one full-width pass, with no partial second wave.
-    return jax.lax.cond(affected.sum() <= width, sparse, lambda: derive(*data))
+    def full():
+        """Handle a dense response or cold start at the ordinary batch width."""
+        # A cold first turn needs donors but has no prior response to settle.
+        context = derive(*data)
+        ready = None
+        if project is not None:
+            ready = jax.lax.cond(jnp.any(changed),
+                                 lambda: _project(state, context, changed, project),
+                                 lambda: original)
+        return context, ready
+
+    context, ready = jax.lax.cond(affected.sum() <= width, sparse, full)
+    if project is None:
+        return context
+    # Withdrawal is cumulative within the same physical boundary.
+    return scope_recovery.repair(context, original.simplified | ready.simplified), ready
