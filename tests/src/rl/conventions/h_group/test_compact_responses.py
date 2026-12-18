@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import copy_words, game_topology, records
-from rl.conventions.h_group import response_width, stage_words, workers
+from rl.conventions.h_group import response_jobs, response_width, stage_words, workers
 
 
 def _bank(selected):
@@ -20,6 +20,7 @@ def _bank(selected):
     play = play.replace(
         alive=play.alive.at[:, 2, :, 0].set(selected),
         evidence_allowed=play.evidence_allowed.at[:, 2, :, 0].set(selected),
+        stage_identity_masks=play.stage_identity_masks.at[:, 2, :, 0, 0].set(jnp.uint32(16)),
         stage_roles=play.stage_roles.at[:, 2, :, 0, 0].set(3),
         identities=play.identities.at[:, 2, :, 0].set(4),
     )
@@ -39,7 +40,10 @@ def test_visible_focus_and_rejected_duties_both_survive():
     )
     owners = jnp.full((3, 50), -1).at[:, 49].set(4).at[:, 32].set(2)
     lookup = SimpleNamespace(owners=owners)
-    event = SimpleNamespace(actor=jnp.ones(3, int), successful=jnp.array([True, False, True]))
+    event = SimpleNamespace(
+        actor=jnp.ones(3, int), successful=jnp.array([True, False, True]),
+        active=jnp.ones(3, bool), is_play=jnp.ones(3, bool), identity=jnp.full(3, 4),
+    )
     trusted = jnp.array([True, True, False])
     actual = response_width._eligible(bank, lookup, event, trusted, False)
     preview = response_width._eligible(bank, lookup, event, trusted, True)
@@ -48,7 +52,7 @@ def test_visible_focus_and_rejected_duties_both_survive():
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("count", [0, 1, 8, 9, 40])
+@pytest.mark.parametrize("count", [0, 1, 4, 5, 8, 9, 40])
 def test_sparse_and_full_preview_restore_original_positions(monkeypatch, count):
     """Test empty, full and overflowing queues alongside one unrelated game."""
     # The last original in the first game must never move or receive padding.
@@ -62,7 +66,8 @@ def test_sparse_and_full_preview_restore_original_positions(monkeypatch, count):
         routes = view.play_routes
         return routes.replace(alive=jnp.zeros_like(routes.alive)), None, routes.alive
 
-    after, _, blockers = response_width.visit(bank, None, None, None, advance, True, True)
+    event = SimpleNamespace(active=jnp.ones(3, bool))
+    after, _, blockers = response_width.visit(bank, None, event, None, advance, True, True)
     np.testing.assert_array_equal(blockers, bank.play_routes.alive)
     np.testing.assert_array_equal(after.alive, jnp.zeros_like(blockers))
     np.testing.assert_array_equal(after.stages, bank.play_routes.stages)
@@ -82,3 +87,23 @@ def test_eight_slot_repeated_domains_spend_exact_stock():
     stock = jnp.arange(-1, 20)
     result = jax.vmap(lambda n: copy_words._starved(slots, charges, n))(stock)
     np.testing.assert_array_equal((result[:, None] & bits) != 0, demand + extra > stock[:, None])
+
+
+@pytest.mark.jax
+def test_observer_response_keeps_late_originals_and_public_answers():
+    """Retain a fifth-slot refusal, a public completion and a silent Finesse."""
+    # Each observer gets one possible reason to change. Only the last two
+    # have a real answer or an outstanding named obligation without a play.
+    bank = _bank(jnp.zeros((4, 40), bool).at[:, 39].set(True))
+    play = bank.play_routes
+    stages = play.stages.at[:, 2, 39, 0, 0].set(jnp.uint32(5 | (2 << 5)))
+    stages = stages.at[3, 2, 39, 0, 0].set(jnp.uint32(5 | (3 << 5)))
+    originals = play.originals.at[:, 2, 39, 0, 0].set(jnp.uint32(50 << 24))
+    play = play._replace(stages=stages, originals=originals)
+    event = SimpleNamespace(
+        successful=jnp.array([False, False, True, False]),
+        identity=jnp.array([2, 2, 4, -1]), is_play=jnp.array([True, True, True, False]),
+        card_id=jnp.array([49, 32, 32, -1]),
+    )
+    expected = jnp.zeros((4, 5), bool).at[:, 2].set(jnp.array([True, False, True, True]))
+    np.testing.assert_array_equal(response_jobs._affected(play, event), expected)

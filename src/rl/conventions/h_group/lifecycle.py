@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 
 from . import authority, card_rules, hsm_types, literal, provenance, record_geometry
-from . import anchor_slots, response_width, workers
+from . import anchor_slots, response_jobs, response_width, workers
 
 
 class ResponseEvent(NamedTuple):
@@ -1006,7 +1006,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
                                 hypothetical, actual_complete, capture, lookup, ordinary)
 
     routes, alive, blockers = response_width.visit(
-        state.clues, lookup, event, trusted_follow, update, hypothetical, capture)
+        state.clues, lookup, event, trusted_follow, update, hypothetical, capture, ordinary)
     saves = state.clues.save_routes
     if alive is not None:
         saves = saves.replace(alive=alive)
@@ -1089,7 +1089,10 @@ def _response_fields(state, before, event, trusted_follow, hypothetical, actual_
             progress.candidate_enabled))
         return progress._asdict(), saves.alive
 
-    updates, extra = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
+    if not hypothetical and workers.parallel_tiles():
+        updates, extra = response_jobs.schedule(state.clues, event, advance)
+    else:
+        updates, extra = workers.map_jobs(advance, games.reshape(-1), observers.reshape(-1))
     fields = {name: value.reshape((batch, players) + value.shape[1:])
               for name, value in updates.items()}
     routes = state.clues.play_routes.replace(**fields)

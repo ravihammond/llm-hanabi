@@ -15,7 +15,7 @@ def pending(routes):
     return (routes.stage_roles != 0) & ~routes.done & ~routes.stage_retired
 
 
-def _eligible(bank, lookup, event, trusted, hypothetical):
+def _eligible(bank, lookup, event, trusted, hypothetical, ordinary=None):
     """Collect every group needed by any seat, including rejected readings.
 
     Args:
@@ -24,16 +24,34 @@ def _eligible(bank, lookup, event, trusted, hypothetical):
         event: Public responses before revealing or removing the played card.
         trusted: Frozen Follow verdict for actual responses.
         hypothetical: Whether this is a prospective pass.
+        ordinary: Independent ordinary explanations in each observer frame.
 
     Returns:
         One selection mask per game, shared by actor and observer jobs.
     """
-    # Pending alternatives can still change even if the clue was rejected.
+    # A silence can pass a conditional or miss a Finesse. Preserve an
+    # observer's refusal even if the actor did not follow their convention.
     routes = bank.play_routes
-    live = routes.alive & pending(routes).any(-1)
-    selected = live.any((1, 3))
+    live = pending(routes) & routes.alive[..., None]
+    named = routes.evidence_allowed[..., None]
+    finesse = routes.stage_roles == 3
     if hypothetical:
-        return selected
+        relevant = live & named & (finesse | routes.conditional)
+        return relevant.any((1, 3, 4)) & event.active[:, None]
+
+    # Public answers apply to every matching pending stage. Selected
+    # Prompt or Finesse cards can also refute an underlying alternative
+    # on a failed play, including those of a rejected clue.
+    played = event.is_play[:, None, None, None, None]
+    identity = jnp.uint32(1) << jnp.maximum(event.identity, 0).astype(jnp.uint32)
+    answer = jnp.where(event.successful, identity, 0)[:, None, None, None, None]
+    matches = (routes.stage_identity_masks & answer) != 0
+    prescription = finesse | (routes.stage_roles == 2)
+    accepted = bank.accepted[..., None, None]
+    allowed = trusted[:, None, None, None, None]
+    silence = named & (allowed & (finesse | routes.conditional) | accepted & finesse)
+    relevant = live & (matches | (prescription & played) | silence)
+    selected = relevant.any((1, 3, 4))
 
     # A demonstrated response can also narrow an older visible Play or Save
     # without a pending stage. Keep such a group even after role retirement.
@@ -42,8 +60,12 @@ def _eligible(bank, lookup, event, trusted, hypothetical):
     owner = lookup.owners[jnp.arange(games)[:, None, None], jnp.maximum(focus, 0)]
     visible = bank.accepted & (focus >= 0) & (owner >= 0)
     visible &= (owner != event.actor[:, None, None]) & (owner != jnp.arange(seats)[None, :, None])
-    concrete = (live & bank.accepted[..., None] & routes.evidence_allowed).any((2, 3))
-    permitted = concrete & (trusted & event.successful)[:, None]
+    # Only an accepted nonconditional named response can release the
+    # visible bank. Count even a later pending rank as an upper bound.
+    concrete = live & named & accepted & matches & prescription & ~routes.conditional
+    permitted = concrete.any((2, 3, 4)) & trusted[:, None]
+    if ordinary is not None:
+        permitted &= ~ordinary
     return selected | (visible & permitted[..., None]).any(1)
 
 
@@ -84,7 +106,7 @@ def _compact(bank, indices, update, capture):
     return lanes, stages, alive, blockers
 
 
-def visit(bank, lookup, event, trusted, update, hypothetical, capture):
+def visit(bank, lookup, event, trusted, update, hypothetical, capture, ordinary=None):
     """Keep the complete original response calculation as the overflow path.
 
     Args:
@@ -95,6 +117,7 @@ def visit(bank, lookup, event, trusted, update, hypothetical, capture):
         update: Ordinary response calculation for one ordered bank.
         hypothetical: Whether the event is a prospective clue pass.
         capture: Whether the pass also records readiness blockers.
+        ordinary: All-group explanations that veto visible role updates.
 
     Returns:
         Updated full Play routes, optional Save survival and optional blockers.
@@ -104,9 +127,9 @@ def visit(bank, lookup, event, trusted, update, hypothetical, capture):
     play = bank.play_routes
     if not workers.parallel_tiles() or not isinstance(play, stage_words.Routes):
         return update(bank)
-    selected = _eligible(bank, lookup, event, trusted, hypothetical)
+    selected = _eligible(bank, lookup, event, trusted, hypothetical, ordinary)
     counts = jax.lax.cumsum(selected.astype(jnp.int32), axis=1)
-    width = 8 if hypothetical else 12
+    width = 4 if hypothetical else 6
 
     def compact():
         """Use one ordered selection for every seat of a game."""
