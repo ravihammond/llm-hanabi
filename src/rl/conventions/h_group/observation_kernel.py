@@ -260,7 +260,7 @@ def _walk(schedule, update, initial):
     Returns:
         Final duty or source accumulator.
     """
-    # A pair of words covers all 44 retained originals without sorting.
+    # A pair of words covers all retained originals without sorting.
     def visit(_, state):
         """Read and clear the next retained position before advancing."""
         # Keep the high word unchanged until all earlier groups have voted.
@@ -339,7 +339,7 @@ def collect(support, proof, scope, bank, observers, geometry):
     lookup = jax.vmap(record_geometry.current_positions)(scope.cards[:, 0])
     waits = bank.prompt_waits
     rows = waits.rows if isinstance(waits, response_preview.OriginalRows) else None
-    fifth = bank.play_routes.candidate_ids[..., 4]
+    fifth = storage.read_routes(bank.play_routes).candidate_ids[..., 4]
     data = _Inputs(support, proof, scope.ground, scope.hidden, scope.bits,
                    observers.astype(jnp.int32), bank.count, bank.accepted, bank.save_routes,
                    rows, fifth, lookup, geometry)

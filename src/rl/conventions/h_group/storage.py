@@ -6,10 +6,11 @@ import jax.numpy as jnp
 
 from . import hsm_types, workers
 
-# Twenty cards are dealt. The remaining thirty draws and at most five final
-# moves each replenish at most one token, including a successful rank five.
-# Eight initial tokens give 43 as a conservative bound. Round up to a multiple of four.
-GROUPS = 44
+# Before the thirtieth draw at most 8 + 29 clues can have been given.
+# If d of the final five moves remove cards, at most 5 - d further clues fit.
+# At most 8 + 30 + d tokens ever exist. Both limits must hold, so
+# clues <= min(42 - d, 38 + d) <= 40, attained at d = 2.
+GROUPS = 40
 
 
 def packed(bank):
@@ -166,6 +167,7 @@ def publish(tracker):
     bank = tracker.clues
     if bank.accepted.shape[-1] == hsm_types.MAX_CLUES:
         return tracker
+    bank = bank.replace(play_routes=unpack_routes(bank.play_routes))
     waits = unpack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
     bank = bank.replace(prompt_waits=waits)
     empty = records.empty(bank.count.shape[0], Topology.standard(5))
@@ -195,8 +197,8 @@ def trim(tracker):
 
     bank = jax.tree.map(live, tracker.clues)
     waits = pack_waits(bank.play_routes.stage_identity_masks, bank.prompt_waits)
-    bank = bank.replace(prompt_waits=waits)
-    return tracker.replace(clues=bank)
+    routes = pack_routes(bank.play_routes)
+    return tracker.replace(clues=bank.replace(play_routes=routes, prompt_waits=waits))
 
 
 @struct.dataclass
@@ -212,3 +214,137 @@ class History:
     count: jax.Array
     rows: jax.Array
     original: hsm_types.ClueRecords
+
+
+_STAGE_FIELDS = ("stage_identity_masks", "stage_roles", "conditional", "candidate_enabled",
+                 "done", "stage_retired", "fulfilled_by")
+
+
+def progress(words, enabled, done, retired, answer):
+    """Attach the original response fields to each immutable prerequisite.
+
+    Args:
+        words: Original retained identity, role and conditional flag.
+        enabled: All candidate and withdrawal flags.
+        done: Completed stage flags.
+        retired: Retired stage flags.
+        answer: Stable responding card or minus one.
+
+    Returns:
+        One retained word per stage with the same response progress.
+    """
+    # A hypothetical silence changes only the cursor, which remains separate.
+    # Only the actual response rewrites this suffix of the immutable stage.
+    code = words & jnp.uint32(0x3FFF)
+    code |= enabled.astype(jnp.uint32) << jnp.uint32(14)
+    code |= done.astype(jnp.uint32) << jnp.uint32(22)
+    code |= retired.astype(jnp.uint32) << jnp.uint32(23)
+    return code | ((answer.astype(jnp.int32) + 1).astype(jnp.uint32) << jnp.uint32(24))
+
+
+def pack_routes(play):
+    """Store each generated prerequisite without expanding its response fields.
+
+    Args:
+        play: Canonical original Play records in standard five-seat play.
+
+    Returns:
+        Private ledger with one stage word and one cursor per prerequisite.
+    """
+    # A generated rank names one identity. Its one-based bit index fits five
+    # bits, and zero still means no requirement. Keep both original bytes in
+    # full, including any existing evidence withdrawal flags.
+    code = jnp.uint32(32) - jax.lax.clz(play.stage_identity_masks)
+    code |= play.stage_roles.astype(jnp.uint32) << jnp.uint32(5)
+    code |= play.conditional.astype(jnp.uint32) << jnp.uint32(13)
+    words = progress(code, play.candidate_enabled, play.done,
+                     play.stage_retired, play.fulfilled_by)
+    # Five original candidates have stable IDs from zero through 49. One
+    # six-bit field per position preserves every hole and all five attempts.
+    labels = (play.candidate_ids.astype(jnp.int32) + 1).astype(jnp.uint32)
+    shifts = jnp.arange(5, dtype=jnp.uint32) * jnp.uint32(6)
+    candidates = jnp.sum(labels << shifts, axis=-1, dtype=jnp.uint32)
+    return play.replace(stage_identity_masks=words, stage_roles=None, conditional=None,
+                        candidate_ids=candidates,
+                        candidate_enabled=None, done=None, stage_retired=None,
+                        fulfilled_by=None)
+
+
+def _decode(words):
+    """Recover the exact original identity and response bytes for these rows."""
+    # The cursor stays in its own array so prospective readers can share all
+    # other fields with the physical owner even after a silent response.
+    label = words & jnp.uint32(31)
+    bit = jnp.maximum(label, jnp.uint32(1)) - jnp.uint32(1)
+    mask = jnp.where(label != 0, jnp.uint32(1) << bit, 0)
+    role = (words >> jnp.uint32(5)).astype(jnp.uint8)
+    conditional = (words & (1 << 13)) != 0
+    enabled = (words >> jnp.uint32(14)).astype(jnp.uint8)
+    done = (words & (1 << 22)) != 0
+    retired = (words & (1 << 23)) != 0
+    answer = (words >> jnp.uint32(24)).astype(jnp.int32) - 1
+    return mask, role, conditional, enabled, done, retired, answer.astype(jnp.int8)
+
+
+def _candidate(words, slot):
+    """Restore one signed original candidate, returning minus one for a hole."""
+    # The full field is available before subtracting the one-based offset.
+    label = (words >> (jnp.uint32(slot) * jnp.uint32(6))) & jnp.uint32(63)
+    return (label.astype(jnp.int32) - 1).astype(jnp.int8)
+
+
+class _Candidates:
+    """Expose the original final attempt axis from a single per-stage word."""
+
+    def __init__(self, words):
+        """Retain a reference to the physical candidate records."""
+        # The current cursor is an independent input, never an ID filter.
+        self.words = words
+
+    def __getitem__(self, key):
+        """Read the requested attempt from its original stage."""
+        # All current response decisions access a single attempt at a time.
+        return _candidate(self.words[key[:-1]], key[-1])
+
+
+class _Field:
+    """Read a retained stage field from only the rows used by this worker."""
+
+    def __init__(self, words, index):
+        """Choose one original field from the immutable packed record."""
+        # Construction does not read or duplicate a single stage.
+        self.words = words
+        self.index = index
+
+    def __getitem__(self, key):
+        """Decode exactly the positions requested in this kernel."""
+        # Select physical records first, before extracting their local bits.
+        return _decode(self.words[key])[self.index]
+
+
+def read_routes(play):
+    """Expose original route indexing inside an existing Pallas program."""
+    # Ordinary layouts retain the original array references unchanged.
+    if play.stage_roles is not None:
+        return play
+    words = play.stage_identity_masks
+    fields = {name: _Field(words, i) for i, name in enumerate(_STAGE_FIELDS)}
+    return play.replace(candidate_ids=_Candidates(play.candidate_ids), **fields)
+
+
+def unpack_routes(play):
+    """Expose an ordinary route after selecting a group or observer.
+
+    Args:
+        play: Canonical or private stage storage at the requested coordinates.
+
+    Returns:
+        Standard routes with every original stage and attempt restored.
+    """
+    # Some compact scopes still call the ordinary lane interpreter. Decode
+    # just those groups and keep the full physical ledger in its short form.
+    if play.stage_roles is not None:
+        return play
+    fields = dict(zip(_STAGE_FIELDS, _decode(play.stage_identity_masks), strict=True))
+    fields["candidate_ids"] = _candidate(play.candidate_ids[..., None], jnp.arange(5))
+    return play.replace(**fields)

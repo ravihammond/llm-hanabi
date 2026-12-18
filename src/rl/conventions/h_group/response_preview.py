@@ -108,8 +108,10 @@ def _records(state, passed, source):
 
     # Silence may close a reading or advance its cursor. The original
     # attempts, requirements and recorded answers all keep their physical row.
-    frozen = ("stage_identity_masks", "stage_roles", "candidate_ids", "candidate_enabled",
-              "done", "conditional", "stage_retired", "fulfilled_by")
+    frozen = ("stage_identity_masks", "candidate_ids")
+    if state.clues.play_routes.stage_roles is not None:
+        frozen += ("stage_roles", "candidate_enabled", "done", "conditional",
+                   "stage_retired", "fulfilled_by")
 
     def reader_fields(current):
         """Expand only fields that use the numerical reader axis."""

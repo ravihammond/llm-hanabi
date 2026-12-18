@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
-from . import authority, card_rules, duplicates, hsm_types, literal
+from . import authority, card_rules, duplicates, hsm_types, literal, storage
 from .matching_kernel import union
 
 
@@ -236,6 +236,7 @@ def _pass(play, focus_ids, lookup, events, simplified, alive, cursor, *guards):
         *guards: Optional readiness blockers for simultaneous pass prediction.
     """
     # Neither a public answer nor a delayed refusal can occur in this branch.
+    play = storage.read_routes(play)
     event = _event(events, lookup, simplified, pl.program_id(0), pl.program_id(1))
     key, valid = _rows(play, event)
     _, first = _pending(play, key)
@@ -387,6 +388,7 @@ def _actor(bank, evidence, lookup, events, simplified, group, focus, required, e
         enabled: Output actor proof permission.
     """
     # Ordinary responses also count as explanations of the same action.
+    bank = bank._replace(play=storage.read_routes(bank.play))
     game = pl.program_id(0)
     actor = events.actor[game].astype(jnp.int32)
     event = _event(events, lookup, simplified, game, actor)
@@ -623,6 +625,7 @@ def _attribution(bank, evidence, lookup, events, simplified, trusted, sources, o
     """
     # Every interpretation reads the same original groups. Only a successful
     # trusted play can remove explanations or change the supplier list.
+    bank = bank._replace(play=storage.read_routes(bank.play))
     game = pl.program_id(0)
     event = _event(events, lookup, simplified, game, pl.program_id(1))
     key, valid = _rows(bank.play, event)
@@ -726,6 +729,8 @@ def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
     """
     # Map consecutive original lanes onto one block of threads. Input padding
     # borrows a real address but has no vote or write in the resulting ledger.
+    original = bank.play
+    bank = bank._replace(play=storage.read_routes(original))
     game, observer = pl.program_id(1), pl.program_id(2)
     event = _event(events, lookup, simplified, game, observer)
     trusted, complete, departed, dead = (field[game] for field in decisions)
@@ -749,7 +754,12 @@ def _commit(bank, lookup, events, simplified, decisions, votes, *outputs):
     ranks = bank.play.stage_identity_masks[stage]
     spent = (ranks != 0) & ((ranks & ~dead) == 0)
     finished = bank.play.stage_retired[stage] | spent | exhausted[:, :, None]
-    fields = alive, cursor, done, cards, membership, retired, finished, saved, protected
+    if original.stage_roles is None:
+        words = storage.progress(original.stage_identity_masks[stage], membership,
+                                 done, finished, cards)
+        fields = alive, cursor, words, retired, saved, protected
+    else:
+        fields = alive, cursor, done, cards, membership, retired, finished, saved, protected
     dest = game, observer, offsets // 5, offsets % 5
     valid = offsets < groups * 5
     for output, value in zip(outputs, fields, strict=True):
@@ -871,15 +881,23 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead):
             *shared, trusted, source)
     fields = (play.alive, play.cursor, play.done, play.fulfilled_by, play.candidate_enabled,
               play.retired, play.stage_retired, save.alive, save.retired)
+    if play.stage_roles is None:
+        fields = (play.alive, play.cursor, play.stage_identity_masks,
+                  play.retired, save.alive, save.retired)
     outputs = tuple(_shape(field) for field in fields)
     grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
     run = pl.pallas_call(
         _commit, out_shape=outputs, grid=grid, name="hsm_commit_response",
         compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     decisions = (trusted, jnp.broadcast_to(complete, batch), departed, dead)
-    alive, cursor, done, cards, enabled, retired, finished, saved, protected = run(
-        bank, lookup, events, state.ready.simplified, decisions, votes)
-    play = play.replace(alive=alive, cursor=cursor, done=done, fulfilled_by=cards,
-                        candidate_enabled=enabled, retired=retired, stage_retired=finished)
+    result = run(bank, lookup, events, state.ready.simplified, decisions, votes)
+    if play.stage_roles is None:
+        alive, cursor, words, retired, saved, protected = result
+        play = play.replace(alive=alive, cursor=cursor, stage_identity_masks=words,
+                            retired=retired)
+    else:
+        alive, cursor, done, cards, enabled, retired, finished, saved, protected = result
+        play = play.replace(alive=alive, cursor=cursor, done=done, fulfilled_by=cards,
+                            candidate_enabled=enabled, retired=retired, stage_retired=finished)
     save = save.replace(alive=saved, retired=protected)
     return state.replace(clues=history.replace(play_routes=play, save_routes=save))

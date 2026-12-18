@@ -10,6 +10,7 @@ from . import storage
 def _eligible(routes, key, focus, words, job):
     """Check all four stage windows for the new focus and conditional rivals."""
     # The cursor and enabled mask decide which original candidates remain.
+    routes = storage.read_routes(routes)
     stages = (*key[:2], key[2][:, None], key[3][:, None], jnp.arange(4)[None, :])
     active = (routes.stage_roles[stages] == 3) & ~routes.done[stages]
     active &= ~routes.stage_retired[stages]

@@ -177,6 +177,38 @@ def test_every_predecessor_round_trips_in_the_private_layout():
 
 
 @pytest.mark.jax
+def test_packed_responses_keep_candidate_positions_and_progress():
+    """Check every prerequisite identity, including empty and retired stages."""
+    # The first five candidates include a gap, both ID limits and a later
+    # answer. Advancing the cursor must never renumber these original cards.
+    routes = records.empty_play_routes((2,))
+    shape = routes.stage_roles.shape
+    labels = jnp.arange(routes.stage_roles.size).reshape(shape) % 26
+    bits = jnp.uint32(1) << jnp.maximum(labels - 1, 0).astype(jnp.uint32)
+    candidates = jnp.array([49, -1, 0, 32, 47], jnp.int8)
+    original = routes.replace(
+        stage_identity_masks=jnp.where(labels == 0, 0, bits),
+        stage_roles=(labels % 4).astype(jnp.uint8),
+        candidate_ids=jnp.broadcast_to(candidates, routes.candidate_ids.shape),
+        candidate_enabled=jnp.where(labels % 3 == 0, 0, 29).astype(jnp.uint8),
+        cursor=(labels % 6).astype(jnp.uint8),
+        conditional=(labels % 3 == 2),
+        done=(labels % 2 == 0),
+        stage_retired=(labels % 5 == 1),
+        fulfilled_by=jnp.where(labels % 2 == 0, 49, -1).astype(jnp.int8))
+
+    # The public decoder and individual GPU stage reader must agree exactly.
+    packed = storage.pack_routes(original)
+    jax.tree.map(np.testing.assert_array_equal, storage.unpack_routes(packed), original)
+    reader = storage.read_routes(packed)
+    for slot in range(5):
+        np.testing.assert_array_equal(
+            reader.candidate_ids[..., slot], original.candidate_ids[..., slot])
+    np.testing.assert_array_equal(reader.stage_identity_masks[...], original.stage_identity_masks)
+    np.testing.assert_array_equal(reader.fulfilled_by[...], original.fulfilled_by)
+
+
+@pytest.mark.jax
 def test_packed_training_ledger_preserves_originals_and_reset_padding():
     """Check that compact rows publish the ordinary tracker before and after reset."""
     # Put a retained wait in the last reserved column of just one game.

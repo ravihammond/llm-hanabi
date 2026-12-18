@@ -13,7 +13,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import clue_sources, duplicates, provenance, scope_records
+from . import clue_sources, duplicates, provenance, scope_records, storage
 
 
 class OriginalWindow(NamedTuple):
@@ -125,7 +125,7 @@ def _finesse_orders(bank, game, observer, diagnostics):
     """
     # Only a pending Finesse with evidence permission can supply either fact.
     # Keep its whole group so sibling readings and Saves retain their vetoes.
-    routes = bank.play_routes
+    routes = storage.read_routes(bank.play_routes)
     index = game, observer
     pending = (routes.stage_roles[index] == 3) & ~routes.done[index]
     pending &= ~routes.stage_retired[index]

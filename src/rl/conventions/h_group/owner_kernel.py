@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates, hsm_types, lane_stages, owner_stage
+from . import duplicates, hsm_types, owner_stage, round_kernel
 from .matching_kernel import union
 
 
@@ -950,9 +950,10 @@ def project(bank, geometry, owners, initial, keep, counts):
     queue = _Queue(owners.game, owners.observer, keep, counts)
     scope = owners.scope
     closure = owners.closure
-    slots = jax.vmap(lane_stages.prepare)(closure.indices, scope.cards).slots
-    cards = jnp.take_along_axis(scope.cards, jnp.minimum(closure.indices, 19), axis=1)
-    occupied = closure.valid & (cards >= 0)
+    # The original seats already determine both halves of the adjustable
+    # hand. Apply the same inverse used by all four chronological rounds.
+    slots = round_kernel._Slots(scope)[:, jnp.arange(20)]
+    occupied = closure.valid
     frame = _Frame(owners.targets, owners.support, scope.cards, scope.bits, scope.owned,
                    scope.hidden, scope.ground, owners.original, scope.dead,
                    scope.playable, owners.qualified, scope.raw, scope.original_dependencies,

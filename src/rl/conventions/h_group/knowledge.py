@@ -236,7 +236,7 @@ def _retained_relations(bank, group, present_bits, observer_ids):
     # relation.
     games = jnp.arange(present_bits.shape[0])[:, None]
     index = (games, observer_ids, group)
-    routes = select_inputs(bank.play_routes, index)
+    routes = storage.unpack_routes(select_inputs(bank.play_routes, index))
     original = routes.candidate_ids
     positions = jnp.arange(original.shape[-1])
     enabled = ((routes.candidate_enabled[..., None] >> positions) & 1) != 0

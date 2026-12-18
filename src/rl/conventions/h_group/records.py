@@ -290,7 +290,10 @@ def insert(state, plan, actual_clue):
         bank.unresolved_focus_masks, unresolved)
     updates["belief_retired"] = write_observed(
         retired_beliefs, jnp.zeros_like(interpreted))
-    updates["play_routes"] = jax.tree.map(write_observed, old_routes, plan.play_routes)
+    incoming = plan.play_routes
+    if old_routes.stage_roles is None:
+        incoming = storage.pack_routes(incoming)
+    updates["play_routes"] = jax.tree.map(write_observed, old_routes, incoming)
     updates["save_routes"] = jax.tree.map(write_observed, old_saves, plan.save_routes)
     updates["prompt_waits"] = jax.tree.map(
         write_observed, bank.prompt_waits, _incoming_waits(bank, plan))
@@ -339,4 +342,6 @@ def reset(bank, reset_mask, topology):
     # across the reset lanes and keep all continuing games together.
     fresh = empty(1, topology, bank.accepted.shape[-1])
     fresh = fresh.replace(prompt_waits=_incoming_waits(bank, fresh))
+    if bank.play_routes.stage_roles is None:
+        fresh = fresh.replace(play_routes=storage.pack_routes(fresh.play_routes))
     return workers.select_lanes(reset_mask, fresh, bank)

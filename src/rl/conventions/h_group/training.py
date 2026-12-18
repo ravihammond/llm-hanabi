@@ -48,7 +48,8 @@ class HGroupTrainingState:
         if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
-                if players == 5:
+                # Only standard games obey the bound on the private clue ledger.
+                if players == 5 and authority.info_tokens.shape[-1] <= 8:
                     tracker = storage.trim(tracker)
                     return _PackedTrainingState(authority, tracker, response_preview.empty(tracker))
                 else:

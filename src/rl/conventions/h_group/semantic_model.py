@@ -95,7 +95,15 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
     active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
     # Inactive lanes retain their original records; explicit resets still apply.
     committed = active | reset_mask
-    next_state = workers.select_lanes(committed, next_state, state)
+    # Every original clue write is already gated by a legal clue, response,
+    # departure, or reset. Keep the ledger produced by those writes directly.
+    if isinstance(history, response_preview.Boundary):
+        ledger = next_state.clues
+        updated = workers.select_lanes(
+            committed, next_state.replace(clues=None), state.replace(clues=None))
+        next_state = updated.replace(clues=ledger)
+    else:
+        next_state = workers.select_lanes(committed, next_state, state)
     update = hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
                                  verdict.capacity_overflow, verdict.unresolved)
     if history is not None:

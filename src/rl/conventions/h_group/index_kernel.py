@@ -280,6 +280,7 @@ def _live(data, result):
     # Extra readers refer to the exact same public cards as their source.
     physical = game if data.original_rows is None else data.original_rows[game]
     original = physical, row[1], group
+    data = data._replace(plays=storage.read_routes(data.plays))
     program = _program(data.plays, row, original, stage)
     flags, readers, fifth = _candidates(
         data, original, stage, focus, program, result.routes.positions, target)
@@ -338,7 +339,7 @@ def prepare(state, seats, cards):
     groups, = call(ledger)
     index = jnp.arange(shape[0])[:, None], seats
     original = index if rows is None else (rows[:, None], seats)
-    stages = plays.stage_identity_masks[original]
+    stages = storage.read_routes(plays).stage_identity_masks[original]
     requirements = waits.required_masks[original][..., :4]
     # Candidates decode a single original attempt only when needed.
     slots = jnp.zeros_like(groups.program.lane_words, dtype=jnp.uint32)

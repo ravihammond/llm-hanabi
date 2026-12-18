@@ -95,8 +95,9 @@ def group_at(bank, game, observer, group, *, include_receivers=False):
     admitted = accepted
     if include_receivers:
         admitted |= bank.interpreted[game, observer, group]
+    play = storage.unpack_routes(jax.tree.map(read, bank.play_routes))
     return (
-        _admitted_routes(jax.tree.map(read, bank.play_routes), admitted),
+        _admitted_routes(play, admitted),
         _admitted_routes(jax.tree.map(read, bank.save_routes), admitted),
         bank.focus_card_ids[game, observer, group],
         accepted,
