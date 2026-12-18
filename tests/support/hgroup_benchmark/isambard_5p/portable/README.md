@@ -494,3 +494,17 @@ deals. One Pallas lane had already finished.
 
 These counts cover one turn on the indicated builds. The current fastest
 JAX implementation still needs its own hardware sample.
+
+### Testing early exits in the custom kernels
+
+The [CUDA votes](l40nativevotes.csv) and [Pallas votes](pallasl40votes.csv)
+experiments skipped repeated closure for unchanged hands. All 67 fields
+matched. They added 0.990 and 2.224 ms respectively. On turn 40 two Pallas
+owner kernels saved about 14 µs together, but earlier kernels took longer.
+The mean extra device time reached 1,861 µs against 1,846 µs for the parent.
+
+[CUDA pending responses](l40nativepending.csv) skipped empty response blocks.
+It averaged 0.987 ms across 57 turns. The 0.938 ms fully active mean covers
+only 21 turns. On turn 40 the ledger took 191 µs against 206 µs previously,
+while the hand calculation went from 171 to 186 µs. These different draws
+give little evidence of a repeatable overall improvement.
