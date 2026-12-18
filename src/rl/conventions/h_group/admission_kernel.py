@@ -224,8 +224,11 @@ def _safe(facts, row, routes, focus):
     eligible = (slots < 20) & (slots != facts.focus[row]) & ~facts.gotten[row, cards]
     side = eligible & facts.touched[row, cards] & ~facts.known_side[row, cards]
     side_uses = union(jnp.where(side, witness, 0), 0)
-    counts = facts.counts[row, jnp.minimum(slots, 24)]
-    existing = union(jnp.where((slots < 25) & (counts > 0), _bit(slots), 0), 0)
+    if facts.counts.shape[-1] == 1:
+        existing = facts.counts[row, 0]
+    else:
+        counts = facts.counts[row, jnp.minimum(slots, 24)]
+        existing = union(jnp.where((slots < 25) & (counts > 0), _bit(slots), 0), 0)
 
     # An original lower focus can serve itself without creating another copy.
     ids = facts.cards[row, cards].astype(jnp.int32)

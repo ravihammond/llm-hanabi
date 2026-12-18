@@ -146,7 +146,12 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
     same = (lanes[:, None] == (recipient * 4 + slots[None, :]))
     taken = jnp.max((same & gotten[:, None]).astype(jnp.int32), axis=0) != 0
     focus = _focus(clued | (recipient_ids < 0), touched[game, slots], taken, slots)
-    words, fresh, evidence, known, expendable, positions, guaranteed = outputs
+    # Only a hidden foreign observer needs its independent witness in place
+    # of the original domain. Admission and touch judgement ask for presence.
+    hidden = (owner == observer) & (owner != actor)
+    promised = jnp.where(hidden, witness, prior)
+    words, fresh, evidence, known, expendable, positions, guaranteed, existing = outputs
+    existing[game, column] = union(jnp.where(gotten, promised, 0), 0)
     for output, result in zip((words, fresh, evidence, known),
                               (prior, changed, witness, gotten.astype(jnp.uint32))):
         pl.store(output, key, result, mask=lanes < 20)
@@ -169,7 +174,7 @@ def prepare(state, authority, clue, conditioned, observers, dead, remaining):
 
     Returns:
         Sources before and after the clue, witnesses, protection flags,
-        recipient Trash, focus positions and guaranteed outside identities.
+        recipient Trash, focus positions, outside identities and prior promises.
     """
     # Four-card hands use one shared set of physical, prior and candidate rows.
     batch, columns = observers.shape
@@ -180,7 +185,7 @@ def prepare(state, authority, clue, conditioned, observers, dead, remaining):
     focus = jax.ShapeDtypeStruct((batch, columns), jnp.int32)
     outside = jax.ShapeDtypeStruct((batch, columns), jnp.uint32)
     compute = pl.pallas_call(
-        _kernel, out_shape=(full, full, full, full, hand, focus, outside),
+        _kernel, out_shape=(full, full, full, full, hand, focus, outside, outside),
         grid=(columns, batch), name="hsm_clue_hands",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     return compute(

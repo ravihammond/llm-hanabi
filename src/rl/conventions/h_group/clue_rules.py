@@ -24,6 +24,7 @@ from . import (
     save_rules,
     scope_recovery,
     support_lanes,
+    support_rules,
     touch_retention,
     wait_sources,
     prompt_waits,
@@ -48,6 +49,7 @@ class ClueContext(NamedTuple):
     outside_guarantees: jax.Array
     decisions: receiver_decisions.DecisionFacts | None = None
     conditioned_sources: jax.Array | None = None
+    existing: jax.Array | None = None
 
     @property
     def recipient_trash(self):
@@ -318,11 +320,12 @@ def _context(state, authority, clue, topology, prepared, original_ready):
         # Hand-local receiver reservations matter only at the clue recipient.
         # The same observer reads original and conditioned suppliers together.
         observers = prepared.observer_ids
-        sources, after, witnesses, gotten, trash, focus, guarantees = clue_hand_kernel.prepare(
+        hands = clue_hand_kernel.prepare(
             state, authority, clue, conditioned, observers, dead, remaining)
+        sources, after, witnesses, gotten, trash, focus, guarantees, existing = hands
         return ClueContext(clue, conditioned, gotten != 0, trash != 0, sources, witnesses,
                            focus, dead, remaining, observers, state.ready, original_ready,
-                           guarantees, conditioned_sources=after)
+                           guarantees, conditioned_sources=after, existing=existing)
     ids = state.hand_card_ids
     positive = state.literal_positive[jnp.arange(ids.shape[0])[:, None, None],
                                       jnp.maximum(ids, 0)]
@@ -344,23 +347,24 @@ def _context(state, authority, clue, topology, prepared, original_ready):
                        state.ready, original_ready, guarantees, decisions)
 
 
-def _existing_counts(context):
-    """Count original useful-source possibilities with foreign hidden proof.
+def _existing_promises(context):
+    """Collect original useful-source possibilities with foreign hidden proof.
 
     Args:
         context: Original giver-safe sources and observer-local protection.
 
     Returns:
-        Original possible useful-copy counts [B, O, 25].
+        One identity word per observer naming every existing promise.
     """
     # A hidden foreign possibility contributes only its independent witness.
+    if context.existing is not None:
+        return context.existing
     seats = jnp.arange(context.gotten.shape[2])
     hidden = (context.observer_ids[:, :, None, None] == seats[None, None, :, None])
     hidden &= seats[None, None, :, None] != context.clue.giver[:, None, None, None]
     evidence = jnp.where(hidden, context.witnesses, context.sources)
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
-    return jnp.sum(context.gotten[..., None] & ((evidence[..., None] & bits) != 0),
-                    axis=(2, 3))
+    active = jnp.where(context.gotten, evidence, 0)
+    return provenance.union(provenance.union(active, -1), -1)
 
 
 def _recipient_useful(state, context):
@@ -402,18 +406,18 @@ def _useful(context, new, known_side):
     Returns:
         Bad identity words and unexcused outside-bad identity words.
     """
-    # Count original protected sources once before adding this clue's new touches.
+    # A promised card needs a second new touch to collide with its own
+    # promise. One new promise is enough for any untouched card. A previous
+    # promise or a dead identity always counts independently of this clue.
     clue = context.clue
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(25, dtype=jnp.uint32))
-    counts = _existing_counts(context)
-    new_useful = new & ~known_side
     sources = _target(context.sources, clue) & clue.identity_mask[:, None, None]
-    present = (sources[..., None] & bits) != 0
-    added = jnp.sum(new_useful[..., None] & present, axis=2)
-    duplicated = counts[:, :, None, :] + added[:, :, None, :] - new_useful[..., None] >= 1
-    bad_bits = present & duplicated
-    bad = provenance.union(jnp.where(bad_bits, bits, 0), axis=-1)
-    bad |= sources & context.dead[:, None, None]
+    fresh = new & ~known_side
+    promised = jnp.where(fresh, sources, 0)
+    donors = tuple(promised[..., i] for i in range(promised.shape[-1]))
+    seen, repeated = support_rules._repeated_donors(donors)
+    collision = jnp.where(fresh, repeated[..., None], seen[..., None])
+    existing = _existing_promises(context) | context.dead[:, None]
+    bad = sources & (existing[..., None] | collision)
     outside = sources & ~bad
     return bad, jnp.where(known_side, 0, outside)
 
@@ -701,7 +705,7 @@ def _connection_inputs(state, authority, context, domain, known_side, original):
         _card_words(jnp.broadcast_to(restriction, shape)),
         _card_words(jnp.broadcast_to(touched, shape)), _card_words(jnp.broadcast_to(is_target & known_side[:, :, None], shape)),
         _card_words(state.ready.duplicated_masks), context.conditioned.original_required_masks,
-        playable, dead, heights.astype(jnp.int32), _existing_counts(context), *waits)
+        playable, dead, heights.astype(jnp.int32), _existing_promises(context)[..., None], *waits)
 
 
 def _receiver_connections(inputs, reserved, remaining):

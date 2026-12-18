@@ -928,10 +928,13 @@ def _stage_safe(facts, lane, completed):
     new = (lane.roles == 3) & suppliers
     focus_bit = jnp.uint32(1) << lane.identity.astype(jnp.uint32)
     self_supply = (lane.masks == focus_bit) & jnp.any(lane.candidates == facts.cards[facts.focus], axis=-1)
-    bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
-    # Pack earlier useful-copy promises once instead of expanding every stage
-    # against every identity. Any overlap still spends an existing promise.
-    counted = provenance.union(jnp.where(facts.counts > 0, bits, jnp.uint32(0)), 0)
+    # Direct callers can supply counts. Prepared clues already name all
+    # original useful promises in one membership word.
+    if facts.counts.shape[-1] == 1:
+        counted = facts.counts[0]
+    else:
+        bits = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
+        counted = provenance.union(jnp.where(facts.counts > 0, bits, jnp.uint32(0)), 0)
     existing = (lane.masks & counted) != 0
     repeated = jnp.sum(new[None, :] & (lane.masks[:, None] == lane.masks[None, :]), axis=-1) > 1
     side = facts.touched & eligible & ~facts.known_side
