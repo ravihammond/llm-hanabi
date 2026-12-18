@@ -925,7 +925,9 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
         reserved = jnp.where(simplified, 0, touch_inputs.reserved)
         inputs = _receiver_connections(inputs, reserved, remaining)
 
-    connected = connection_rules.build(inputs, saved.masks)
+    # Inactive training rows cannot supply a record or a verdict.
+    active = clue.active if context.conditioned_sources is not None else None
+    connected = connection_rules.build(inputs, saved.masks, active=active)
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
                           prepared=touch_inputs)
     touch = _complete_touch(context, connected, touch)

@@ -1,6 +1,7 @@
 """Admit ordered original Prompt attempts without replaying earlier cards."""
 
 from functools import partial
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -8,7 +9,8 @@ import numpy as np
 import pytest
 
 from rl.conventions.h_group import (
-    action_diagnostics, clue_sources, connection_rules, knowledge, provenance, records, scope_records,
+    action_diagnostics, admission_kernel, clue_sources, connection_rules, knowledge,
+    provenance, records, scope_records,
 )
 from rl.conventions.h_group.game_topology import Topology
 from tests.src.rl.conventions.h_group import (
@@ -17,6 +19,31 @@ from tests.src.rl.conventions.h_group import (
 
 
 _prepare_three = jax.jit(partial(knowledge.prepare_ready, topology=Topology.standard(3)))
+# Each prefix below has only its named hand and no outside wait sources.
+_prefix_safe = jax.jit(partial(connection_rules._prefix_safe, outside=jnp.uint32(0)))
+
+
+@pytest.mark.jax
+def test_admission_keeps_order_and_restores_original_card_ids(monkeypatch):
+    """Keep all five attempt positions distinct while hands use short addresses."""
+    # Deliberately place card zero last and a high original ID in the first slot.
+    # The second row also exercises missing attempts in the middle of a window.
+    cards = jnp.array([[49, 31, 17, 3, 0]], jnp.int8)
+    attempts = jnp.array([[1, 2, 3, 4, 5], [5, 0, 1, 0, 2], [0] * 5], jnp.uint32)
+    shifts = 6 * jnp.arange(5, dtype=jnp.uint32)
+    windows = jnp.sum(attempts << shifts, -1, dtype=jnp.uint32)[:, None]
+    facts = SimpleNamespace(
+        cards=cards, owners=jnp.zeros_like(cards), target=jnp.array([1]),
+        conditioned=jnp.ones_like(cards, dtype=jnp.uint32), dead=jnp.zeros(1, jnp.uint32),
+        useful_copy_guaranteed=jnp.zeros_like(cards, bool), conditions=jnp.zeros_like(cards, bool))
+
+    # CPU JAX supplies the same union as the warp used at publication.
+    monkeypatch.setattr(admission_kernel, "union", provenance.union)
+    masks = jnp.ones_like(windows)
+    established, restored = admission_kernel._established(facts, 0, masks, 17 * masks, windows)
+    decoded = ((restored >> shifts) & 63).astype(jnp.int32) - 1
+    assert decoded.tolist() == [[49, 31, 17, 3, 0], [0, -1, 49, -1, 31], [-1] * 5]
+    assert established.tolist() == [True, True, False]
 
 
 def _original_prefix_words(case):
@@ -136,7 +163,7 @@ def test_original_prompt_admission_consumes_each_card_and_preserves_frozen_reade
         tuple(1 << identity for identity in identities), (True,) * 5,
         tuple(int(count) for count in scope.capacity))
     assert physical.feasible
-    assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane)[0]) is safe
+    assert bool(_prefix_safe(facts, lane)[0]) is safe
 
     # The actual reader consumer restores the outer-hidden original windows.
     # Learning G1/W1 does not erase the four original safe-One colours, just as
@@ -300,7 +327,7 @@ def test_each_original_actor_prefix_keeps_its_local_red_constraint_and_physical_
     assert physical.feasible
     for original in attempts:
         lane = _original_actor_prefix_lane(original)
-        assert bool(jax.jit(connection_rules._prefix_safe)(facts, lane)[0])
+        assert bool(_prefix_safe(facts, lane)[0])
         wrong = 5 if require_red else 0
         word = jnp.uint32(1 << wrong)
         changed = facts._replace(sources=facts.sources.at[original].set(word),
@@ -309,7 +336,7 @@ def test_each_original_actor_prefix_keeps_its_local_red_constraint_and_physical_
         counterexample = matching_oracle.support(
             tuple(changed.conditioned_sources[:10].tolist()), (True,) * 10, tuple(capacity))
         assert counterexample.feasible
-        assert not bool(jax.jit(connection_rules._prefix_safe)(changed, lane)[0])
+        assert not bool(_prefix_safe(changed, lane)[0])
         assert lane.candidates[0].tolist() == [original, 9, -1, -1, -1]
         assert int(facts.support[original]) == 1082401
 

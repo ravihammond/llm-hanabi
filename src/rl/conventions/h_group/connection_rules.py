@@ -1233,12 +1233,13 @@ def _qualify(facts, lanes, saved_masks, bits, unsafe, completed, delayed):
     return lanes, recognized, unsafe, completed_mask, unresolved, established
 
 
-def build(inputs, saved_masks=None):
+def build(inputs, saved_masks=None, *, active=None):
     """Run bounded observer jobs and construct immutable original route records.
 
     Args:
         inputs: Inputs fields beginning with game and observer axes.
         saved_masks: Admitted Save words, or no Save alternatives when omitted.
+        active: Optional game mask for training rows with a physical clue.
 
     Returns:
         Original PlayRoutes and compact masks for the shared clue classifier.
@@ -1260,7 +1261,7 @@ def build(inputs, saved_masks=None):
             and inputs.cards.shape[-1] == 20 and inputs.required.shape[-1] == 5):
         from . import meaning_kernel
 
-        result = meaning_kernel.build(Inputs(*queued), saved_masks.reshape(-1))
+        result = meaning_kernel.build(Inputs(*queued), saved_masks.reshape(-1), active)
     else:
         result = workers.map_jobs(_build_observer, saved_masks.reshape(-1), *queued)
 

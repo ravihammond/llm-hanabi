@@ -122,7 +122,7 @@ def _cards(facts, row, table):
     slots = jnp.arange(32)
     position = jnp.minimum(slots, 19)
     valid = slots < 20
-    ids = jnp.where(valid, facts.cards[row, position].astype(jnp.int32), -1)
+    ids = jnp.where(valid & (facts.cards[row, position] >= 0), position, -1)
     owners = position // 4
     support = facts.support[row, position]
     sources = facts.sources[row, position]
@@ -243,7 +243,7 @@ def _choose(table, cards, required, permission, committed):
 
 
 def _window(cards, members):
-    """Pack five original IDs newest first using six bits per stable card.
+    """Pack current physical slots newest first until the final admission.
 
     Args:
         cards: Padded twenty-card observer hand.
@@ -369,7 +369,7 @@ def _clockwise(table, cards, chosen, fallback, focus):
         focus: Stable ID of this group's focus.
 
     Returns:
-        Four packed windows of original stable IDs.
+        Four packed windows of current physical positions.
     """
     # Each eligible owner contributed exactly one slot. Count preceding
     # clockwise seats to find that slot's original candidate ordinal.
@@ -413,8 +413,8 @@ def _blind(facts, row, table, cards, prefix, required, active):
     permitted = free & (count > 0) & ((fallback & immediate) | ~known)
     conditional = (count > 1) | fallback
     chosen = jnp.where(conditional[:, None], available, matching)
-    windows = _clockwise(table, cards, chosen, fallback,
-                         facts.cards[row, table.focus].astype(jnp.int32))
+    focus = jnp.where(facts.cards[row, table.focus] >= 0, table.focus, -1)
+    windows = _clockwise(table, cards, chosen, fallback, focus)
 
     # A visible blind card can replace an inferred Play, never an old Prompt.
     matching = chosen & (cards.visible == required[:, None])
@@ -434,7 +434,37 @@ def _blind(facts, row, table, cards, prefix, required, active):
     return selected, jnp.where(use, windows, prefix.candidates)
 
 
-def _kernel(facts, identities, saved, old, attempts, selected, windows, refined):
+def _kernel(facts, identities, saved, active, *outputs):
+    """Read suppliers only for a game with a real clue or a discard question.
+
+    Args:
+        facts: Frozen physical and conditioned inputs.
+        identities: Ascending candidate identities.
+        saved: Independent Save permissions.
+        active: Game-level presence of a clue, or None for direct callers.
+        *outputs: Ordinary and blind supplier windows and refinements.
+    """
+    # A real clue still computes its unused padded alternatives because the
+    # original ledger retains them. A hypothetical giver has no such ledger.
+    if active is None:
+        return _vote(facts, identities, saved, *outputs)
+    row, lane = pl.program_id(0), pl.program_id(1)
+    columns = identities.shape[0] // active.shape[0]
+    enabled = active[row // columns]
+    if columns == 1:
+        enabled &= identities[row, lane] < 25
+
+    def unused():
+        """Keep the unused supplier arrays in a defined neutral state."""
+        # No later admission can infer a Play from these empty windows.
+        for output in outputs[:-1]:
+            output[row, lane, jnp.arange(4)] = jnp.zeros(4, jnp.uint32)
+        outputs[-1][row, lane] = jnp.uint32(0)
+
+    jax.lax.cond(enabled, lambda: _vote(facts, identities, saved, *outputs), unused)
+
+
+def _vote(facts, identities, saved, old, attempts, selected, windows, refined):
     """Read the four ordered prerequisites of one observer and focus identity.
 
     Args:
@@ -486,12 +516,13 @@ def _kernel(facts, identities, saved, old, attempts, selected, windows, refined)
     refined[row, lane] = prefix.refined.astype(jnp.uint32)
 
 
-def build(facts, saved):
+def build(facts, saved, active=None):
     """Interpret the original five focus alternatives in one batched launch.
 
     Args:
         facts: Game and observer lanes flattened into independent rows.
         saved: Existing Save masks in the same order.
+        active: Optional game mask for actual and hypothetical questions.
 
     Returns:
         Original lane records and classifications after ordinary admission.
@@ -506,6 +537,6 @@ def build(facts, saved):
         _kernel, out_shape=(stage, stage, stage, stage, flag),
         grid=identities.shape, name="hsm_clue_suppliers",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
-    old, attempts, selected, windows, refined = run(facts, identities, saved)
+    old, attempts, selected, windows, refined = run(facts, identities, saved, active)
     votes = old, attempts, selected, windows
-    return admission_kernel.admit(facts, identities, saved, votes, refined)
+    return admission_kernel.admit(facts, identities, saved, votes, refined, active)
