@@ -314,6 +314,13 @@ class _Candidates:
         return _candidate(self.words[key[:-1]], key[-1])
 
 
+def attempts(play):
+    """Return just the physical attempt positions a response can consume."""
+    # In five-player play a Prompt has four cards and a blind window has
+    # three intervening seats plus the focus. Other layouts keep all slots.
+    return range(4 if isinstance(play.candidate_ids, _Candidates) else hsm_types.MAX_CANDIDATES)
+
+
 class _Field:
     """Read a retained stage field from only the rows used by this worker."""
 

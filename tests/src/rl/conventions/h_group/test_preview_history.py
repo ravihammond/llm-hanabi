@@ -3,19 +3,49 @@
 
 """Check preview evidence through reset, missed responses and training adapters."""
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import jax
 import jax.numpy as jnp
+from jax.experimental import pallas as pl
 import numpy as np
 import pytest
 
 from rl.conventions.h_group import HGroupRuntime, HGroupTrainingState
-from rl.conventions.h_group import index_kernel, knowledge, preview_history, prompt_waits, records
+from rl.conventions.h_group import index_kernel, jobs, knowledge, preview_history, prompt_waits, records
 from rl.conventions.h_group import prospective, record_geometry, storage, workers
 from rl.conventions.h_group.turn_carry import Carry
 from tests.src.rl.conventions.h_group import scenario_support
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("count", [0, 1, 4, 5, 8])
+def test_response_rows_never_overwrite_a_previous_game(monkeypatch, count):
+    """Exercise empty, sparse and dense responses with interleaved idle games."""
+    # Interpret the same Pallas program so a masked lane still has to keep
+    # its destination separate from a neighbouring game's position.
+    monkeypatch.setattr(pl, "pallas_call", partial(pl.pallas_call, interpret=True))
+    active = (jnp.arange(16) % 2 == 0) & (jnp.arange(16) < 2 * count)
+    case, rows = preview_history._affected_rows(active, 4)
+    expected = np.flatnonzero(active).tolist()[:4]
+    assert int(case) == int(count > 0) + int(count > 4)
+    assert rows.tolist() == expected + [16] * (4 - len(expected))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("live", [0, 1, 3, 12, 16])
+def test_clue_assignment_matches_ordinary_game_order(monkeypatch, live):
+    """Keep every question in its original game, even between idle positions."""
+    # Make holes within the clue rows and between occupied games. A full
+    # queue must still grant at least one slot to every game with a question.
+    pending = (jnp.arange(40)[None, :] + jnp.arange(16)[:, None]) % 3 == 0
+    pending &= ((jnp.arange(16) * 7) % 16 < live)[:, None]
+    ordinary = jobs._pack_alternatives(pending)
+    monkeypatch.setattr(pl, "pallas_call", partial(pl.pallas_call, interpret=True))
+    assigned = jobs._assign_alternatives(pending)
+    jax.tree.map(np.testing.assert_array_equal, assigned, ordinary)
 
 
 @pytest.mark.jax

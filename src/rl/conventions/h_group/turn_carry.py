@@ -9,6 +9,58 @@ import jax.numpy as jnp
 _MAX_FIELD_BYTES_PER_GAME = 2048
 
 
+def _use_program(field):
+    """Keep CPU calls and small repairs on their ordinary array operations."""
+    # Traced training fields arrive with a full game axis on the GPU.
+    return (field.shape[0] > 128 and isinstance(field, jax.core.Tracer)
+            and jax.default_backend() == "gpu")
+
+
+def _write_fields(groups):
+    """Bundle the short tracker fields using the same rows as the reader.
+
+    Args:
+        groups: One list per retained type or contiguous native field.
+
+    Returns:
+        Packed training rows in the original group order.
+    """
+    from jax.experimental import pallas as pl
+
+    # Outside the full synchronized game, XLA can join tiny blocks on its own.
+    batch = groups[0][0].shape[0]
+    indices = [i for i, group in enumerate(groups) if len(group) > 1]
+    if not indices or not _use_program(groups[0][0]):
+        return tuple(jnp.concatenate(fields, 1) if len(fields) > 1 else fields[0]
+                     for fields in groups)
+
+    # Keep the large arrays out of the kernel. Every short field is consumed
+    # once by the same program that writes its destination game.
+    rows = tuple(tuple(groups[i]) for i in indices)
+    outputs = tuple(jax.ShapeDtypeStruct((batch, sum(f.shape[1] for f in row)), row[0].dtype)
+                    for row in rows)
+
+    def kernel(inputs, *blocks):
+        """Copy these native fields into contiguous intervals of their row."""
+        # Each field may finish before its last vector, without writing padding.
+        game = pl.program_id(0)
+        for row, block in zip(inputs, blocks, strict=True):
+            start = 0
+            for field in row:
+                width = field.shape[1]
+                columns = jnp.arange(pl.next_power_of_2(width))
+                used = columns < width
+                values = pl.load(field, (game, columns), mask=used)
+                pl.store(block, (game, start + columns), values, mask=used)
+                start += width
+
+    run = pl.pallas_call(
+        kernel, out_shape=outputs, grid=(batch,), name="hsm_write_fields",
+        compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
+    blocks = dict(zip(indices, run(rows), strict=True))
+    return tuple(blocks.get(i, fields[0]) for i, fields in enumerate(groups))
+
+
 def _read_fields(blocks, layout):
     """Expose every packed input with one launch for all short fields.
 
@@ -23,8 +75,7 @@ def _read_fields(blocks, layout):
 
     # Host inspection and short repair batches retain their ordinary slices.
     batch = blocks[0].shape[0]
-    tracing = isinstance(blocks[0], jax.core.Tracer)
-    if batch <= 128 or not tracing or jax.default_backend() != "gpu":
+    if not _use_program(blocks[0]):
         return [blocks[i] if blocks[i].shape == shape else
                 blocks[i][:, start:stop].reshape(shape)
                 for i, start, stop, shape in layout]
@@ -110,8 +161,7 @@ class Carry:
             layout.append((block, start, lengths[block], field.shape))
 
         # Compact only at the boundary, after every consumer has finished.
-        blocks = tuple(jnp.concatenate(fields, axis=1) if len(fields) > 1 else fields[0]
-                       for fields in groups)
+        blocks = _write_fields(groups)
         return cls(blocks, tuple(layout), structure)
 
     def replace_rows(self, indices, updates):

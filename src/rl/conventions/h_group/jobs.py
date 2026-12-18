@@ -322,6 +322,59 @@ def _store_requested(previous, verdict, action_ids, legal, selected, enabled):
     return jax.tree.map(publish, previous, verdict)
 
 
+def _assign_alternatives(pending):
+    """Reserve adjacent unanswered questions without replicating each history.
+
+    Args:
+        pending: Remaining legal questions for each selected discard.
+
+    Returns:
+        Selected questions, original game and clue IDs, and active slots.
+    """
+    from jax.experimental import pallas as pl
+
+    # Give every game the same allowance. A game with fewer legal clues
+    # returns the unused slots, preserving the original question order.
+    batch, width = pending.shape
+
+    def allocate(sizes, starts, ends):
+        """Find each game's interval in a single parallel prefix pass."""
+        # At least one question fits for every active game.
+        game = jnp.arange(batch)
+        count = sizes[game]
+        active = jnp.sum((count > 0).astype(jnp.int32))
+        count = jnp.minimum(count, batch // jnp.maximum(active, 1))
+        stop = jax.lax.cumsum(count, axis=0)
+        starts[game] = stop - count
+        ends[game] = stop
+
+    def publish(mask, starts, ends, chosen, source, code):
+        """Publish the rank and original card question for each occupied slot."""
+        # Only selected positions write, and all destinations are disjoint.
+        row = pl.program_id(0)
+        column = jnp.arange(pl.next_power_of_2(width))
+        valid = column < width
+        question = pl.load(mask, (row, column), mask=valid, other=False)
+        position = starts[row] + jax.lax.cumsum(question.astype(jnp.int32), axis=0) - 1
+        use = question & (position < ends[row])
+        pl.store(chosen, (row, column), use, mask=valid)
+        # Masked lanes must never share the preceding question's destination.
+        position = jnp.where(use, position, batch)
+        pl.store(source, (position,), jnp.full_like(column, row), mask=use)
+        pl.store(code, (position,), column, mask=use)
+
+    rows = jax.ShapeDtypeStruct((batch,), jnp.int32)
+    choices = jax.ShapeDtypeStruct(pending.shape, pending.dtype)
+    prefix = pl.pallas_call(allocate, out_shape=(rows, rows), grid=(1,), name="hsm_offsets")
+    write = pl.pallas_call(
+        publish, out_shape=(choices, rows, rows), grid=(batch,), name="hsm_alternatives",
+        compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
+    starts, ends = prefix(pending.sum(-1, dtype=jnp.int32))
+    chosen, games, codes = write(pending, starts, ends)
+    enabled = jnp.arange(batch) < ends[-1]
+    return chosen, jnp.where(enabled, games, 0), jnp.where(enabled, codes, 0), enabled
+
+
 def _pack_alternatives(pending):
     """Share idle GPU rows among games still needing a clue witness.
 
@@ -334,6 +387,9 @@ def _pack_alternatives(pending):
     # Give each unfinished game the same allowance. Its first question always
     # fits, and the total number of scheduled questions cannot exceed the batch.
     batch = pending.shape[0]
+    # A single prefix program takes a power-of-two vector of game counts.
+    if 128 < batch <= 1024 and batch & (batch - 1) == 0 and workers.parallel_tiles():
+        return _assign_alternatives(pending)
     active = jnp.any(pending, axis=-1).sum()
     rank = jnp.cumsum(pending, axis=-1)
     chosen = pending & (rank * active <= batch)

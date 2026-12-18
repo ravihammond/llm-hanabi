@@ -37,6 +37,7 @@ class _Ledger(NamedTuple):
     masks: jax.Array
     strength: jax.Array
     beliefs: jax.Array
+    count: jax.Array
 
 
 class _Evidence(NamedTuple):
@@ -153,7 +154,7 @@ def _window(play, key, enabled, lookup, event, focus):
     length = position = count = zero
     first = zero - 1
     original = member = blocked = fallback = answered = passed = absent
-    for attempt in range(5):
+    for attempt in storage.attempts(play):
         card = play.candidate_ids[(*key, attempt)].astype(jnp.int32)
         safe = jnp.maximum(card, 0)
         length = jnp.where(card >= 0, attempt + 1, length)
@@ -235,29 +236,45 @@ def _pass(play, focus_ids, lookup, events, simplified, alive, cursor, *guards):
         cursor: Output original response cursors.
         *guards: Optional readiness blockers for simultaneous pass prediction.
     """
-    # Neither a public answer nor a delayed refusal can occur in this branch.
+    # Independent alternatives occupy adjacent threads. Every original
+    # observer keeps its physical address even when no question was asked.
     play = storage.read_routes(play)
-    event = _event(events, lookup, simplified, pl.program_id(0), pl.program_id(1))
-    key, valid = _rows(play, event)
+    game, observer = pl.program_id(1), pl.program_id(2)
+    event = _event(events, lookup, simplified, game, observer)
+    offsets = (pl.program_id(0) * 32 + jnp.arange(32))[:, None]
+    groups = play.alive.shape[2]
+    key = game, observer, jnp.minimum(offsets // 5, groups - 1), offsets % 5
+    valid = offsets < groups * 5
+    live = play.alive[key]
+    old = play.cursor[_stages(key)].astype(jnp.int32)
     _, first = _pending(play, key)
-    index = (*key, jnp.minimum(first, 3))
-    focus = focus_ids[key[:3]]
-    window = _window(play, index, play.candidate_enabled[index], lookup, event, focus)
-    active = valid & (first < 4) & event.active & play.alive[key] & (window.count > 0)
-    allowed = event.usable & play.evidence_allowed[key]
-    missed, passing, _, _, slot = _silence(
-        play, index, active, window, lookup, event, allowed, focus)
-    exhausted = passing & (window.position + 1 == window.length)
-    surviving = play.alive[key] & ~missed & ~exhausted
-    advance = passing[:, :, None] & (jnp.arange(4) == first[:, :, None])
-    updated = jnp.where(advance, window.position[:, :, None] + 1,
-                        play.cursor[_stages(key)].astype(jnp.int32))
-    _write(alive, event, surviving)
-    _write(cursor, event, updated)
-    if guards:
+    awake = valid & (first < 4) & event.active & live
+
+    def respond():
+        """Read only the first pending stage of this active response."""
+        # Neither a public answer nor a delayed refusal occurs during a pass.
+        index = (*key, jnp.minimum(first, 3))
+        focus = focus_ids[key[:3]]
+        window = _window(play, index, play.candidate_enabled[index], lookup, event, focus)
+        active = awake & (window.count > 0)
+        allowed = event.usable & play.evidence_allowed[key]
+        missed, passing, _, _, slot = _silence(
+            play, index, active, window, lookup, event, allowed, focus)
+        exhausted = passing & (window.position + 1 == window.length)
+        advance = passing[:, :, None] & (jnp.arange(4) == first[:, :, None])
+        updated = jnp.where(advance, window.position[:, :, None] + 1, old)
         bit = _bit(slot)
         blocked = jnp.where(missed, jnp.uint32(0) - bit, jnp.where(passing, bit, 0))
-        _write(guards[0], event, blocked)
+        return live & ~missed & ~exhausted, updated, blocked
+
+    pending = jnp.max(awake.astype(jnp.int32)) != 0
+    unchanged = live, old, jnp.zeros_like(live, jnp.uint32)
+    values = jax.lax.cond(pending, respond, lambda: unchanged)
+    dest = game, observer, offsets // 5, offsets % 5
+    for output, value in zip((alive, cursor, *guards), values):
+        index = _stages(dest) if value.ndim == 3 else dest
+        mask = valid[:, :, None] if value.ndim == 3 else valid
+        pl.store(output, index, value.astype(output.dtype), mask=mask)
 
 
 def _count_veto(evidence, event, blockers):
@@ -374,6 +391,27 @@ def _explain(bank, key, first, lookup, event, valid, source=None):
 
 
 def _actor(bank, evidence, lookup, events, simplified, group, focus, required, enabled):
+    """Ask for hidden actor evidence only after a successful public play."""
+    # No other action can consume a private Finesse explanation.
+    game = pl.program_id(0)
+
+    def certify():
+        """Compare every viable original explanation of the real play."""
+        # Successful plays keep the original observer-specific evidence.
+        _certify(bank, evidence, lookup, events, simplified, group, focus, required, enabled)
+
+    def absent():
+        """Mark the actor evidence as unusable for every other action."""
+        # These four fields become inaccessible when the flag is zero.
+        group[game] = jnp.int32(0)
+        focus[game] = jnp.int32(-1)
+        required[game] = jnp.uint32(0)
+        enabled[game] = jnp.int32(0)
+
+    jax.lax.cond(events.successful[game], certify, absent)
+
+
+def _certify(bank, evidence, lookup, events, simplified, group, focus, required, enabled):
     """Certify a unique original actor Finesse without exporting hidden faces.
 
     Args:
@@ -505,7 +543,7 @@ def _defer(bank, evidence, lookup, event, key, focus, permitted, future):
     required = play.stage_identity_masks[index]
     cursor = play.cursor[index].astype(jnp.int32)
     possible = supplied = hidden = jnp.zeros_like(required)
-    for attempt in range(5):
+    for attempt in storage.attempts(play):
         card = play.candidate_ids[(*index, attempt)].astype(jnp.int32)
         safe = jnp.maximum(card, 0)
         owner = lookup.owners[event.game, safe].astype(jnp.int32)
@@ -648,7 +686,11 @@ def _attribution(bank, evidence, lookup, events, simplified, trusted, sources, o
         answered = alive & bank.play.evidence_allowed[key] & bank.accepted[key[:3]]
         answered &= explanation.answered
         focus = bank.focus[key[:3]].astype(jnp.int32)
-        later = _defer(bank, evidence, lookup, event, key, focus, answered, future)
+        # A later Finesse can only be narrowed by a trusted earlier answer.
+        revisit = jnp.max((answered[:, :, None] & future).astype(jnp.int32)) != 0
+        later = jax.lax.cond(
+            revisit, lambda: _defer(bank, evidence, lookup, event, key, focus, answered, future),
+            lambda: jnp.zeros_like(alive, jnp.uint32))
         flags = alive.astype(jnp.uint32) | (saved.astype(jnp.uint32) << jnp.uint32(1))
         flags |= withdrawn.astype(jnp.uint32) << jnp.uint32(2)
         return flags | (later << jnp.uint32(3))
@@ -716,6 +758,48 @@ def _progress(bank, lookup, event, key, votes, trusted, complete):
 
 
 def _commit(bank, lookup, events, simplified, decisions, votes, preview, *outputs):
+    """Revisit only original lanes that can hold a response in this game.
+
+    Args:
+        bank: Original observer ledger with the live prefix length.
+        lookup: Public hand, current identity and response information.
+        events: Real selected actions for the parallel game batch.
+        simplified: Decisions removed after earlier contradictions.
+        decisions: Public response permission and retirement facts.
+        votes: Already selected Play or Save explanations.
+        preview: Predicted pass for the same observer when present.
+        *outputs: Mutable original fields and optional progress.
+    """
+    # In a standard private bank every unused response byte is zero,
+    # including the one-based answer encoded in an empty stage.
+    game, observer = pl.program_id(1), pl.program_id(2)
+    start = pl.program_id(0) * 32
+
+    def retire():
+        """Apply the ordinary response sequence to this populated block."""
+        # Keep the full original branch at the edge of the live prefix.
+        _retire(bank, lookup, events, simplified, decisions, votes, preview, *outputs)
+
+    def empty():
+        """Fill an untouched suffix without consulting any clue premise."""
+        # All original fields keep their public shape and unused sentinel.
+        offsets = (start + jnp.arange(32))[:, None]
+        dest = game, observer, offsets // 5, offsets % 5
+        valid = offsets < votes.shape[2] * 5
+        for output in outputs:
+            stages = len(output.shape) == 5
+            shape = (32, 1, 4) if stages else (32, 1)
+            mask = valid[:, :, None] if stages else valid
+            index = _stages(dest) if stages else dest
+            pl.store(output, index, jnp.zeros(shape, output.dtype), mask=mask)
+
+    if bank.play.stage_roles is None:
+        jax.lax.cond(start < bank.count[game] * 5, retire, empty)
+    else:
+        retire()
+
+
+def _retire(bank, lookup, events, simplified, decisions, votes, preview, *outputs):
     """Commit independent lane results without a second cross-group reduction.
 
     Args:
@@ -802,9 +886,10 @@ def passed(state, lookup, events, capture):
     outputs = _shape(play.alive), _shape(play.cursor)
     if capture:
         outputs += (jax.ShapeDtypeStruct(play.alive.shape, jnp.uint8),)
+    grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
     run = pl.pallas_call(
-        _pass, out_shape=outputs, grid=play.alive.shape[:2], name="hsm_pass_response",
-        compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})
+        _pass, out_shape=outputs, grid=grid, name="hsm_pass_response",
+        compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
     alive, cursor, *guards = run(
         play, bank.focus_card_ids, lookup, events, state.ready.simplified)
     play = play.replace(alive=alive, cursor=cursor)
@@ -875,7 +960,7 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
     save = history.save_routes
     bank = _Ledger(play, save, history.focus_card_ids, history.accepted,
                    history.touched_card_ids, history.touch_masks, history.touch_strength,
-                   history.touch_belief_masks)
+                   history.touch_belief_masks, history.count)
     evidence = _evidence(state, before, lookup, events.actor)
     shared = bank, evidence, lookup, events, state.ready.simplified
     shape = jax.ShapeDtypeStruct

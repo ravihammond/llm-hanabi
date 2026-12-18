@@ -452,6 +452,69 @@ def _project(state, context, changed, project):
     return workers.select_lanes(changed, ready, original)
 
 
+def _affected_rows(affected, width):
+    """Number the games needing fresh decisions in their original game order.
+
+    Args:
+        affected: Whether a response can change each game's stored decisions.
+        width: Number of spare rows for a small repair.
+
+    Returns:
+        Empty, narrow or full case number and the narrow case's game indices.
+    """
+    from jax.experimental import pallas as pl
+
+    # Each marked row owns exactly one position. An unfilled row is assigned
+    # the out-of-range index so it cannot replace another game's decisions.
+    batch = affected.size
+
+    def assign(flags, branch, rows):
+        """Count changed rows and fill unused positions in the same program."""
+        # A dense turn rebuilds every row and never consumes the narrow list.
+        games = jnp.arange(pl.next_power_of_2(batch))
+        live = pl.load(flags, (games,), mask=games < batch, other=False)
+        ends = jax.lax.cumsum(live.astype(jnp.int32), axis=0)
+        count = jnp.max(ends)
+        branch[()] = (count > 0).astype(jnp.int32) + (count > width).astype(jnp.int32)
+        assigned = live & (ends <= width)
+        destination = jnp.where(assigned, ends - 1, width)
+        pl.store(rows, (destination,), games, mask=assigned)
+        pad = jnp.arange(pl.next_power_of_2(width))
+        pl.store(rows, (pad,), jnp.full_like(pad, batch), mask=(pad >= count) & (pad < width))
+
+    run = pl.pallas_call(
+        assign, out_shape=(jax.ShapeDtypeStruct((), jnp.int32),
+                           jax.ShapeDtypeStruct((width,), jnp.int32)),
+        grid=(1,), name="hsm_response_rows",
+        compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})
+    return run(affected)
+
+
+def _affected_games(snapshot, acting, changes, physical, project):
+    """Select changed evidence and decisions for the current acting player.
+
+    Args:
+        snapshot: Saved hands and the giver for which they are valid.
+        acting: Current player indicators for each game.
+        changes: Changed response columns and games asking a question.
+        physical: Current literal hand matches.
+        project: Whether the caller needs complete decision updates.
+
+    Returns:
+        Acting seats, changed observers and games needing fresh hands.
+    """
+    # Donors must match both the physical state and the actual giver.
+    changed, requested = changes[:2]
+    giver = jnp.argmax(acting, -1)
+    failed = ~jnp.all(physical.feasible, -1)
+    stale = ~snapshot.valid | (snapshot.giver != giver) | failed
+    affected = requested & (stale | jnp.any(changed, -1))
+    if project:
+        changed |= failed[:, None]
+        affected |= jnp.any(changed, -1)
+    return giver, changed, affected
+
+
 def refresh(snapshot, acting, changes, data, derive, project=None):
     """Refresh donors and optional decisions together for changed games.
 
@@ -475,18 +538,13 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
     # substitutions and must share the same field layout as fresh captures.
     snapshot = snapshot._replace(indexed=None)
     state, physical = data[:2]
-    changed, requested = changes[:2]
-    giver = jnp.argmax(acting, -1)
-    failed = ~jnp.all(physical.feasible, -1)
-    stale = ~snapshot.valid | (snapshot.giver != giver) | failed
-    affected = requested & (stale | jnp.any(changed, -1))
-    original = None
-    if project is not None:
-        original = state.ready
-        changed |= failed[:, None]
-        affected |= jnp.any(changed, -1)
+    giver, changed, affected = _affected_games(snapshot, acting, changes, physical, project is not None)
+    original = state.ready if project is not None else None
     width = prospective.projection_width(affected.size)
     compact = project is not None and knowledge.packed_rounds(state.clues, data[4])
+
+    if compact:
+        case, slots = _affected_rows(affected, width)
 
     def sparse():
         """Patch all affected games together at the sparse projection width."""
@@ -497,7 +555,8 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
         def repair():
             """Derive once, then return both results to their physical games."""
             # Padding has no destination. It can never overwrite a real game.
-            games = jnp.nonzero(affected, size=width, fill_value=affected.size)[0]
+            games = slots if compact else jnp.nonzero(
+                affected, size=width, fill_value=affected.size)[0]
             source = jnp.minimum(games, affected.size - 1)
             inputs = knowledge.select_inputs(data, source)
             fresh = derive(*inputs)
@@ -511,6 +570,8 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
                     lambda old, new: old.at[games].set(new, mode="drop"), original, updates)
             return _merge(current[0], games, fresh), ready
 
+        if compact:
+            return repair()
         return jax.lax.cond(jnp.any(affected), repair, lambda: current)
 
     def full():
@@ -526,7 +587,10 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
             return Carry.pack(ready, capture(context, giver))
         return context, ready
 
-    result = jax.lax.cond(affected.sum() <= width, sparse, full)
+    if compact:
+        result = jax.lax.switch(case, (lambda: Carry.pack(original, snapshot), sparse, full))
+    else:
+        result = jax.lax.cond(affected.sum() <= width, sparse, full)
     return _restore_selected(result, compact, data, giver, original)
 
 
