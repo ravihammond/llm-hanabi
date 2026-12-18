@@ -46,6 +46,38 @@ first trained turn.
 | [Ordinary JAX experiment](plainbarrier.csv), 9545128 | 0.1092 s | 1.4181 s | 1.3089 s | 22.57 ms | 23.00 ms |
 | [JAX Pallas response reuse](barrierless.csv), 9545130 | 0.1071 s | 0.4731 s | 0.3661 s | 6.31 ms | 6.45 ms |
 | [JAX Pallas shared eligibility](readerplan.csv), 9545512 | 0.1091 s | 0.4550 s | 0.3458 s | 5.96 ms | 6.10 ms |
+| [9996c933](9996c933.csv), 9545700 | 0.1070 s | 0.4596 s | 0.3526 s | 6.08 ms | 6.20 ms |
+| [Independent 9996c933 deals](9996c933-holdout.csv), 9545664 | 0.1030 s | 0.4477 s | 0.3447 s | 6.16 ms | 6.25 ms |
+| [773eb5b3](773eb5b3.csv), 9545754 | 0.1070 s | 0.4316 s | 0.3246 s | 5.60 ms | 5.71 ms |
+| [Independent 773eb5b3 deals](773eb5b3-holdout.csv), 9545752 | 0.1076 s | 0.4350 s | 0.3274 s | 5.85 ms | 5.94 ms |
+| [Ordinary JAX receiver masks](plainreceiver.csv), 9545847 | 0.1084 s | 1.3923 s | 1.2839 s | 22.14 ms | 22.55 ms |
+| [JAX Pallas packed records](tightjump.csv), 9545554 | 0.1087 s | 0.4349 s | 0.3262 s | 5.62 ms | 5.74 ms |
+| [Independent packed records](tightjump-holdout.csv), 9545827 | 0.1047 s | 0.4279 s | 0.3232 s | 5.77 ms | 5.86 ms |
+| [JAX Pallas owner scheduling](slotagenda.csv), 9545693 | 0.1084 s | 0.4229 s | 0.3145 s | 5.42 ms | 5.53 ms |
+| [Independent owner scheduling](slotagenda-holdout.csv), 9545946 | 0.1043 s | 0.4118 s | 0.3075 s | 5.49 ms | 5.58 ms |
+| [JAX Pallas shared stage tests](readgate.csv), 9545850 | 0.1089 s | 0.4182 s | 0.3093 s | 5.33 ms | 5.44 ms |
+| [Independent shared stage tests](readgate-holdout.csv), 9545947 | 0.1052 s | 0.4097 s | 0.3045 s | 5.44 ms | 5.53 ms |
+| [JAX Pallas direct matching](directmatch.csv), 9545915 | 0.1090 s | 0.4115 s | 0.3026 s | 5.22 ms | 5.33 ms |
+| [428a776d](428a776d.csv), 9546022 | 0.1068 s | 0.4093 s | 0.3025 s | 5.22 ms | 5.33 ms |
+| [Independent 428a776d deals](428a776d-holdout.csv), 9546023 | 0.1023 s | 0.4007 s | 0.2984 s | 5.33 ms | 5.41 ms |
+| [JAX Pallas actual responses](freshpass.csv), 9546011 | 0.1074 s | 0.3878 s | 0.2804 s | 4.83 ms | 4.96 ms |
+| [Independent actual responses](freshpass-holdout.csv), 9546262 | 0.1036 s | 0.3776 s | 0.2740 s | 4.89 ms | 5.00 ms |
+| [JAX Pallas grouped fields](blockcarry.csv), 9546127 | 0.1100 s | 0.3678 s | 0.2578 s | 4.44 ms | 4.55 ms |
+| [CUDA grouped fields after rehearsal](steadypackcarry.csv), 9546329 | 0.1092 s | 0.2057 s | 0.0965 s | 1.66 ms | 1.71 ms |
+| [CUDA vector transfers after rehearsal](steadyvectorcarry.csv), 9546328 | 0.1101 s | 0.2044 s | 0.0943 s | 1.63 ms | 1.68 ms |
+
+The compact ledger at 428a776d uses a single word for each original
+prerequisite and its response flags. A second word holds all five stable
+candidate IDs. A standard five-player deal has at most 40 clues. Before
+the last draw the original eight tokens and 29 earlier draws allow 37.
+If the last five turns contain d plays or discards, at most 5 − d clues
+fit after that draw. Token supply also caps the total at 38 + d. The two
+limits intersect at 40. Public snapshots retain the 64-slot layout.
+
+Job 9546011 reuses committed hands and recalculates deductions and
+permissions together where a response actually changed a hand. Its mean
+plain turn took 1.852 ms, compared with 6.686 ms tracked. The experimental
+full-width difference of 4.963 ms still exceeds the target.
 
 At d2104f52 the primary means were 1.850 ms plain and 8.133 ms with
 tracking. The largest paired increase averaged over the three replays
@@ -98,6 +130,13 @@ deals, including inactive slots in all 67 tracker fields.
 | [CUDA copy limits](supplycuda-events.csv) 9545147 | 0.1103 s | 0.2517 s | 0.1413 s | 2.44 ms | 2.55 ms |
 | [CUDA split projection](splitcommit-events.csv) 9545483 | 0.1129 s | 0.2413 s | 0.1285 s | 2.21 ms | 2.30 ms |
 | [CUDA hand publication](directhands-events.csv) 9545528 | 0.1111 s | 0.2390 s | 0.1279 s | 2.21 ms | 2.28 ms |
+| [CUDA unchanged rows](pairedrows-events.csv), 9545735 | 0.1103 s | 0.2276 s | 0.1173 s | 2.02 ms | 2.09 ms |
+| [CUDA settled hands](fixedhands-events.csv), 9545910 | 0.1106 s | 0.2214 s | 0.1107 s | 1.91 ms | 1.96 ms |
+| [CUDA settled hands repeat](fixedhands-repeat.csv), 9545968 | 0.1121 s | 0.2234 s | 0.1113 s | 1.92 ms | 1.98 ms |
+| [CUDA settled hands independent](fixedhands-holdout.csv), 9545967 | 0.1091 s | 0.2152 s | 0.1061 s | 1.89 ms | 1.93 ms |
+| [CUDA grouped fields](packcarry-events.csv), 9546032 | 0.1308 s | 0.2280 s | 0.0972 s | 1.68 ms | 1.73 ms |
+| [CUDA grouped fields repeat](packcarry-repeat.csv), 9546104 | 0.1101 s | 0.2068 s | 0.0967 s | 1.67 ms | 1.72 ms |
+| [CUDA grouped fields independent](packcarry-holdout.csv), 9546097 | 0.1069 s | 0.2014 s | 0.0944 s | 1.69 ms | 1.72 ms |
 
 Revision labels identify the corresponding GPU algorithms. Measurements were
 made from SHA-256 checked overlays on 0a942757 before commits. The later
@@ -142,6 +181,9 @@ The archive names use the pattern `isambard-hsm-<run>-<job>.tar.gz`.
 | votesweepcuda | `71cf25004a8465c4da570f68d0e6a08d2be09d8298cf8e481a54d1f9686bad0a` |
 | splitcommit | `2a073d42fef3834340c86e8ea6e3b9e3c9379068d4e82fbd2114d78e5f9bbf7b` |
 | directhands | `e4986f8f04c2017fa036dd1eb6a2e9a376ce470c5d4b6ad0033872d77834faad` |
+| fixedhands | `f050c3bfb51a42d73dc1d5c600994234995e5cec8e47da5b668480528c8e40c5` |
+| packcarry | `9134fe9b965e8f91ebdb2470119a02dd1e638fe5f5fccf92a1ac50d62f7e5b0b` |
+| vectorcarry | `245de92fada16d0ae11b823e0b772b04e6b8faa8c7b53c6c7ac840ae4ae82e3a` |
 
 The [experiment table](trials.csv) includes slower trials. Each row reports
 one job, using the first recorded trial for repeated jobs. `mean_ms` covers all paired turns and `full_ms` covers turns with
@@ -222,13 +264,14 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 ## Cost of a training rollout
 
 For 128 steps with **all 1,024 games active**, the three replays of
-d2104f52 imply 0.237 s plain and 1.059 s with JAX tracking. The extra
-0.822 s exceeds the target of 0.128 s.
+428a776d imply 0.236 s plain and 0.918 s with JAX tracking. The extra
+0.682 s exceeds the target of 0.128 s.
 
 The [training setup](../../../../src/rl/training/training_setup.py)
 rounds ten billion transitions down to 76,293 whole updates, or 9,765,504
 batched turns. At these rates, collecting those rollouts on one GH200
-would take about 5.0 h plain and 22.4 h tracked at d2104f52.
+would take about 5.0 h plain and 19.5 h tracked at 428a776d. The actual-response
+experiment projects to 18.5 h tracked, with 13.5 h due to HSM.
 These are linear extrapolations of synchronized
 steps with one frozen policy. Training uses a compiled scan, resets games,
 changes policy and incurs optimization, evaluation and checkpoint costs.
@@ -273,6 +316,18 @@ the algorithm. Only repeated paired elapsed time can establish the goal.
 | [CUDA job 9544355](pipeblockcuda-events.csv) | 48 | 48 | 16 | 11 |
 | [CUDA job 9544577](votesweepcuda-events.csv) | 48 | 48 | 17 | 12 |
 | [CUDA job 9545528](directhands-events.csv) | 48 | 48 | 21 | 13 |
+| [CUDA job 9545910](fixedhands-events.csv) | 48 | 48 | 25 | 14 |
+| [CUDA job 9546032](packcarry-events.csv) | 50 | 50 | 29 | 14 |
+| [JAX Pallas job 9545945](readgate-events.csv) | 808 | 1,300 | 151 | 120 |
+
+For job 9545945 the event estimates use [repeated timing](readgate.csv)
+of the same JAX calculation. On turn 40, 33 fused tracker operations used
+1.78 ms in total, including 0.34 ms for owner decisions and 0.35 ms for
+two clue indexing passes. Even if every other event were free, these
+operations would still exceed the budget. The separate
+[actual response trace](freshpass-events.csv) averaged 809 added events
+and peaked at 868. Grouped field trials reduce the number of returned
+arrays and are measured separately from this trace.
 
 Using all three warmed timings from [d2104f52](d2104f52.csv) and counts
 from the [separate profile](d2104f52-events.csv) of the same code gives
