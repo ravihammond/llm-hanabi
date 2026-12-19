@@ -506,3 +506,9 @@ The sampled commit cost was 52.6 and 52.1 µs in jobs 9633292 and 9633470, down 
 A separate index trial in 9633490 computed ten eligibility masks together. Each stage voted for active, historical and provisional permissions in one word. The five alternatives then voted on two independent five-by-five identity grids. That preserved the veto from a Save sharing an identity with a Play. The sampled index work fell from 73.7 to 66.0 µs. Across 48 fully active turns it averaged 1.850 ms added, with 1.831 ms over all 56 turns. The test covered 54,304 live moves.
 
 The joined numerical trial 9633368 passed its random draw, but an independent local comparison found 16 changed deferred support entries on partial queries when the same shortcut was reused. Keep the complete assignment for those entries.
+
+### Borrowing selected clue rows
+
+When a game has no selected clue, its vacant row can answer a question for a different game. Restore only that answer to the original discard. All 57 turns finished in job 9633498. It needed the separate witness program on two turns, down from 47 in 57 for 9633288. But the cost of gathering extra observer information left it at 1.902 ms over 48 fully active turns, with 1.887 ms over the whole run. This motivates using original game addresses for every historical lookup.
+
+Sharing permission tests for revealed cards in 9633564 kept all 54,226 moves correct. Its fully active interval averaged 1.817 ms over 30 turns, with 1.852 ms over all 57. Its whole-game performance was close to the parent. Job 9633338 reached its scheduler limit during rehearsal and has no eligible timing.
