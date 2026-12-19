@@ -379,9 +379,10 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only,
         fields += (jnp.broadcast_to(targets[None, None], shape[:-1] + (hand,)),)
         # Compact training records retain the same proof channels when a
         # small set of changed observers needs its decisions refreshed.
+        from . import requested_owner
         shared = storage.packed(bank) or (
             shape[0] > 128 and bank.accepted.shape[-1] == hsm_types.MAX_CLUES)
-        if (workers.parallel_tiles() and shared and shape[1:] == (5, 5, 20)
+        if (workers.parallel_tiles() and shared and requested_owner.all_hands(context.support, context.geometry)
                 and visible_sources is not None and include_receivers
                 and context.geometry is not None and context.geometry.program is not None):
             return projection_batch.project(context, bank, fields[-1], visible_sources, query)

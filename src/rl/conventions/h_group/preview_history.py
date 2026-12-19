@@ -5,7 +5,6 @@
 
 from typing import NamedTuple
 
-from flax import struct
 import jax
 import jax.numpy as jnp
 
@@ -234,11 +233,14 @@ def _transport(previous, observers, giver, recovery=None, literal_self=None):
     # this call, with the four historical rounds returned in time order.
     batch = giver.size
     shape = empty(batch, 5, 4)._replace(giver=None, valid=None, feasible=None, simplified=None)
+    if observers.shape[1] == 1:
+        # A revised reader still projects all five physical hands.
+        shape = jax.tree.map(lambda x: x[:, :1], shape)
     if recovery is not None:
         shape = shape._replace(stages=_empty_hand((4, batch, 5, 4)))
     result = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), shape)
     kernel = pallas_backend.call(
-        _handoff, out_shape=(result,), grid=(batch, 5), name="hsm_donor_hands",
+        _handoff, out_shape=(result,), grid=observers.shape, name="hsm_donor_hands",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
     return kernel(previous, observers, giver, recovery, literal_self)[0]
 
@@ -256,7 +258,7 @@ def capture(context, giver, *, keep_index=False):
     """
     # The final owner support includes the last match. Its proof can differ
     # from every intermediate stage even when the displayed words coincide.
-    batch, players = context.observer_ids.shape
+    batch, players = context.support.shape[0], context.support.shape[2]
     hand = context.support.shape[-1] // players
     giver = jnp.asarray(giver, jnp.int32).reshape((batch,))
     owned, concealed, stages = _indices(context.observer_ids, giver, players, hand)
@@ -281,7 +283,7 @@ def capture(context, giver, *, keep_index=False):
         counts = jax.tree.map(lambda value: value[stages[1:]], counts)
     final = _Hand(context.support, context.dependencies, context.sources)
     history = _Hand(context.self_support, context.self_dependencies, context.self_sources)
-    if history.support.shape[-1] == 4 and players == 5 and context.support.shape[1:] == (5, 5, 20):
+    if history.support.shape[-1] == 4 and players == 5 and context.support.shape[2:] == (5, 20):
         source = PreviewHistory(None, None, final.support, final.dependencies,
                                 final, history, None, context.simplified, counts.masks, counts.dependencies)
         moved = _transport(source, context.observer_ids, giver, literal_self=context.inputs.ground)
@@ -503,47 +505,6 @@ def _affected_rows(affected, width):
     return run(affected)
 
 
-@struct.dataclass
-class _OriginalRows:
-    """Locate a selected game's original clue program without copying the bank."""
-
-    values: jax.Array
-    games: jax.Array
-
-    @property
-    def shape(self):
-        """Present the selected width to each ordinary geometry consumer."""
-        # Only the game axis has changed in a sparse refresh.
-        return self.games.shape + self.values.shape[1:]
-
-    def __getitem__(self, key):
-        """Read precisely the requested observer, clue and stage coordinates."""
-        # Every response warp has one selected game throughout its work.
-        return self.values[(self.games[key[0]], *key[1:])]
-
-
-def _selected(data, source, compact):
-    """Give sparse owners their unchanged ledger and original game address.
-
-    Args:
-        data: Physical premises, observer geometry and working evidence.
-        source: Real game supplying each numerical row, including padding.
-        compact: Whether all consumers read their geometry inside owner warps.
-
-    Returns:
-        Premises in sparse row order with the original historical fields.
-    """
-    from . import knowledge
-
-    # The live donor and decision outputs remain compact. Original groups
-    # are immutable and can be read by address throughout these owner passes.
-    if not compact:
-        return knowledge.select_inputs(data, source)
-    fields = knowledge.select_inputs((*data[:4], data[5]), source)
-    geometry = jax.tree.map(lambda values: _OriginalRows(values, source), data[4])
-    return (*fields[:4], geometry, fields[4])
-
-
 def _requests(snapshot, acting, changes, data, project):
     """Find the exact games and observer columns requiring a new preparation.
 
@@ -588,7 +549,6 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
         Updated donor context and, when requested, the matching decisions.
     """
     from . import knowledge, prospective
-    from .turn_carry import Carry
 
     # An unpaired giver or incomplete capture cannot supply reliable donor
     # evidence. A changed response also needs its permissions re-evaluated.
@@ -597,37 +557,31 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
     snapshot = snapshot._replace(indexed=None, physical=None)
     original, changed, affected, giver = _requests(snapshot, acting, changes, data, project)
     width = prospective.projection_width(affected.size)
-    compact = project is not None and knowledge.packed_rounds(data[0].clues, data[4])
-
-    if compact:
-        case, slots = _affected_rows(affected, width)
+    if project is not None and knowledge.packed_rounds(data[0].clues, data[4]):
+        from . import changed_reader
+        return changed_reader.refresh(
+            snapshot, original, data, giver, changed, affected, derive, project)
 
     def sparse():
         """Patch all affected games together at the sparse projection width."""
         # Unchanged hands only need the saved slices and current counts.
-        current = (Carry.pack(original, snapshot) if compact else
-                   (_restore(snapshot, data, giver), original))
+        current = _restore(snapshot, data, giver), original
 
         def repair():
             """Derive once, then return both results to their physical games."""
             # Padding has no destination. It can never overwrite a real game.
-            games = slots if compact else jnp.nonzero(
+            games = jnp.nonzero(
                 affected, size=width, fill_value=affected.size)[0]
             source = jnp.minimum(games, affected.size - 1)
-            inputs = _selected(data, source, compact)
+            inputs = knowledge.select_inputs(data, source)
             fresh = derive(*inputs)
             ready = None
             if project is not None:
                 updates = _project(inputs[0], fresh, changed[source], project)
-                if compact:
-                    packet = Carry.pack(updates, capture(fresh, giver[source]))
-                    return current.replace_rows(games, packet)
                 ready = jax.tree.map(
                     lambda old, new: old.at[games].set(new, mode="drop"), original, updates)
             return _merge(current[0], games, fresh), ready
 
-        if compact:
-            return repair()
         return jax.lax.cond(jnp.any(affected), repair, lambda: current)
 
     def full():
@@ -639,25 +593,17 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
             ready = jax.lax.cond(jnp.any(changed),
                                  lambda: _project(data[0], context, changed, project),
                                  lambda: original)
-        if compact:
-            return Carry.pack(ready, capture(context, giver))
         return context, ready
 
-    if compact:
-        result = jax.lax.switch(case, (lambda: Carry.pack(original, snapshot), sparse, full))
-    else:
-        result = jax.lax.cond(affected.sum() <= width, sparse, full)
-    return _restore_selected(result, compact, data, giver, original)
+    result = jax.lax.cond(affected.sum() <= width, sparse, full)
+    return _restore_selected(result, original)
 
 
-def _restore_selected(result, compact, data, giver, original):
+def _restore_selected(result, original):
     """Read the complete donor inputs only once the refreshed rows are final.
 
     Args:
-        result: Original and corrected game rows in their chosen representation.
-        compact: Whether the caller accepts compact SELF donor hands.
-        data: Current public premises used to restore original positions.
-        giver: Physical seats acting at this boundary.
+        result: Original and corrected whole-game rows.
         original: Pre-pass permissions when projecting candidate clues.
 
     Returns:
@@ -665,11 +611,6 @@ def _restore_selected(result, compact, data, giver, original):
     """
     from . import scope_recovery
 
-    # A cold turn and a sparse repair both preserve the same game row order.
-    if compact:
-        ready, donors = result.unpack()
-        failures = original.simplified | ready.simplified
-        return _restore_compact(donors, data, giver, failures), ready
     context, ready = result
     if original is None:
         return context

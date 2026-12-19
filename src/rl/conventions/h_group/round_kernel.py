@@ -1330,7 +1330,7 @@ def _readers(inputs, index, seats):
     # Each reader needs only a physical row address. The two calls share
     # the entire immutable bank without gathering its thirteen fields twice.
     games, columns, owners = index
-    positions = ((games * 5 + columns) * 5 + owners).ravel()
+    positions = ((games * inputs.ground.shape[1] + columns) * 5 + owners).ravel()
     shape = owners.shape
     game = jnp.broadcast_to(games, shape).ravel()
     observer = jnp.broadcast_to(seats, shape).ravel()

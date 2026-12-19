@@ -7,6 +7,16 @@ from jax.experimental import pallas as pl
 from . import pallas_backend
 
 
+def all_hands(support, geometry):
+    """Recognize full owner coverage at either the ordinary or revision width."""
+    # An actor-only candidate has no reader map. Only explicit revision rows
+    # can address the entire five-seat chronology through a single column.
+    mapping = getattr(geometry, "focus_position", None)
+    if getattr(mapping, "single_reader", False):
+        return support.shape[1:] == (1, 5, 20)
+    return support.shape[1:] == (5, 5, 20)
+
+
 def premises(inputs, query):
     """Keep each immutable field at the width of its original producer."""
     # The conventional API needs all three axes. Selected packed owners can
@@ -74,6 +84,9 @@ def addresses(query):
     # whole reader row for questions about any recipient.
     if query is None:
         return None
+    if query.shape[1] == 1:
+        # Sparse revisions ask every owner of their selected reader.
+        return jnp.arange(query.size, dtype=jnp.int32)
     requested = jnp.all(query, 1, keepdims=True) | jnp.all(query, 2, keepdims=True)
     bit = jnp.uint32(1) << jnp.arange(25, dtype=jnp.uint32)
     words = jnp.sum(jnp.where(requested.reshape((-1, 25)), bit, 0), axis=1)

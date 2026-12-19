@@ -174,22 +174,23 @@ def _cohort_kernel(rows, premises, mask, owned, proof, feasible):
 
     # Only the owner consumes semantic evidence. For the observer, keep
     # each original unary deduction and the corresponding literal domain.
-    owner, observer, game = pl.program_id(0), pl.program_id(1), pl.program_id(2)
+    owner, column, game = pl.program_id(0), pl.program_id(1), pl.program_id(2)
     support, dependencies, ground = rows
-    cards, raw, strong, evidence, dead = premises
+    cards, raw, strong, evidence, dead, seats = premises
+    observer = column if seats is None else seats[game, column]
     slots = jnp.arange(8)
     first = slots < 4
     position = jnp.where(first, owner, observer) * 4 + slots % 4
-    key = game, observer, owner
+    key = game, column, owner
     frame = (*key, position)
     ids = cards[game, position]
-    domain = jnp.where(first, support[frame], raw[game, observer, position] & ground[frame])
-    useful = strong[game, observer, position] & (domain != 0) & ((domain & dead[game]) == 0)
+    domain = jnp.where(first, support[frame], raw[game, column, position] & ground[frame])
+    useful = strong[game, column, position] & (domain != 0) & ((domain & dead[game]) == 0)
     occupied = (ids >= 0) & (first | (owner != observer))
     which = position[:, None]
     half = jnp.arange(2)[None, :]
     original = jnp.where(first[:, None], dependencies[(*key, which, half)],
-                         evidence[game, observer, which, half])
+                         evidence[game, column, which, half])
 
     # Keep the same owner-first insertion order. Only the compact proof is
     # needed after the semantic recovery barrier.
@@ -218,13 +219,14 @@ def cohorts(context):
     inputs = context.inputs
     rows = context.support, context.dependencies, inputs.ground
     premises = (inputs.cards[:, 0, 0], inputs.raw[:, :, 0], inputs.strong[:, :, 0],
-                inputs.original_dependencies[:, :, 0], inputs.dead[:, 0, 0])
+                inputs.original_dependencies[:, :, 0], inputs.dead[:, 0, 0],
+                context.observer_ids if context.observer_ids.shape[1] == 1 else None)
     prefix = context.support.shape[:-1]
     word = jax.ShapeDtypeStruct(prefix, jnp.uint32)
     proof = jax.ShapeDtypeStruct(prefix + (25,), jnp.uint8)
     flag = jax.ShapeDtypeStruct(prefix, jnp.bool_)
     run = pallas_backend.call(
-        _cohort_kernel, out_shape=(word, word, proof, flag), grid=(5, 5, prefix[0]),
+        _cohort_kernel, out_shape=(word, word, proof, flag), grid=(5, prefix[1], prefix[0]),
         name="hsm_unit_cohorts",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     return matching.RequiredResult(*run(rows, premises))

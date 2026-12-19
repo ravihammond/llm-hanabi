@@ -998,7 +998,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     # indices and the original count certificates once for the entire scan.
     own_index, foreign = scope_indices(observer_ids, support.shape[2])
     bank = state.clues
-    if needed is None and support.shape[1:] == (5, 5, 20) and packed_rounds(bank, geometry):
+    if needed is None and requested_owner.all_hands(support, geometry) and packed_rounds(bank, geometry):
         from . import round_kernel
         return round_kernel.advance(
             inputs, geometry, support, proof, physical_valid, bank, own_index, foreign, query)
@@ -1161,7 +1161,7 @@ def _settle_context(state, physical, base, inputs, geometry, observer_ids, neede
                     final, stages, ordinary_sources, imports, physical_valid):
     """Apply the last semantic match using the correct withdrawal policy."""
     # Complete packed hands already have every donor and physical result.
-    if needed is None and final[0].shape[1:] == (5, 5, 20) and packed_rounds(state.clues, geometry):
+    if needed is None and requested_owner.all_hands(final[0], geometry) and packed_rounds(state.clues, geometry):
         from . import semantic_kernel
         result = semantic_kernel.settle(final, inputs, observer_ids, physical_valid, imports, base.retained)
         return PreparedContext(physical, base, inputs, *result[:3], *stages, ordinary_sources,
@@ -1270,7 +1270,7 @@ def _cohort_jobs(context, frame):
         Collective certificates restored to the original independent scopes.
     """
     # Direct readers need no intermediate eight-card gathers or proof tables.
-    if workers.parallel_tiles() and context.support.shape[1:] == (5, 5, 20):
+    if workers.parallel_tiles() and requested_owner.all_hands(context.support, context.geometry):
         from . import matching_kernel
         return matching_kernel.cohorts(context)
 
@@ -1420,7 +1420,7 @@ def observed_self(context, bank, *, diagnostics=False):
     observers = context.observer_ids
     if (not diagnostics and storage.packed(bank) and context.geometry is not None
             and context.geometry.stage_plan is not None
-            and context.support.shape[1:] == (5, 5, 20)):
+            and requested_owner.all_hands(context.support, context.geometry)):
         from . import observation_kernel
 
         sources = observation_kernel.collect(
@@ -1445,7 +1445,7 @@ def _observed_jobs(context, bank):
         Existing sources combined with permitted observed certificates.
     """
     # Observation is established in SELF before any modeled-owner import occurs.
-    if (storage.packed(bank) and context.support.shape[1:] == (5, 5, 20)
+    if (storage.packed(bank) and requested_owner.all_hands(context.support, context.geometry)
             and isinstance(context.geometry, record_geometry.PackedGroups)):
         from . import observation_kernel
 
@@ -1578,7 +1578,7 @@ def project_ready(context, bank, topology, query=None):
     # The four duplicates, retirement, and independent readiness all use the
     # same target identities. The compact path reads them once per owner.
     packed = storage.packed(bank)
-    complete = (packed and context.support.shape[1:] == (5, 5, 20)
+    complete = (packed and requested_owner.all_hands(context.support, context.geometry)
                 and cohorts.members.ndim == cohorts.mask.ndim)
     publish = (roles, ready, cohorts.members, scope_recovery.withheld(context)) if complete else ()
     answers = _source_projections(context, frame, cohorts, sources, reserved_mask,

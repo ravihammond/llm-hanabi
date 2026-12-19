@@ -93,7 +93,12 @@ OWNERS = {
         "conditioning._match_actor": 1,
     },
     "knowledge._semantic_jobs": {"knowledge._settle_context": 1},
-    "knowledge._settle_context": {"knowledge.prepare_context": 1},
+    # Training can replace the full preview with a queue of individual
+    # observers. The branches are exclusive and reuse the same physical frame.
+    "knowledge._settle_context": {
+        "knowledge.prepare_context": 1,
+        "changed_reader._deduce": 1,
+    },
     "knowledge._cohort_scope": {"knowledge._cohort_jobs": 1},
     "knowledge._cohort_jobs": {"knowledge.project_ready": 1},
     "knowledge.prepare_context": {
@@ -104,6 +109,7 @@ OWNERS = {
     "knowledge.project_ready": {
         "knowledge.prepare_ready": 1,
         "prospective.prepare": 1,
+        "changed_reader._publish": 1,
     },
     # Packed training reads the current boundary once. Its commit returns
     # before the ordinary eager solve. Public inspection can request all rows.
@@ -138,13 +144,30 @@ GEOMETRY = {
     ("matching_kernel.py", "cohorts"): (
         "prefix = context.support.shape[:-1]",
         "pallas_backend.call(_cohort_kernel, out_shape=(word, word, proof, flag), "
-        "grid=(5, 5, prefix[0]), name='hsm_unit_cohorts', "
+        "grid=(5, prefix[1], prefix[0]), name='hsm_unit_cohorts', "
         "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
     ),
     ("knowledge.py", "_cohort_jobs"): (
-        """if workers.parallel_tiles() and context.support.shape[1:] == (5, 5, 20):
+        """if workers.parallel_tiles() and requested_owner.all_hands(context.support, context.geometry):
     from . import matching_kernel
     return matching_kernel.cohorts(context)""",
+    ),
+    ("requested_owner.py", "all_hands"): (
+        """if getattr(mapping, "single_reader", False):
+    return support.shape[1:] == (1, 5, 20)""",
+        "return support.shape[1:] == (5, 5, 20)",
+    ),
+    ("changed_reader.py", "schedule"): (
+        "case, slots = preview_history._affected_rows(changed.ravel(), min(40, changed.size))",
+        "return jnp.where(jnp.any(affected & invalid), 2, case), slots",
+    ),
+    ("changed_reader.py", "_deduce"): (
+        "games, readers = slots // 5, slots % 5",
+        "seats = readers[:, None]",
+    ),
+    ("changed_reader.py", "refresh"): (
+        "options = lambda: (original, snapshot), lambda: small(snapshot, original, data, giver, slots), dense",
+        "ready, donors = jax.lax.switch(case, options)",
     ),
     ("round_kernel.py", "_execute"): (
         "count = reader.game.shape[0]",
@@ -213,7 +236,7 @@ else:
         "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
     ),
     ("knowledge.py", "_settle_context"): (
-        """if needed is None and final[0].shape[1:] == (5, 5, 20) and packed_rounds(state.clues, geometry):
+        """if needed is None and requested_owner.all_hands(final[0], geometry) and packed_rounds(state.clues, geometry):
     from . import semantic_kernel
     result = semantic_kernel.settle(final, inputs, observer_ids, physical_valid, imports, base.retained)
     return PreparedContext(physical, base, inputs, *result[:3], *stages, ordinary_sources,

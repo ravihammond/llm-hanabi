@@ -175,7 +175,8 @@ def _match(data, imports, own, row, column, observer, owner, place, address):
     # A hidden position empties exactly when its matching fails.
     lanes = jnp.arange(32)
     slots = jnp.minimum(lanes, 19)
-    game = column // 5 if data.frozen is None else column
+    columns = 5 if data.observers is None else data.observers.shape[0] // data.physical.shape[0]
+    game = column // columns if data.frozen is None else column
     occupied = (data.cards[game, slots] >= 0) & (lanes < 20)
     failed = _failed(data.words[place, slots], occupied)
     physical = data.physical[game]
@@ -360,7 +361,7 @@ def _settled(data, premises, claims, own, previous, output):
     del previous
     row = pl.program_id(0)
     column, observer, owner, place, diagonal = _reader(data, row, False)
-    physical = data.physical[column // 5]
+    physical = data.physical[column // (data.observers.shape[0] // data.physical.shape[0])]
     retained = premises[2][column]
     invalid = ~physical & retained
     failed = (own.simplified[column] != 0) | data.simplified[place]

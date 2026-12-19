@@ -197,3 +197,37 @@ def test_deferred_visibility_keeps_new_observation_proof():
     np.testing.assert_array_equal(deferred[4][8:10], [0, 0])
     np.testing.assert_array_equal(deferred[6][8:10], [4, 4])
     np.testing.assert_array_equal(deferred[7][8:10, 0], [1024, 512])
+
+
+def test_revision_schedule_tracks_seats_and_escalates_stale_readers():
+    """Keep each changed seat distinct until a full reconstruction is needed."""
+    from types import SimpleNamespace
+    from rl.conventions.h_group import changed_reader
+
+    # The final game supplies two seats. Each must retain its own physical
+    # observer number even though the original clue ledger is shared.
+    size = 10
+    acting = jnp.arange(size) % 5
+    valid = jnp.ones(size, bool)
+    snapshot = SimpleNamespace(valid=valid, giver=acting)
+    physical = SimpleNamespace(feasible=jnp.ones((size, 5), bool))
+    marks = jnp.zeros((size, 5), bool).at[9, [1, 4]].set(True)
+    branch, rows = changed_reader.schedule(snapshot, physical, acting, marks, marks.any(-1))
+    assert int(branch) == 1
+    np.testing.assert_array_equal(rows[:2], [46, 49])
+    np.testing.assert_array_equal(rows[2:], np.full(38, 50))
+
+    # The last spare slot is usable. Overflow, a stale giver, invalid prior
+    # or a failed physical frame must all force the complete path.
+    for count, expected in [(0, 0), (40, 1), (41, 2)]:
+        changed = (jnp.arange(50) < count).reshape(size, 5)
+        branch, _ = changed_reader.schedule(snapshot, physical, acting, changed, changed.any(-1))
+        assert int(branch) == expected
+
+    stale = acting.at[9].set(0)
+    assert int(changed_reader.schedule(snapshot, physical, stale, marks, marks.any(-1))[0]) == 2
+    snapshot.valid = valid.at[9].set(False)
+    assert int(changed_reader.schedule(snapshot, physical, acting, marks, marks.any(-1))[0]) == 2
+    snapshot.valid = valid
+    physical.feasible = physical.feasible.at[9, 2].set(False)
+    assert int(changed_reader.schedule(snapshot, physical, acting, marks, marks.any(-1))[0]) == 2
