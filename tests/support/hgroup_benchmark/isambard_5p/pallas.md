@@ -550,3 +550,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9634513](portable/pallasl40nativetransfer.csv) resolved each observer's source before moving its evidence. The 29 fully active turns averaged 1.697 ms added. The complete 56 averaged 1.778 ms, totalling 99.592 ms. It checked 54,211 decisions and the frozen padding. At this workload, 290 extra events per fully active turn would have to fall to about 34 at unchanged cost to meet 200 µs.
 
 [Job 9634523](portable/pallasl39duet.csv) assigned unused rows to hypothetical questions without copying the observer ledger. It averaged 1.735 ms added over 44 fully active turns and 1.734 ms across all 58. The 258 extra events per fully active turn still consumed 1,472 µs of device time. Reducing the number of launches alone gives an incomplete picture of the cost.
+
+### Reuse the selected observer directly in spare clue rows
+
+[Job 9634528](portable/pallasl39inheritance.csv) combined the deferred donor handoff with spare question rows. Mean added wall time was 1.7085 ms across 45 fully active turns and 1.7066 ms across all 57. All 54,247 live decisions and the frozen states matched. Added GPU work averaged 251 events and 1,444 µs with all games active. The [earlier version](portable/pallasl40nativecleanreader.csv) used 295 events and 1,542 µs with all games active on a separate draw.
+
+[Job 9634524](portable/pallasl39cold.csv) used two frequently accessed wait entries with a complete fallback. It added 1.887 ms over 31 fully active turns and 1.895 ms over all 57. [Job 9634525](portable/pallasl39vectors.csv) used bit scans instead of a donor matrix. It added 1.847 ms over 45 fully active turns and 1.826 ms over all 57. Both lost time despite reducing the amount of work in their target routines.
