@@ -130,3 +130,11 @@ rose to 2.396 ms overall. Keep the complete overflow branch and pursue
 eliminating repeated projection through exact reuse. [Reusing packed
 decision fields](portable/pallasl40carryparent.csv) reached 2.174 ms
 overall and 2.251 ms across 45 fully active turns.
+
+### Eliminating the second preparation
+
+On job 9628372, 64 additional prospective rows reduced sparse repairs to 12 of 58 turns. The integrated job 9628253 needed 48. The new projection still took 2.712 ms across its 26 fully active turns. The turn 40 profile showed about 380 µs spent joining arrays, including 82 µs for a single bank of 16-bit waits. Both jobs matched the independent control on active and frozen lanes. The next trial shares the original ledger by address.
+
+The physical transition trial 9628433 measured 2.152 ms for its 31 fully active turns. Across turns 2–40 it measured 2.205 ms, close to 2.211 ms on 9583679. The count of fully active turns matters when comparing these runs. The 2.094 ms figure on 9583679 covered only its first 14 turns.
+
+Job 9628576 failed during GPU lowering. Job 9628436 failed in an additional diagnostic before independent verification because it applied a bitwise operation to a float mask. Both are excluded from performance rankings.
