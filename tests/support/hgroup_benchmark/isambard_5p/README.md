@@ -7,9 +7,10 @@ the corresponding plain call. There is no division by the number of games.
 ## Best verified fresh deals
 
 Updated 19 December 2026. **JAX + Pallas is the optimization target.**
-On fully active turns the leading Pallas run added **2.129 ms**
-across 1,024 games on 14 turns. The scheduled mean was 2.192 ms.
-0 of 59 turn means were below 1 ms.
+All 1,024 games finished in the leading Pallas run. It took 59 synchronized
+turns and recorded 54,210 live moves. The target metric was **2.129 ms added**
+on average across every turn starting with all 1,024 games active.
+The complete run averaged 2.192 ms added per turn, with 0 turns below 1 ms.
 The [Pallas scorecard](pallas.csv) ranks checked runs by fully active latency.
 [Implementation and verification notes](pallas.md) cover CPU execution, GPU
 work and ongoing experiments. Pure JAX and CUDA provide comparison data.
@@ -27,7 +28,9 @@ Differences between jobs also reflect the deals and sampling keys.
 | [Pure JAX](portable/l40portcompletion.csv) | 9600000 | 1.908 | 14.666 | 12.758 | **13.215** | 14.522 |
 | [CUDA](portable/l40nativefocus.csv) | 9598517 | 1.913 | 2.861 | 0.947 | **0.979** | 1.127 |
 
-The added mean uses every turn until the last game finishes. Fully active
+Every GPU run continues through the last game, including profiling and
+diagnostics. The [completion audit](pallas-completion.csv) checks every
+lane and records terminal counts per turn. The added mean uses the entire run. Fully active
 turns start with all 1,024 games live. Peak is the largest per-turn mean
 over the three pairs. The [comparison CSV](comparison.csv) gives the
 starting seeds, 95th percentiles, trial ranges, checksums and totals

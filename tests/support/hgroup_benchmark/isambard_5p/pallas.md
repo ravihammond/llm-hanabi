@@ -3,8 +3,13 @@
 The performance goal is **under 1 ms of added wall time per synchronized
 turn across 1,024 games** on one Isambard GH200. The laptop must remain able
 to run the tracker on CPU. The [Pallas scorecard](pallas.csv) orders verified
-runs by the mean on turns with all 1,024 games active. Check the worst turn
-and counts below 1 ms as well. The [comparison](README.md#best-verified-fresh-deals)
+runs by the mean over every turn that starts with all 1,024 games active.
+**Every GPU replay must finish all 1,024 games.** Each lane plays its first
+game to its terminal action and then freezes. Keep the batch at width 1,024,
+record every turn through the last game and report the entire run alongside
+the all-active mean. This applies to timing, warm-up, profiling, hardware
+counter collection and independent checks. An unfinished run has no score.
+The [comparison](README.md#best-verified-fresh-deals)
 retains the earlier JAX and CUDA results.
 
 ## Starting measurement on 19 December 2026
@@ -32,6 +37,15 @@ From the repository root run the following command.
 ```sh
 uv run python tests/support/hgroup_benchmark/isambard_5p/pallas_report.py
 ```
+
+The [completion record](pallas-completion.csv) lists how many games
+ended at each step in chronological order. Rebuild it from the locally
+retained raw job directories with
+`uv run python tests/support/hgroup_benchmark/isambard_5p/pallas_completion.py runs/hsm-5p-optimization-20261217`.
+The audit requires the same terminal action turn in every lane across the
+independent reference, both rehearsals and all six measured runs. It also
+checks both complete profiles. The scorecard rejects any turn whose active
+count differs from the terminal record.
 
 It checks the three paired deltas, turn numbers, activity and means against
 the [per-job registry](portable/summary.csv). Each job draws a new block of
@@ -98,13 +112,13 @@ from 77 to 160 µs. None improved full-width latency.
 
 ## How to read the latest results
 
-[Job 9628112](portable/pallasl39cpu.csv) has the lowest fully active mean
-so far, 2.129 ms. Its first game ended on turn 14. The existing baseline
-averaged 2.094 ms across those same turn numbers. On turns 2–40 the two
-means were 2.269 and 2.211 ms. A low mean from a shorter fully active
-period can be misleading. The other [early-stop run](portable/pallasl40dedretire.csv)
-took 2.160 ms overall and 2.209 ms on 42 fully active turns. Its only
-active change was stopping completed foreign deductions early.
+[Job 9628112](portable/pallasl39cpu.csv) completed 1,024 games in 59 turns
+and 54,210 live moves. It averaged 2.129 ms added when all games were active
+and 2.192 ms over the entire run. Different deals change how long every game
+remains active. Check the turn counts and repeat on fresh deals before
+attributing a difference to code. [Job 9628063](portable/pallasl40dedretire.csv)
+skipped deductions for settled hands. It played all 58 turns, averaging
+2.209 ms with all games active and 2.160 ms overall.
 
 Several attempts to remove entire kernels moved their work elsewhere.
 On turn 40, [combining matching with deduction](portable/pallasl40dedmerge-events.csv)
@@ -135,6 +149,6 @@ overall and 2.251 ms across 45 fully active turns.
 
 On job 9628372, 64 additional prospective rows reduced sparse repairs to 12 of 58 turns. The integrated job 9628253 needed 48. The new projection still took 2.712 ms across its 26 fully active turns. The turn 40 profile showed about 380 µs spent joining arrays, including 82 µs for a single bank of 16-bit waits. Both jobs matched the independent control on active and frozen lanes. The next trial shares the original ledger by address.
 
-The physical transition trial 9628433 measured 2.152 ms for its 31 fully active turns. Across turns 2–40 it measured 2.205 ms, close to 2.211 ms on 9583679. The count of fully active turns matters when comparing these runs. The 2.094 ms figure on 9583679 covered only its first 14 turns.
-
-Job 9628576 failed during GPU lowering. Job 9628436 failed in an additional diagnostic before independent verification because it applied a bitwise operation to a float mask. Both are excluded from performance rankings.
+The physical transition trial 9628433 averaged 2.152 ms over the 31 turns
+when all games were active. All 1,024 games finished in 57 turns and the
+whole-run mean was 2.177 ms. It needs a repeat on fresh deals.

@@ -33,12 +33,33 @@ def _milliseconds(row):
     return 1000 * float(row["increment_s"])
 
 
-def _measure(record):
+def _check_completion(record, certificate, rows):
+    """Check each recorded active count against independent terminal actions."""
+    # Each entry counts games ending on that turn. A terminal action counts
+    # toward the current turn, then its lane freezes for every remaining call.
+    name = record["name"]
+    for key in ("job", "name", "manifest_sha256"):
+        if record[key] != certificate[key]:
+            raise ValueError(f"{name} has completion data for a different build")
+    if int(certificate["replays"]) != 9:
+        raise ValueError(f"{name} is missing a rehearsal, pair or reference")
+    remaining = WIDTH
+    endings = map(int, certificate["finished_by_turn"].split())
+    for row, ended in zip(rows, endings, strict=True):
+        if remaining <= 0 or int(row["active"]) != remaining or not 0 <= ended <= remaining:
+            raise ValueError(f"{name} has an invalid game count at turn {row['turn']}")
+        remaining -= ended
+    if remaining or sum(int(row["active"]) for row in rows) != int(record["live_moves"]):
+        raise ValueError(f"{name} does not cover all 1,024 complete games")
+
+
+def _measure(record, certificate):
     """Check the paired trace and calculate full-width wall and event budgets."""
     # Match every timing row to its own profiling replay, including padding.
     name = record["name"]
     rows = _rows(TRIALS / f"{name}.csv")
     events = _rows(TRIALS / f"{name}-events.csv")
+    _check_completion(record, certificate, rows)
     times = []
     counts = []
     full = []
@@ -60,6 +81,7 @@ def _measure(record):
     peak = times.index(max(times))
     budgets = [count / t for count, t in zip(counts, times, strict=True) if t > 0]
     return dict(
+        finished_games=WIDTH,
         full_under_1ms=sum(t < 1 for t in full),
         turns_under_1ms=sum(t < 1 for t in times),
         full_peak_ms=round(max(full), 6),
@@ -73,12 +95,13 @@ def _measure(record):
 def main():
     """Rank checked Pallas results by fully active timing and retain failures."""
     # A failed allocation cannot improve a time. Keep its ID and source digest.
+    completed = {r["name"]: r for r in _rows(ROOT / "pallas-completion.csv")}
     measurements = []
     for row in _rows(TRIALS / "summary.csv"):
         if row["backend"] != "Pallas":
             continue
         if row["status"] == "matched":
-            row.update(_measure(row))
+            row.update(_measure(row, completed[row["name"]]))
         measurements.append(row)
     measurements.sort(key=lambda row: (
         row["status"] != "matched", float(row["full_ms"] or "inf"), row["job"]
