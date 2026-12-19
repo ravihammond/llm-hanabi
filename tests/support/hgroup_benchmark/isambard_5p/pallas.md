@@ -257,3 +257,22 @@ cost 2.187 ms on 39 fully active turns and 2.164 ms over 57.
 Neither reproduced the original low fully active mean. The first
 [Hall decomposition](portable/pallasl40dedcores.csv) cost 2.203 ms fully
 active and 2.147 ms overall. Jobs 9630472 and 9630630 failed GPU lowering.
+
+## Using a discard's free clue row
+
+[Job 9630578](portable/pallasl39offer.csv) tested a promising legal clue in
+the row that a discard leaves free. Only a settled Follow with the required
+value can supply a positive answer. Fallback questions still run otherwise.
+The extra wave ran on 32 of 57 turns, compared with 46 of 58 on the
+[earlier draw](portable/pallasl39mix.csv). The full-width mean was 2.062 ms
+over 41 turns, with 2.038 ms over all 57 turns and 116.153 ms total. Its
+three all-active paired differences were 2.138, 2.151 and 1.896 ms. In the
+third pair the plain mean rose to 2.146 ms from about 1.89 ms, while
+the tracked mean stayed close to 4.04 ms. Repeat before drawing conclusions.
+
+[Job 9630416](portable/pallasl40nativerequest.csv) limited role and copy
+work to requested hands. It measured 2.107 ms over 43 fully active turns,
+2.060 ms over all 59 turns and 121.513 ms total. Its all-active pairs were
+2.131, 2.075 and 2.116 ms. All 1,024 games finished with exact replay on
+both jobs. The packed-record trial 9630366 changed 499 Follow and 495
+Violation decisions, first on turn 6 in lane 896. It has no qualifying time.
