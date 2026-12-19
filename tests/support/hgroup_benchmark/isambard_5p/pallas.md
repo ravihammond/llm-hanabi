@@ -381,3 +381,23 @@ The ranking uses **all** turns starting with 1,024 active games.
 
 The ordering reverses on shared turn numbers. Repeat each implementation
 before attributing its observed lead to a source change.
+
+## Address only the giver of a discard question
+
+[Job 9631155](portable/pallasl39addressed.csv) indexes the source observer
+when a question is scheduled. It removes the full intermediate actor bank.
+The [terminal counts](pallas-completion.csv) show the first game finished
+on turn 14 and the last two on turn 57. All 11 replays completed all 1,024
+games. The reference matched on 54,179 live actions and every public field.
+
+The all-active mean was **1.708 ms** (1.709, 1.697 and 1.716 ms by pair).
+The full run averaged 1.920 ms, adding 109.418 ms in total. On the same
+turn numbers when all games were active in this run, job 9631061 averaged
+1.734 ms. Its full run was 1.911 ms. This is a benchmark lead on a short
+all-active interval. The size of the apparent gain does not carry through
+the rest of the game. At the same all-active cost mix, 200 µs allows about
+38 extra events or 534 visible operations. The observed wall time still
+needs an 8.54× speedup.
+
+The separate singleton projection trial 9631586 failed GPU lowering on a
+mismatch between a Boolean and a 32-bit integer. It has no score.
