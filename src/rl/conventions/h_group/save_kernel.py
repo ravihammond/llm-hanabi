@@ -8,6 +8,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import clue_rules, duplicates, records, save_rules
 from .matching_kernel import union
 
@@ -118,7 +119,7 @@ def settle(state, context, facts, useful):
     word = jax.ShapeDtypeStruct(shape, jnp.uint32)
     receiver = clue_rules._receiver_save_sources(context)
     details = context.focus_slots, useful, context.remaining, context.clue.value
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=(word, word, hand, hand), grid=shape[::-1], name="hsm_named_saves",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     masks, excluded, identities, roles = run(

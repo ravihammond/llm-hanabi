@@ -3,8 +3,28 @@
 
 """Map independent games together on GPU and reuse bounded workspace on CPU."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+import os
+
 import jax
 import jax.numpy as jnp
+
+from . import pallas_backend
+
+
+_INTERPRETING = ContextVar("hgroup_interpreting", default=False)
+
+
+@contextmanager
+def interpret_game():
+    """Trace a single standard game with the same Pallas programs as training."""
+    # Keep unrelated CPU workloads and other threads on their own schedules.
+    token = _INTERPRETING.set(True)
+    try:
+        yield
+    finally:
+        _INTERPRETING.reset(token)
 
 
 def parallel_tiles():
@@ -13,8 +33,12 @@ def parallel_tiles():
     Returns:
         Whether to map independent jobs across the full training batch.
     """
-    # Training GPUs use the whole array. CPU work reuses a bounded workspace.
-    return jax.default_backend() == "gpu"
+    # The public five-player move selects interpretation while tracing.
+    # Large CPU training workloads can opt in separately.
+    device = jax.default_backend()
+    return device == "gpu" or (
+        device == "cpu" and (_INTERPRETING.get() or os.environ.get("HSM_PALLAS_INTERPRET") == "1")
+    )
 
 
 def _restore_games(active, current, previous):
@@ -56,7 +80,7 @@ def _restore_games(active, current, previous):
                 value = pl.load(source, (game, columns), mask=keep)
                 pl.store(target, (game, columns), value, mask=keep)
 
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         kernel, out_shape=outputs, grid=(batch,), name="hsm_inactive_games",
         input_output_aliases=aliases,
         compiler_params={"triton": {"num_warps": 8, "num_stages": 1}})
@@ -84,14 +108,12 @@ def select_lanes(mask, selected, otherwise):
         return jnp.where(mask.reshape(shape), new, old)
 
     if mask.ndim == 1 and mask.size > 128 and parallel_tiles():
-        from .training import _PackedTrainingState
-        if isinstance(selected, _PackedTrainingState):
+        if hasattr(selected, "carry") and hasattr(selected, "env_state"):
             # Physical games use the same field selection as plain training.
             games = select_lanes(mask, selected.env_state, otherwise.env_state)
             updated = _restore_games(mask, selected.carry, otherwise.carry)
             return selected.replace(env_state=games, carry=updated)
-        hands = getattr(selected, "hand_card_ids", None)
-        if hands is not None and hands.shape[1:] == (5, 4) and selected.clues is None:
+        if getattr(selected, "hand_card_ids", None) is not None and selected.clues is None:
             return _restore_games(mask, selected, otherwise)
     return jax.tree.map(choose, selected, otherwise)
 

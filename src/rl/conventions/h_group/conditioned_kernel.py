@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
+from . import pallas_backend
 from .matching_kernel import union
 
 
@@ -80,11 +81,12 @@ def _decisions(current, previous, pair, target, retained, valid):
     return owners, rows, changed, (feasible | withdrawn) & valid, withdrawn
 
 
-def _support(view, row, slots, retained):
+def _support(view, row, pair, slots, retained):
     """Use the public clue together with the original admitted unary facts."""
     # Without a retained meaning the solver's narrowed answer is discarded.
-    key = (*row, slots)
-    return jnp.where(retained, view.words[key], view.raw[key] & view.ground[key])
+    game, observer, owner = pair
+    physical = view.raw[game, observer, slots] & view.ground[(*pair, slots)]
+    return jnp.where(retained, view.words[(*row, slots)], physical)
 
 
 def _restricted(claims, key, words, allowed, bits, game, owner):
@@ -101,12 +103,13 @@ def _restricted(claims, key, words, allowed, bits, game, owner):
 def _reader(view, address, slots, retained, withdrawn, invalid):
     """Read one updated giver or recipient hand without making other views."""
     # Only a concealed outer position may take an independent restriction.
-    game, row, owner = address
+    game, row, observer, owner = address
     key = game, row, slots
-    words = _support(view, (game, row), slots, retained)
-    allowed = view.hidden[key] & (slots // 4 != owner)
+    pair = game, observer, owner
+    words = _support(view, (game, row), pair, slots, retained)
+    allowed = view.hidden[(*pair, slots)] & (slots // 4 != owner)
     claims = _restricted(view.claims, key, words, allowed, view.bits, game, owner)
-    literal = jnp.where(retained, view.ground[key], words)
+    literal = jnp.where(retained, view.ground[(*pair, slots)], words)
     return jnp.where(invalid, 0, jnp.where(withdrawn, literal, claims))
 
 
@@ -132,7 +135,7 @@ def _suppliers(view, concealed, pair, target, giver, flags, after, prior, recipi
     original = _restricted(concealed[1], key, concealed[0][key], observer != giver,
                            view.bits, game, giver)
     position = (giver + 5 - target) % 5
-    updated = _reader(view, (game, position, giver), target * 4 + slots,
+    updated = _reader(view, (game, position, target, giver), target * 4 + slots,
                       retained, reset_giver, invalid)
     prior[key] = original
     after[key] = jnp.where(invalid, 0, jnp.where(observer == target, updated, original))
@@ -141,8 +144,9 @@ def _suppliers(view, concealed, pair, target, giver, flags, after, prior, recipi
     positions = jnp.arange(32)
     cards = jnp.minimum(positions, 19)
     row = jnp.where(observer == target, 0, 4 + (observer + 5 - target) % 5)
-    result = _reader(view, (game, row, target), cards, retained, reset_target, invalid)
-    pl.store(recipient, (*pair, cards // 4, cards % 4), result, mask=positions < 20)
+    result = _reader(view, (game, row, observer, target), cards, retained, reset_target, invalid)
+    # Masked stores must never share a destination with a live slot.
+    pl.store(recipient, (*pair, positions // 4, positions % 4), result, mask=positions < 20)
 
 
 def _kernel(current, previous, facts, view, concealed, *outputs):
@@ -166,20 +170,25 @@ def _kernel(current, previous, facts, view, concealed, *outputs):
     owners, rows, changed, feasible, reset = _decisions(
         current, previous, pair, target, retained, valid)
     support, after, prior, required, possible, simplified, recipient = outputs
-    active = jnp.arange(8) < 5
-    key = (*pair, owners)
-    pl.store(required, key, jnp.where(reset, 0, facts[4][key]), mask=active)
+    # The input aliases seat four in its padding. Give outputs unique
+    # indices so masked writes leave the final physical seat intact.
+    lanes = jnp.arange(8)
+    active = lanes < 5
+    key = (*pair, lanes)
+    demands = facts[4][(*pair, owners)]
+    pl.store(required, key, jnp.where(reset, 0, demands), mask=active)
     pl.store(possible, key, feasible, mask=active)
     pl.store(simplified, key, reset, mask=active)
 
     # Literal replacement never inherits a proof from a withdrawn meaning.
     slots = jnp.arange(4)[None, :]
     cards = owners[:, None] * 4 + slots
-    fresh = _support(view, (game, rows[:, None]), cards, retained)
+    fresh = _support(view, (game, rows[:, None]), (*pair, owners[:, None]), cards, retained)
     key = (*pair, owners[:, None], slots)
     words = jnp.where(changed[:, None], fresh, previous.words[key])
     words = jnp.where(reset[:, None], facts[5][key], words)
-    pl.store(support, key, jnp.where(invalid, 0, words), mask=active[:, None])
+    destination = (*pair, lanes[:, None], slots)
+    pl.store(support, destination, jnp.where(invalid, 0, words), mask=active[:, None])
     flags = retained, invalid, _selected(reset, owners, giver), _selected(reset, owners, target)
     _suppliers(view, concealed, pair, target, giver, flags, after, prior, recipient)
 
@@ -207,7 +216,7 @@ def publish(state, clue, original, physical, queue, words, sources, feasible, si
     facts = (clue.target, clue.giver, original.base.retained, jnp.all(physical.feasible, -1),
              state.ready.required_masks, physical.grounded_masks)
     scope = queue.inputs
-    view = _CardView(scope.raw, scope.ground, scope.hidden, scope.bits, words,
+    view = _CardView(scope.raw[:, :, 0], scope.ground, scope.hidden, scope.bits[:, :1, 0], words,
                      _Claims(sources.masks, sources.readers, sources.established))
     hidden = original.concealed
     prior = hidden.sources
@@ -217,7 +226,7 @@ def publish(state, clue, original, physical, queue, words, sources, feasible, si
     flag = jax.ShapeDtypeStruct(shape, jnp.bool_)
     hand = jax.ShapeDtypeStruct(shape[:2] + (4,), jnp.uint32)
     table = jax.ShapeDtypeStruct(shape + (4,), jnp.uint32)
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=(table, hand, hand, mask, flag, flag, table),
         name="hsm_changed_readers", grid=(5, shape[0]),
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))

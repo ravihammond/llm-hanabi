@@ -6,6 +6,8 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 from jax._src.pallas.triton import lowering
 
+from . import pallas_backend
+
 
 # JAX 0.4.33 exposes sum, min and max for Pallas. Give this module's
 # bitsets the same native Triton reduction without changing any JAX rule.
@@ -29,6 +31,8 @@ def _lower_union(context, words, *, axis):
 def union(words, axis):
     """Combine identity and provenance words along a single kernel axis."""
     # The frame stays inside a single GPU program throughout the reduction.
+    if jax.default_backend() == "cpu":
+        return jnp.bitwise_or.reduce(words, axis=axis)
     return _union.bind(words, axis=axis)
 
 
@@ -85,6 +89,10 @@ def copy_limits(words, *, three=False):
     # One card can supply each identity at most once, even with a pair mask.
     empty = jnp.zeros_like(words)
     levels = (words, empty, empty) if three else (words, empty)
+    # Interpret the same associative merge when Triton is unavailable.
+    if jax.default_backend() == "cpu":
+        zeros = tuple(jnp.zeros((), words.dtype) for _ in levels)
+        return jax.lax.reduce(levels, zeros, _merge, dimensions=(0,))
     return _tally.bind(*levels)
 
 
@@ -110,7 +118,7 @@ def _load(reference):
     """Read the original rows and leave padded lanes empty."""
     # Empty domains, absent cards and zero capacities add no matching edges.
     indices, valid = _rows(reference)
-    return pl.load(reference, indices, mask=valid, other=0)
+    return pl.load(reference, indices, mask=valid, other=jnp.zeros((), reference.dtype))
 
 
 def _store(reference, values):
@@ -145,7 +153,80 @@ def launch(operation, output, *inputs):
         for ref, value in zip(references[count:], result):
             _store(ref, value)
 
-    execute = pl.pallas_call(
+    execute = pallas_backend.call(
         kernel, grid=(), out_shape=tuple(output), name="hsm_" + operation.__name__,
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     return type(output)(*execute(*inputs))
+
+
+def _cohort_kernel(rows, premises, mask, owned, proof, feasible):
+    """Match an observer and owner without gathering a second numerical table.
+
+    Args:
+        rows: Matched support, dependencies and physical domains for each scope.
+        premises: Original cards, unary identities, promises, evidence and dead words.
+        mask: Required identities for the two concealed hands.
+        owned: Requirements proved entirely by this owner's cards.
+        proof: Dependencies within the two hands, one byte per identity.
+        feasible: Whether every mandatory useful identity received a copy.
+    """
+    from . import matching
+
+    # Only the owner consumes semantic evidence. For the observer, keep
+    # each original unary deduction and the corresponding literal domain.
+    owner, column, game = pl.program_id(0), pl.program_id(1), pl.program_id(2)
+    support, dependencies, ground = rows
+    cards, raw, strong, evidence, dead, seats = premises
+    observer = column if seats is None else seats[game, column]
+    slots = jnp.arange(8)
+    first = slots < 4
+    position = jnp.where(first, owner, observer) * 4 + slots % 4
+    key = game, column, owner
+    frame = (*key, position)
+    ids = cards[game, position]
+    domain = jnp.where(first, support[frame], raw[game, column, position] & ground[frame])
+    useful = strong[game, column, position] & (domain != 0) & ((domain & dead[game]) == 0)
+    occupied = (ids >= 0) & (first | (owner != observer))
+    which = position[:, None]
+    half = jnp.arange(2)[None, :]
+    original = jnp.where(first[:, None], dependencies[(*key, which, half)],
+                         evidence[game, column, which, half])
+
+    # Keep the same owner-first insertion order. Only the compact proof is
+    # needed after the semantic recovery barrier.
+    result = matching.required(domain, useful & occupied, ids, original,
+                               frame=True, inline=True)
+    mask[key] = result.mask
+    owned[key] = result.members
+    lanes = jnp.arange(32)
+    pl.store(proof, (*key, lanes), result.dependencies, mask=lanes < 25)
+    feasible[key] = result.feasible
+
+
+def cohorts(context):
+    """Read the original hidden slots at the start of each useful-copy match.
+
+    Args:
+        context: Complete five-player semantic evidence and original premises.
+
+    Returns:
+        One independent useful-copy certificate per observer and owner.
+    """
+    from . import matching
+
+    # Unary facts are identical across owners. Physical card IDs and dead
+    # identities are also common to the five observers in their game.
+    inputs = context.inputs
+    rows = context.support, context.dependencies, inputs.ground
+    premises = (inputs.cards[:, 0, 0], inputs.raw[:, :, 0], inputs.strong[:, :, 0],
+                inputs.original_dependencies[:, :, 0], inputs.dead[:, 0, 0],
+                context.observer_ids if context.observer_ids.shape[1] == 1 else None)
+    prefix = context.support.shape[:-1]
+    word = jax.ShapeDtypeStruct(prefix, jnp.uint32)
+    proof = jax.ShapeDtypeStruct(prefix + (25,), jnp.uint8)
+    flag = jax.ShapeDtypeStruct(prefix, jnp.bool_)
+    run = pallas_backend.call(
+        _cohort_kernel, out_shape=(word, word, proof, flag), grid=(5, prefix[1], prefix[0]),
+        name="hsm_unit_cohorts",
+        compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
+    return matching.RequiredResult(*run(rows, premises))

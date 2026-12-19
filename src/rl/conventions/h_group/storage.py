@@ -237,7 +237,7 @@ def publish(tracker):
 
 
 def trim(tracker):
-    """Keep all possible records from a fresh five-player training deal."""
+    """Keep every possible record from a standard five-player boundary."""
     # Discards and successful fives share the same single-token allowance.
     def live(value):
         """Leave scalar clue counts separate from the two kinds of rows."""
@@ -266,6 +266,7 @@ class History:
     count: jax.Array
     rows: jax.Array
     original: hsm_types.ClueRecords
+    witness: jax.Array | None = None
 
 
 _STAGE_FIELDS = ("stage_identity_masks", "stage_roles", "conditional", "candidate_enabled",
@@ -357,13 +358,6 @@ class _Candidates:
         """Read the requested attempt from its original stage."""
         # All current response decisions access a single attempt at a time.
         return _candidate(self.words[key[:-1]], key[-1])
-
-
-def attempts(play):
-    """Return just the physical attempt positions a response can consume."""
-    # In five-player play a Prompt has four cards and a blind window has
-    # three intervening seats plus the focus. Other layouts keep all slots.
-    return range(4 if isinstance(play.candidate_ids, _Candidates) else hsm_types.MAX_CANDIDATES)
 
 
 class _Field:

@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
+from . import pallas_backend
 from . import clue_sources, duplicates, prompt_waits, record_geometry, support_lanes
 from .matching_kernel import union
 
@@ -644,7 +645,7 @@ def _kernel(frame, agenda, words, proof, masks, dependencies, readers, establish
     high = frame.proof[row, cards, 1] | jnp.where(change, ordinary.high, 0)
     result = updated, low, high
     _write(words, proof, row, result)
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
 
     # Current obligations read the newly published identities. The final
     # simultaneous exclusion happens only after every obligation has voted.
@@ -652,7 +653,7 @@ def _kernel(frame, agenda, words, proof, masks, dependencies, readers, establish
     current = frame._replace(words=words, proof=proof)
     duties = _collect(current, agenda, row, donors)
     result = _exclude(frame, row, duties, result, cards, valid)
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
     _write(words, proof, row, result)
 
 
@@ -680,7 +681,7 @@ def certify(bank, geometry, owners, groups, begins, counts):
                      bank.focus_card_ids, geometry)
     words = jax.ShapeDtypeStruct(owners.support.shape, jnp.uint32)
     pair = jax.ShapeDtypeStruct(owners.proof.shape, jnp.uint32)
-    kernel = pl.pallas_call(
+    kernel = pallas_backend.call(
         _kernel, out_shape=(words, pair, words, pair, pair, words),
         grid=(counts.size,), name="hsm_owner_suppliers",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))

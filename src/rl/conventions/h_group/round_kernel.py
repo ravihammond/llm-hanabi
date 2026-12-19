@@ -11,8 +11,9 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend, question_rows, reader_index, uncontested
 from . import clue_sources, duplicates, join_kernel, prompt_waits
-from . import scope_wave, supplier_kernel as suppliers
+from . import scope_wave, semantic_kernel, supplier_kernel as suppliers
 from .matching_kernel import copy_limits, union
 
 
@@ -36,6 +37,8 @@ class _History(NamedTuple):
     simplified: jax.Array | None
     active: jax.Array | None
     grants: object | None = None
+    matched: semantic_kernel._Answer | None = None
+    complete: object | None = None
 
 
 class _Counts(NamedTuple):
@@ -64,6 +67,7 @@ class _Imports(NamedTuple):
     permissions: object
     counts: _Counts | None
     original: _Original | None
+    frozen: tuple | None = None
 
 
 class _Program(NamedTuple):
@@ -81,6 +85,7 @@ class _Program(NamedTuple):
     active: jax.Array | None
     limits: tuple | None = None
     prior: jax.Array | None = None
+    risk: jax.Array | None = None
 
 
 class _Order:
@@ -130,15 +135,52 @@ class _Row:
         return self.field[self.address]
 
 
+class _Domain:
+    """Read each initial word directly from its two shared physical premises."""
+
+    def __init__(self, scope):
+        """Retain one bound owner with its observer and game coordinates."""
+        # The public working frames already contain both source words.
+        self.scope = scope
+
+    def __getitem__(self, key):
+        """Apply a unary promise exactly when its physical position is read."""
+        # Each observer's promises may only narrow the physical hand.
+        return self.scope.raw[key] & self.scope.ground[key]
+
+
+class _Owner:
+    """Recognize one physical seat without a repeated twenty-slot Boolean row."""
+
+    def __init__(self, owner):
+        """Save the modeled owner's seat for every stage."""
+        # A seat remains fixed throughout a deduction.
+        self.seat = owner
+
+    def __getitem__(self, key):
+        """Read ownership even if the corresponding physical card is absent."""
+        # Occupancy is checked separately by the concealed hand mask.
+        return key[1] // 4 == self.seat
+
+
 def _located(reader, row):
-    """Resolve the original scope row once for all four deduction rounds."""
-    # Actor-only queues already arrive in the exact physical execution order.
+    """Resolve each field at the width of its original game or observer."""
+    # Actor-only queues already arrive in physical execution order.
     if reader.indices is None:
         return reader
     address = reader.indices[row]
-    scope = jax.tree.map(lambda field: _Row(field, address), reader.scope)
-    return reader._replace(support=_Row(reader.support, address), scope=scope,
-                           proof=_Row(reader.proof, address), indices=None)
+    rows = reader.scope.ground.shape[0]
+
+    def bind(field):
+        """Map this owner address to the shared prefix of a field."""
+        # The axis ratio is static for every physical input.
+        return _Row(field, address // (rows // field.shape[0]))
+
+    scope = jax.tree.map(bind, reader.scope)
+    if scope.owned is None:
+        scope = scope._replace(owned=_Owner(address % 5))
+    return reader._replace(support=_Domain(scope), scope=scope,
+                           proof=scope.original_dependencies, indices=None)
 
 
 class _Slots:
@@ -214,7 +256,8 @@ def _closure(reader, row, levels):
     # the observer's four slots. Padding is never an adjustable card.
     scope = reader.scope
     cards, valid = _coordinates()
-    owner = jnp.min(jnp.where(valid & scope.owned[row, cards], cards, 20))
+    owner = (scope.owned.seat * 4 if isinstance(scope.owned, _Owner)
+             else jnp.min(jnp.where(valid & scope.owned[row, cards], cards, 20)))
     observer = reader.observer[row] * 4
     indices, occupied, strong = [], [], []
     for i in range(8):
@@ -362,26 +405,39 @@ def _permissions(reader, row, grants, prior):
     owner = jnp.where(offset < 4, partner, target)
     observer = jnp.where(offset < 4, target, partner)
     own = reader.indices[row]
-    other = row * 5 + owner if prior is None else own + 1 + offset
+    # Clue readers now retain their ordinary physical coordinates. The
+    # reverse questions only swap the owner and observer of the same pair.
+    column = row if prior is None else row * 5 + observer
+    other = column * 5 + owner
     seats = jnp.where(jnp.arange(8)[None, :] < 4, owner[:, None], observer[:, None])
     slots = 4 * seats + jnp.arange(8)[None, :] % 4
     scope = reader.scope
     key = other[:, None], slots
+    game = reader.game[row]
+    observer_key = (row, slots) if prior is None else (column[:, None], slots)
     ground = scope.ground[own, slots]
     if prior is not None:
         # The four reverse questions keep their unmodified physical views.
         frozen = prior[row, observer[:, None], observer[:, None], slots]
         ground = jnp.where(offset[:, None] < 4, ground, frozen)
-    bits = scope.bits[own, slots[:, :, None], jnp.arange(2)[None, None, :]]
+    bits = scope.bits[game, slots[:, :, None], jnp.arange(2)[None, None, :]]
     frame = SimpleNamespace(
-        raw=scope.raw[key], ground=scope.ground[key], bits=bits,
-        strong=scope.strong[key], owned=seats == owner[:, None],
-        hidden=scope.hidden[key], dead=scope.dead[own], playable=scope.playable[own])
+        raw=scope.raw[observer_key], ground=scope.ground[key], bits=bits,
+        strong=scope.strong[observer_key], owned=seats == owner[:, None],
+        hidden=scope.hidden[key], dead=scope.dead[game], playable=scope.playable[game])
     claim = knowledge.prepare_self_import(frame, ground, union)
 
-    # Only the four observer positions can receive an imported exclusion.
-    keys = row, offset[:, None], jnp.arange(8)[None, :] % 4
-    outer = jnp.arange(8)[None, :] >= 4
+    _store_permissions(row, grants, claim)
+
+
+def _store_permissions(row, grants, claim):
+    """Write observer positions without aliasing the four owner lanes."""
+    # Masked stores in the interpreter write back the previous value. Leave
+    # those lanes beyond the four real destinations to keep every key unique.
+    offset = jnp.arange(grants.donors.shape[1])
+    lanes = jnp.arange(8)[None, :]
+    keys = row, offset[:, None], lanes ^ 4
+    outer = lanes >= 4
     pl.store(grants.identities, keys, claim.identities, mask=outer)
     pl.store(grants.outer, keys, claim.outer, mask=outer)
     grants.donors[row, offset[:, None], jnp.arange(2)[None, :]] = claim.donors
@@ -563,7 +619,7 @@ def _join(program, row, words, proof, counted, inert, joins):
     reader = program.reader._replace(support=words, proof=proof)
     scope = reader.scope
     suppliers._write(words, proof, row, counted)
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
 
     @pl.when(joins)
     def schedule():
@@ -578,10 +634,11 @@ def _join(program, row, words, proof, counted, inert, joins):
             closure = _closure(program.reader, row, program.capacity)
             operands = closure, program.slots, order, order
             agenda = program.agenda
-            join_kernel._kernel(reader, agenda.geometry, agenda.focus, program.saves,
-                                operands, words, proof)
+            local = reader._replace(game=agenda.games)
+            join_kernel._kernel(local, agenda.geometry, agenda.focus, program.saves,
+                                operands, words, proof, row=row)
 
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
     return _frame(reader)
 
 
@@ -621,15 +678,15 @@ def _prove(frame, agenda, row):
     def refine(_):
         """Read the updated ordinary evidence before checking any duties."""
         # Write the new support only if another reader can use it.
-        plgpu.debug_barrier()
+        pallas_backend.barrier()
         suppliers._write(frame.words, frame.proof, row, result)
-        plgpu.debug_barrier()
+        pallas_backend.barrier()
         donors = suppliers._donors(frame, row, updated, cards, valid)
         duties = suppliers._collect(frame, agenda, row, donors)
         return suppliers._exclude(frame, row, duties, result, cards, valid)
 
     final = jax.lax.cond((targets & offered) != 0, refine, lambda _: result, None)
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
     return final, sources
 
 
@@ -645,10 +702,7 @@ def _stage_key(table, number, row, cards):
     Returns:
         Stage, owner and card coordinates in the underlying table.
     """
-    # Only the final SELF result is itself published to all later consumers.
-    # The other three snapshots each supply just the four cards of that hand.
-    if table.shape[-1] == 32:
-        return 0, row, number * 4 + jnp.where(number == 3, cards, cards % 4)
+    # Each stage already lives in its final four-card form.
     return number, row, cards % table.shape[-1]
 
 
@@ -730,7 +784,8 @@ def _donor(inputs, row, number):
         # An actor-only question reads its four saved stages and publishes
         # no new cross-owner certificate. Its original observer remains fixed.
         stages = inputs.stages
-        key = number, row, cards % stages.words.shape[-1]
+        source = row if inputs.donor is None else inputs.donor[row]
+        key = number, source, cards % stages.words.shape[-1]
         empty = suppliers._empty((32,))
         current = (stages.words[key], stages.proof[(*key, 0)], stages.proof[(*key, 1)],
                    empty, empty)
@@ -909,25 +964,31 @@ def _publish(output, number, row, current, observer=None):
     # Every physical card has exactly one destination. Store active and
     # withdrawal decisions separately so foreign readers can tell them apart.
     cards = jnp.arange(32)
-    key = _stage_key(output.words, number, row, cards)
     valid = cards < 20
+    key = (number, row, cards)
     if observer is not None:
-        valid &= (number == 3) | (cards // 4 == observer)
+        # Direct hand order gives each consumer its four snapshots. Rotating
+        # all lanes keeps masked stores disjoint from the four live slots.
+        valid &= cards // 4 == observer
+        key = (number, row, (cards - 4 * observer) & 31)
     packet = current.certificates
     claims = output.sources
-    pl.store(output.words, key, current.words, mask=valid)
-    pl.store(output.proof, (*key, 0), current.low, mask=valid)
-    pl.store(output.proof, (*key, 1), current.high, mask=valid)
+    if output.words is not None:
+        pl.store(output.words, key, current.words, mask=valid)
+        pl.store(output.proof, (*key, 0), current.low, mask=valid)
+        pl.store(output.proof, (*key, 1), current.high, mask=valid)
     if claims is not None:
         pl.store(claims.masks, key, packet.mask, mask=valid)
-        pl.store(claims.dependencies, (*key, 0), packet.low, mask=valid)
-        pl.store(claims.dependencies, (*key, 1), packet.high, mask=valid)
+        if claims.dependencies is not None:
+            pl.store(claims.dependencies, (*key, 0), packet.low, mask=valid)
+            pl.store(claims.dependencies, (*key, 1), packet.high, mask=valid)
         pl.store(claims.readers, (*key, 0), packet.visible_low, mask=valid)
         pl.store(claims.readers, (*key, 1), packet.visible_high, mask=valid)
-        pl.store(claims.established, key, packet.established, mask=valid)
-    output.simplified[number, row] = current.simplified.astype(jnp.uint32)
+        pl.store(claims.established, key, packet.established != 0, mask=valid)
+    if output.simplified is not None:
+        output.simplified[number, row] = current.simplified.astype(jnp.bool_)
     if output.active is not None:
-        output.active[number, row] = current.active.astype(jnp.uint32)
+        output.active[number, row] = current.active.astype(jnp.bool_)
 
 
 def _fanout(imports):
@@ -966,17 +1027,87 @@ def _finish(program, output, row, final):
     def copy_self():
         """Publish all of the original evidence, including unclaimed slots."""
         # No import exclusion or foreign permission applies to SELF itself.
-        history = program.imports.stages
+        stages = program.imports.stages
+        history = stages.complete
         cards, _ = _coordinates()
-        key = _stage_key(history.words, 3, donor, cards)
-        packet = _packet(history.sources, (3, donor), jnp.bool_(True))
+        key = _stage_key(history.words, 0, donor, cards)
+        packet = _packet(history.sources, (0, donor), jnp.bool_(True))
         value = _Current(history.words[key], history.proof[(*key, 0)],
                          history.proof[(*key, 1)], packet,
-                         history.simplified[3, donor], history.active[3, donor])
+                         stages.simplified[3, donor], stages.active[3, donor])
         _publish(output, 0, base + own, value)
 
 
-def _kernel(program, words, proof, output, counts):
+def _match(program, row, final, output):
+    """Match a conditioned scope while its fourth-round words are still live.
+
+    Args:
+        program: Current reader with its already bound physical premises.
+        row: Position of this reader in the changed jobs.
+        final: Fourth-round support and withdrawal.
+        output: Matched SELF hand or all nine affected answers.
+    """
+    # One clue alters both directions of each recipient pair. Restore the
+    # owner from the original question, preserving its clockwise donor.
+    reader = program.reader
+    scope = reader.scope
+    observer = reader.observer[row]
+    column = destination = diagonal = row
+    owner = observer
+    donor = claims = frozen = None
+    if program.imports is not None:
+        column = row // 8
+        offset = row % 8
+        step = row % 4 + 1
+        owner = (observer + jnp.where(offset < 4, step, 5 - step)) % 5
+        diagonal = column * 9
+        destination = diagonal + offset + 1
+        frozen = program.imports.frozen
+        donor = program.imports.stages.matched
+        claims = program.imports.permissions
+
+    # The imported fourth-stage words remain distinct from the matched SELF.
+    # Only final matching is allowed to use the newly matched donor.
+    words = semantic_kernel._Registers(owner, observer, final.words)
+    proof = semantic_kernel._Registers(owner, observer, final.low, final.high)
+    physical = _Constant(program.physical[reader.game[row]])
+    data = semantic_kernel._Data(words, proof, scope.ground, scope.cards, scope.hidden,
+                                 scope.capacity, None, _Constant(final.simplified),
+                                 physical, frozen)
+    semantic_kernel.publish(data, claims, donor, row, column, observer, owner, row, row,
+                            destination, diagonal, output)
+
+
+def _ordered(program, row, initial, words, proof):
+    """Apply all original stages with the exact import and recovery decisions."""
+    # A proposal or changed physical input can need every donor snapshot.
+    def unfinished(carry):
+        """Stop after the last useful import or a convention withdrawal."""
+        # An initial withdrawal still needs its first recovery barrier.
+        # It clears evidence and restores Grounded. Later imports cannot
+        # revive a withdrawal, even if another SELF stage remains active.
+        number, previous, _ = carry
+        return (number < 4) & previous.active & ((number == 0) | ~previous.simplified)
+
+    def visit(carry):
+        """Import one donor and reconsider only affected conclusions."""
+        # Imported suppliers can improve despite identical support.
+        number, prior, dirty = carry
+        incoming, pending = _import(program.imports, row, number, prior)
+        changed = jnp.max((incoming.words != prior.words).astype(jnp.int32)) != 0
+        revisit = dirty | changed | incoming.simplified
+        result, dirty = jax.lax.cond(
+            revisit,
+            lambda: _advance(program, (words, proof), row, incoming, pending),
+            lambda: (incoming._replace(active=pending | revisit), revisit))
+        return number + 1, result, dirty
+
+    start = jnp.int32(0), initial, jnp.bool_(True)
+    _, final, _ = jax.lax.while_loop(unfinished, visit, start)
+    return final
+
+
+def _kernel(program, words, proof, output, counts, row=None):
     """Process all four stages of this owner within a single program.
 
     Args:
@@ -985,15 +1116,18 @@ def _kernel(program, words, proof, output, counts):
         proof: Corresponding mutable dependencies.
         output: Four SELF snapshots or the single final foreign evaluation.
         counts: Optional ordinary SELF certificates for the foreign pass.
+        row: Existing reader index when called inside a conditional.
     """
     # Starting from the exact original domain lets an untouched owner finish
     # immediately after its first complete count, join and supplier pass.
-    row = pl.program_id(0)
+    if row is None:
+        row = pl.program_id(0)
+    if program.reader.game is None:
+        program = reader_index.bind(program, row)
     cards, _ = _coordinates()
     if output.grants is not None:
         _permissions(program.reader, row, output.grants, program.prior)
     program = program._replace(reader=_located(program.reader, row))
-    program = _prepare(program, row)
     reader = program.reader
     if counts is not None:
         _count_sources(reader, row, counts)
@@ -1005,41 +1139,89 @@ def _kernel(program, words, proof, output, counts):
                        reader.proof[row, cards, 1], suppliers._empty((32,)),
                        withdrawn, active)
 
-    def step(number, carry):
-        """Reuse a settled hand until a later import actually narrows it."""
-        # A later donor may still contribute a better certificate even if
-        # its granted words do not change the owner's deductions.
-        previous, dirty = carry
-
-        def update(value):
-            """Only rerun chronological joins for new physical evidence."""
-            # Importing words is the only way to import proof dependencies.
-            incoming, pending = _import(program.imports, row, number, value)
-            if program.imports is None:
-                return _advance(program, (words, proof), row, incoming, pending)
-            different = jnp.max((incoming.words != value.words).astype(jnp.int32)) != 0
-            revisit = dirty | different | incoming.simplified
-            return jax.lax.cond(
-                revisit,
-                lambda: _advance(program, (words, proof), row, incoming, pending),
-                lambda: (incoming._replace(active=pending | revisit), revisit))
-
-        result = jax.lax.cond(previous.active, update, lambda value: carry, previous)
-        if program.imports is None:
-            _publish(output, number, row, result[0], reader.observer[row])
-        return result
-
-    final, _ = jax.lax.fori_loop(0, 4, step, (initial, jnp.bool_(True)))
-    if program.imports is not None:
+    if program.imports is None:
+        final = uncontested.donor(program, row, initial, words, proof, output)
+        _publish(output.complete, 0, row, final)
+    else:
+        def residual():
+            """Retain every ordinary round for a potentially changing hand."""
+            # A failed certificate has established no assumption for this scope.
+            prepared = _prepare(program, row)
+            return _ordered(prepared, row, initial, words, proof)
+        if program.risk is None:
+            final = residual()
+        else:
+            final = uncontested.apply(program, row, initial, residual)
         _finish(program, output, row, final)
+    if output.matched is not None:
+        _match(program, row, final, output.matched)
 
 
-def _shape(rows, imports):
+def _question(program, words, proof, output, counts):
+    """Enter the conditioning sweep only when a clue has a reader.
+
+    Args:
+        program: One selected recipient and its eight changing readers.
+        words: Scratch support used by the chronological walk.
+        proof: Scratch evidence for each support word.
+        output: Deposited SELF snapshots or final foreign answers.
+        counts: Ordinary certificates prepared for the four fresh donors.
+    """
+    # A masked training clue can neither register a record nor affect the
+    # actual public state. No other game can import one of its snapshots.
+    row = pl.program_id(0)
+    program = reader_index.bind(program, row)
+    asked = program.active[row]
+
+    @pl.when(asked)
+    def evaluate():
+        """Apply every ordinary rule to the live questions."""
+        # All nine participating hands still use the same chronology.
+        _kernel(program, words, proof, output, counts, row=row)
+
+    @pl.when(~asked)
+    def unused():
+        """Pass through the original physical hand for each inactive answer."""
+        # All eight foreign rows have the same decision as this donor.
+        reader = _located(program.reader, row)
+        cards, _ = _coordinates()
+        zero = jnp.zeros((32,), jnp.uint32)
+        empty = _Current(reader.scope.ground[row, cards], zero, zero,
+                         suppliers._empty((32,)), jnp.bool_(False), jnp.bool_(False))
+        if program.imports is None:
+            question_rows.inactive(program, output, row, empty)
+            return
+
+        # Muted clues never carry a usable answer. Keep the published order
+        # fully defined without fetching any inactive SELF or proof history.
+        answer = output.matched
+
+        def publish(place):
+            """Give one recipient perspective its temporary placeholder."""
+            # Omitted evidence cannot reappear through a surviving source.
+            _publish(output, 0, place, empty)
+            semantic_kernel._write(answer, place, jnp.arange(32), jnp.arange(32) < 20,
+                                   empty.words, zero, zero)
+            answer.feasible[place] = jnp.uint32(1)
+            answer.simplified[place] = jnp.uint32(0)
+
+        base = row // 8 * 9
+        publish(base + row % 8 + 1)
+
+        @pl.when(row % 8 == 0)
+        def publish_self():
+            """Fill the recipient diagonal for this skipped question."""
+            # Exactly one worker is responsible for the shared answer.
+            publish(base)
+
+
+def _shape(rows, imports, match=False):
     """Reserve addressable work rows and the exact public stage outputs.
 
     Args:
         rows: Number of owners in this call.
         imports: Donor schedule, or None for fresh SELF.
+        match: Publish the final assignment directly in this pass.
 
     Returns:
         Scratch and result shape descriptors with native unsigned words.
@@ -1054,15 +1236,33 @@ def _shape(rows, imports):
     stages = 4 if imports is None else 1
     width = _fanout(imports)
     results = rows + rows // width if width else rows
-    # Three narrow imports followed by the complete twenty-card answer.
-    slots = 32 if imports is None else 20
-    words = field(1, results, slots)
-    pairs = field(1, results, slots, 2)
-    flag = field(stages, results)
+    # The final complete hand is needed once. Keep it separate from the
+    # four public donor snapshots so no gather follows the hand solve.
+    slots = 4 if imports is None else 20
+    words = field(stages, results, slots)
+    pairs = field(stages, results, slots, 2)
+    flag = jax.ShapeDtypeStruct((stages, results), jnp.bool_)
+    established = jax.ShapeDtypeStruct(words.shape, jnp.bool_)
     sources = None
     if imports is None or width:
-        sources = clue_sources.SourceProofs(words, pairs, pairs, words)
+        sources = clue_sources.SourceProofs(words, pairs, pairs, established)
     history = _History(words, pairs, sources, flag, flag if imports is None else None)
+    if imports is None:
+        final = field(1, results, 20)
+        evidence = field(1, results, 20, 2)
+        qualified = jax.ShapeDtypeStruct(final.shape, jnp.bool_)
+        packets = clue_sources.SourceProofs(final, evidence, evidence, qualified)
+        history = history._replace(complete=_History(final, evidence, packets, None, None))
+    if match:
+        # After the last donor import no dependent reader consumes a proof.
+        # Keep just the original independent supplier permissions and masks.
+        status = field(results)
+        evidence = field(results, 20, 2) if imports is None else None
+        matched = semantic_kernel._Answer(field(results, 20), evidence, status, status)
+        history = history._replace(matched=matched)
+        if imports is not None:
+            history = history._replace(words=None, proof=None, simplified=None,
+                                       sources=sources._replace(dependencies=None))
     words, pairs = field(rows, 20), field(rows, 20, 2)
     counts = _Counts(field(rows, 4), field(rows, 4, 2)) if stages == 4 else None
     return words, pairs, history, counts
@@ -1071,14 +1271,18 @@ def _shape(rows, imports):
 def _program(reader, bank, geometry, physical, imports, withdrawn, active, prior=None):
     """Bind each physical reader to the exact history and owner evidence."""
     # Only immutable group coordinates are shared between different readers.
-    agenda = suppliers._Agenda(reader.game, reader.observer, None, None, None,
+    from . import storage
+    games = reader.game
+    if isinstance(bank, storage.History):
+        games, bank = bank.rows, bank.original
+    agenda = suppliers._Agenda(games, reader.observer, None, None, None,
                                bank.focus_card_ids, geometry)
     return _Program(reader, None, None, agenda, bank.accepted, bank.save_routes,
                     physical, withdrawn, imports, active, prior=prior)
 
 
 def _execute(reader, bank, geometry, physical, imports, withdrawn=None,
-             active=None, prior=None):
+             active=None, prior=None, risk=None):
     """Run every prepared owner together, keeping the four rounds local.
 
     Args:
@@ -1090,6 +1294,7 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None,
         withdrawn: Pre-existing withdrawals when conditioning a clue.
         active: One flag per owner row, or None for an unconditional sweep.
         prior: Original observer grounds when conditioning a clue.
+        risk: Optional per-observer bound shared with the original chronology.
 
     Returns:
         In-order history for every participating owner.
@@ -1097,8 +1302,10 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None,
     # Only concealed positions can change inside a chronological walk. The
     # same hidden slots, visible suppliers and capacities serve every round.
     program = _program(reader, bank, geometry, physical, imports, withdrawn, active, prior)
-    count = reader.game.shape[0]
-    output = _shape(count, imports)
+    program = program._replace(risk=risk)
+    count = reader_index.count(reader, _fanout(imports))
+    match = prior is not None or (imports is not None and imports.frozen is not None)
+    output = _shape(count, imports, match)
     if imports is None:
         from . import knowledge
         width = 4 if prior is None else 8
@@ -1108,8 +1315,9 @@ def _execute(reader, bank, geometry, physical, imports, withdrawn=None,
             jax.ShapeDtypeStruct((count, width, 4), jnp.uint32))
         output = (*output[:2], output[2]._replace(grants=grants), output[3])
     name = "hsm_four_self" if imports is None else "hsm_four_foreign"
-    call = pl.pallas_call(
-        _kernel, out_shape=output, grid=(count,), name=name,
+    call = pallas_backend.call(
+        _question if match and active is not None else _kernel,
+        out_shape=output, grid=(count,), name=name,
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     return call(program)[-2:]
 
@@ -1128,60 +1336,30 @@ def _flatten(fields, axes):
     return jax.tree.map(lambda value: value.reshape((-1,) + value.shape[axes:]), fields)
 
 
-def _readers(inputs, support, proof, index, seats):
-    """Read each incoming hand once in its actual physical frame.
-
-    Args:
-        inputs: Working count and original unary premises.
-        support: Physical domains intersected with admitted unary facts.
-        proof: Their original reader dependencies.
-        index: SELF or clockwise foreign coordinates.
-        seats: Actual observer seat of every owner.
-
-    Returns:
-        A reader queue addressing immutable geometry through original games.
-    """
-    # Each reader needs only a physical row address. The two calls share
-    # the entire immutable bank without gathering its thirteen fields twice.
-    games, columns, owners = index
-    positions = ((games * 5 + columns) * 5 + owners).ravel()
-    shape = owners.shape
-    game = jnp.broadcast_to(games, shape).ravel()
-    observer = jnp.broadcast_to(seats, shape).ravel()
-    words, evidence, scope = _flatten((support, proof, inputs), 3)
-    return scope_wave.Reader(words, evidence, scope, game, observer, positions)
+def _readers(inputs, seats):
+    """Keep the five seats or one recipient beside each immutable game."""
+    # The consumer derives its own coordinates without a repeated hand table.
+    scope = _flatten(inputs, 3)._replace(
+        cards=inputs.cards[:, 0, 0], revealed=inputs.revealed[:, 0, 0],
+        dead=inputs.dead[:, 0, 0], playable=inputs.playable[:, 0, 0],
+        bits=inputs.bits[:, 0, 0], owned=None,
+        raw=_flatten(inputs.raw[:, :, 0], 2),
+        positive=_flatten(inputs.positive[:, :, 0], 2),
+        strong=_flatten(inputs.strong[:, :, 0], 2),
+        original_dependencies=_flatten(inputs.original_dependencies[:, :, 0], 2))
+    return scope_wave.Reader(None, None, scope, None, seats, None)
 
 
-def _results(history, shape, seats=None):
-    """Restore one numerical history to the caller's original observer axes.
-
-    Args:
-        history: Four SELF snapshots or the final foreign answer.
-        shape: Game, observer and optional clockwise-owner dimensions.
-        seats: Observer seats when gathering the four compact donor snapshots.
-
-    Returns:
-        Stage-indexed support, evidence, source certificates and withdrawals.
-    """
-    # Callers use Boolean qualification and withdrawal, not numeric metadata.
-    sources = history.sources
-    if sources is not None:
-        sources = sources._replace(established=sources.established != 0)
-    values = history.words, history.proof, sources
-    if seats is not None:
-        # Each chronological stage contributes exactly the observer's hand,
-        # including its true physical offset in the final full snapshot.
-        number = jnp.arange(4)[:, None, None]
-        rows = jnp.arange(seats.size)[None, :, None]
-        cards = seats.ravel()[None, :, None] * 4 + jnp.arange(4)
-        key = _stage_key(history.words, number, rows, cards)
-        values = jax.tree.map(lambda field: field[key], values)
-    values += (history.simplified != 0,)
+def _results(history, shape):
+    """Restore the original observer axes with no per-field gather."""
+    # Four snapshots are already in the order required by all future clues.
+    values = history.words, history.proof, history.sources
+    values += (history.simplified,)
     return jax.tree.map(
         lambda field: field.reshape((field.shape[0],) + shape + field.shape[2:]), values)
 
 
-def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
+def advance(inputs, geometry, support, proof, physical, bank, own, foreign, query=None, risk=None):
     """Publish identical complete owner answers after two bounded GPU phases.
 
     Args:
@@ -1193,6 +1371,8 @@ def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
         bank: Retained chronology for every observer.
         own: Actual observer coordinates.
         foreign: Other owners in clockwise order.
+        query: Optional list of requested foreign hands.
+        risk: Shared immutable observer history bounds.
 
     Returns:
         Complete owner answers, four SELF stages, count claims and foreign imports.
@@ -1200,16 +1380,14 @@ def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
     # SELF has no foreign dependency. Each of the other four hands can now
     # consume its donor sequence independently, stopping at its own last change.
     seats = own[2]
-    self_rows = _readers(inputs, support, proof, own, seats)
-    self_history, counts = _execute(self_rows, bank, geometry, physical, None)
-    owned = seats.reshape((-1, 1)) == jnp.arange(20) // 4
+    self_rows = _readers(inputs, seats)
+    self_history, counts = _execute(self_rows, bank, geometry, physical, None, risk=risk)
     imports = jax.tree.map(lambda field: field.reshape(seats.shape + field.shape[1:]),
                            self_history.grants)
     self_history = self_history._replace(grants=None)
-    sources = _Imports(self_history, owned, None, _flatten(imports, 3), counts, None)
-    other_rows = _readers(inputs, support, proof, foreign, seats[..., None])
-    other_history, _ = _execute(other_rows, bank, geometry, physical, sources)
-    stages = _results(self_history, seats.shape, seats)
+    sources = _Imports(self_history, None, None, _flatten(imports, 3), counts, None)
+    other_history, _ = _execute(self_rows, bank, geometry, physical, sources, active=query, risk=risk)
+    stages = _results(self_history, seats.shape)
     complete = _results(other_history, seats.shape + (5,))
 
     masks = counts.masks.reshape(seats.shape + (4,))
@@ -1219,7 +1397,7 @@ def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
     return jax.tree.map(lambda value: value[0], complete), stages[:3], ordinary, imports
 
 
-def _donors(original, fresh, new_counts, imports, jobs):
+def _donors(original, fresh, new_counts, imports):
     """Keep the changed recipient beside the immutable original SELF stages.
 
     Args:
@@ -1227,7 +1405,6 @@ def _donors(original, fresh, new_counts, imports, jobs):
         fresh: Newly conditioned stages of that recipient alone.
         new_counts: Ordinary certificates from that same changed SELF.
         imports: Circular exceptions for the eight affected foreign scopes.
-        jobs: Original game and observer positions for those scopes.
 
     Returns:
         Numerically aligned donor evidence and each foreign job's read index.
@@ -1244,8 +1421,7 @@ def _donors(original, fresh, new_counts, imports, jobs):
     counts = _Counts(original.self_count_sources.masks, original.self_count_sources.dependencies)
     valid = jnp.all(original.physical.feasible, axis=-1)
     prepared = _Original(*jax.tree.map(flatten, stages), _flatten(counts, 2), valid)
-    addresses = (jobs.games * 5 + jobs.columns).ravel()
-    return _Imports(fresh, None, addresses, _flatten(imports, 2), new_counts, prepared)
+    return _Imports(fresh, None, None, _flatten(imports, 2), new_counts, prepared)
 
 
 def _changed_readers(queue):
@@ -1275,39 +1451,33 @@ def condition(original, queue, bank, active=None):
         active: Games asking a real question, or None to run every game.
 
     Returns:
-        Changed support, proofs, sources, withdrawals and import permissions.
+        Matched support, absent proof, sources, feasibility and withdrawal.
     """
-    from . import conditioning
-
-    # Conditioning only alters the recipient's original SELF. Other observers
-    # keep their unchanged donors and reconsider the recipient's hand alone.
+    # The clue target fixes every observer and clockwise owner. Resolve
+    # their physical and historical addresses only in their actual programs.
     physical = jnp.all(original.physical.feasible, axis=-1)
-    initial = original.simplified[queue.games, queue.columns, queue.owners]
-    rest = conditioning._slice_queue(queue, slice(1, None))
-    shared = _changed_readers(queue)
-    rows = jnp.arange(shared.game.size).reshape(queue.games.shape)
-    own = shared._replace(game=queue.games[:, 0], observer=queue.observers[:, 0],
-                          indices=rows[:, 0])
+    reader = _readers(queue.inputs, queue.observers[:, 0])
+    initial = original.simplified
+    primary, witness = question_rows.primary(bank, active)
+    enabled = active if witness is None else (active, witness)
     updated, counts = _execute(
-        own, bank, original.geometry, physical, None, initial[:, 0], active,
-        prior=original.inputs.ground)
-    imports = updated.grants
-    updated = updated._replace(grants=None)
-    donors = _donors(original, updated, counts, imports, rest)
-    readers = shared._replace(game=rest.games.ravel(), observer=rest.observers.ravel(),
-                              indices=rows[:, 1:].ravel())
-    # One SELF row has eight foreign readers. All nine follow the same clue.
-    enabled = None if active is None else active[readers.game]
-    foreign, _ = _execute(readers, bank, original.geometry, physical, donors,
-                          initial[:, 1:].ravel(), enabled)
+        reader, bank, original.geometry, physical, None, initial, primary,
+        prior=original.inputs.ground, risk=original.base.risk)
+    donors = _donors(original, updated._replace(grants=None), counts, updated.grants)
+    donors = donors._replace(frozen=(original.support, original.dependencies))
+    foreign, _ = _execute(reader, bank, original.geometry, physical, donors, initial, enabled,
+                          risk=original.base.risk)
 
-    # The existing matching and final recovery still consume the same nine
-    # ordered outputs. The four-round scratch rows end inside these kernels.
-    complete = _results(foreign, queue.games.shape)
-    return (*jax.tree.map(lambda value: value[0], complete), imports)
+    # The final proof halves ended at the last donor import. All changes
+    # retain their separate supplier permission and failure decisions.
+    shape = queue.games.shape
+    sources = jax.tree.map(lambda x: x.reshape(shape + x.shape[2:]), foreign.sources)
+    answer = foreign.matched
+    return (answer.words.reshape((*shape, 20)), None, sources,
+            answer.feasible.reshape(shape) != 0, answer.simplified.reshape(shape) != 0)
 
 
-def actor(original, queue, history, imports, active=None):
+def evaluate_actor(original, queue, history, imports, active=None):
     """Read the original full observer bank for every discard alternative.
 
     Args:
@@ -1344,8 +1514,14 @@ def actor_inputs(original, queue, history, imports=None):
     # mutable hand and immutable SELF snapshots in compact candidate order.
     physical = jnp.all(original.physical.feasible, axis=-1)
     start = original.simplified[queue.games, queue.columns, queue.owners].ravel()
-    rows = _changed_readers(queue)._replace(game=history.rows)
+    if queue.indices is None:
+        # Fused witnesses keep the physical table in source-game order.
+        scope = _flatten(queue.inputs, 3)
+        rows = scope_wave.Reader(None, None, scope, history.rows, queue.observers.ravel(), None)
+    else:
+        rows = _changed_readers(queue)._replace(game=history.rows)
     frozen = _History(original.self_support[:, :, 0], original.self_dependencies[:, :, 0],
                       None, None, None)
-    donors = _Imports(frozen, None, None, _flatten(imports, 2), None, None)
+    source = history.rows if queue.indices is None else None
+    donors = _Imports(frozen, None, source, _flatten(imports, 2), None, None)
     return rows, physical, donors, start

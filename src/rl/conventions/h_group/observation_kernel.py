@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
+from . import pallas_backend
 from . import clue_sources, duplicates, record_geometry, storage
 from .matching_kernel import union
 
@@ -71,7 +72,10 @@ def _candidate(data, key, lane, stage, window, flags, slot):
         return positions.astype(jnp.int32), after & ((flags & (1 << slot)) != 0)
     game, column, group = key
     observer = data.observers[game, column]
-    card = data.fifth[game, observer, group, lane, stage].astype(jnp.int32)
+    original = data.fifth[game, observer, group, lane, stage]
+    if data.fifth.dtype == jnp.uint32:
+        original = storage._candidate(original, 4)
+    card = original.astype(jnp.int32)
     place = data.lookup[game, jnp.maximum(card, 0)]
     held = ((window & 16) != 0) & (card >= 0) & (place > 0)
     return jnp.maximum(place - 1, 0), after & held
@@ -274,17 +278,9 @@ def _walk(schedule, update, initial):
     return jax.lax.fori_loop(0, count, visit, (*schedule, initial))[2]
 
 
-def _kernel(data, masks, dependencies, readers):
-    """Publish the strict visible SELF packet for one observer.
-
-    Args:
-        data: All independent observers and the original physical records.
-        masks: Per-card identity words.
-        dependencies: Stable supplier prerequisites in two words.
-        readers: Physical cards read by the observation.
-    """
+def _observe(data, game, column):
+    """Recover the strict visible SELF packet for one observer."""
     # The geometry pass already identified potentially useful original groups.
-    game, column = pl.program_id(0), pl.program_id(1)
     observer = data.observers[game, column]
     slots = jnp.arange(64)
     group = jnp.minimum(slots, storage.GROUPS - 1)
@@ -306,7 +302,14 @@ def _kernel(data, masks, dependencies, readers):
     blockers = order(needed & ((plan & jnp.uint32(record_geometry.FINESSE_BLOCKER)) != 0))
     duties = _walk(blockers, lambda i, old: _blockers(data, (game, column, i), old), jnp.uint32(0))
     empty = (jnp.zeros((32,), jnp.uint32),) * 5
-    result = _walk(observations, lambda i, old: _vote(data, (game, column, i), duties, old), empty)
+    return _walk(observations, lambda i, old: _vote(data, (game, column, i), duties, old), empty)
+
+
+def _kernel(data, masks, dependencies, readers):
+    """Publish the strict visible SELF packet for one observer."""
+    # Only the public SELF inspection path needs a separate observation.
+    game, column = pl.program_id(0), pl.program_id(1)
+    result = _observe(data, game, column)
 
     # Each warp owns a disjoint output slice. Register padding never reaches
     # either the physical packet or the next observer's first card.
@@ -335,15 +338,110 @@ def collect(support, proof, scope, bank, observers, geometry):
     # The fifth attempt is part of the original evidence even though the
     # four ordinary stage positions already cover the standard hand.
     lookup = jax.vmap(record_geometry.current_positions)(scope.cards[:, 0])
-    fifth = storage.read_routes(bank.play_routes).candidate_ids[..., 4]
+    fifth = _fifth(bank.play_routes)
     data = _Inputs(support, proof, scope.ground, scope.hidden, scope.bits,
                    observers.astype(jnp.int32), bank.count, bank.accepted, bank.save_routes,
                    fifth, lookup, geometry)
     word = jax.ShapeDtypeStruct(support.shape, jnp.uint32)
     pair = jax.ShapeDtypeStruct((*support.shape, 2), jnp.uint32)
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=(word, pair, pair), grid=observers.shape,
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1),
         name="hsm_visible_finesse")
     masks, dependencies, readers = run(data)
     return clue_sources.SourceProofs(masks, dependencies, readers, jnp.zeros_like(masks, jnp.bool_))
+
+
+def _fifth(play):
+    """Keep packed stage words until an actual fifth attempt is read."""
+    # Unpacked stage ledgers retain their explicit candidate axis.
+    return play.candidate_ids if play.stage_roles is None else play.candidate_ids[..., 4]
+
+
+class _Self:
+    """Bind the actual observer hand before reading a stage or card."""
+
+    def __init__(self, field, observer):
+        """Select one observer in the original unchanged array."""
+        # The observer index also gives its SELF row in the owner table.
+        self.field = field
+        self.observer = observer
+
+    def __getitem__(self, key):
+        """Read that physical SELF row at the requested positions."""
+        # No full gather of all twenty support and proof slots is necessary.
+        if self.field.shape[1:3] == (1, 1):
+            return self.field[(key[0], 0, 0, *key[2:])]
+        return self.field[(*key[:2], self.observer, *key[2:])]
+
+
+def _release(bits, row, result, prior, muted, output):
+    """Apply the existing proof cost and independent reader rule to every hand."""
+    # A supplier observed through the hand being modeled is never independent.
+    # The original certificate wins ties. The winning proof and both reader
+    # words must always travel together, even when they belong to an old claim.
+    game, column, observer = row
+    active = ~muted[game, column, observer]
+    slots = jnp.arange(32)
+    valid = slots < 20
+    mask, low, high, first, second = result
+
+    def size(word):
+        """Count stable card dependencies in this half of the evidence."""
+        # Use the native signed population count with a full unsigned payload.
+        return jax.lax.population_count(word.astype(jnp.int32))
+
+    cost = size(low) + size(high)
+
+    def publish(owner, _):
+        """Select and publish all twenty positions of this owner at once."""
+        # Every held card lies within its owner's four physical positions.
+        hand = owner * 4 + jnp.arange(4)
+        held = tuple(union(bits[game, column, hand, side], 0) for side in range(2))
+        conflict = (held[0] & first) | (held[1] & second)
+        candidate = active & (mask != 0) & (conflict == 0)
+        key = game, column, owner, jnp.minimum(slots, 19)
+        dest = game, column, owner, slots
+        old = prior.masks[key]
+        a, b = prior.dependencies[(*key, 0)], prior.dependencies[(*key, 1)]
+        take = candidate & ((old == 0) | (cost < size(a) + size(b)))
+        live = ~muted[game, column, owner]
+        chosen = jnp.where(live, jnp.where(take, mask, old), 0)
+        confirmed = live & ~take & prior.established[key]
+        pl.store(output.masks, dest, chosen, mask=valid)
+        pl.store(output.established, dest, confirmed, mask=valid)
+        for i, (value, readers, before) in enumerate(((low, first, a), (high, second, b))):
+            deps = jnp.where(live, jnp.where(take, value, before), 0)
+            evidence = jnp.where(live, jnp.where(take, readers, prior.readers[(*key, i)]), 0)
+            pl.store(output.dependencies, (*dest, i), deps, mask=valid)
+            pl.store(output.readers, (*dest, i), evidence, mask=valid)
+        return ()
+
+    jax.lax.fori_loop(0, 5, publish, ())
+
+
+def _project(data, prior, muted, output):
+    """Pass strict observations straight to all five masked owner packets."""
+    # Each independent observer first evaluates the same chronological walk.
+    game, column = pl.program_id(0), pl.program_id(1)
+    observer = data.observers[game, column]
+    sources = tuple(_Self(value, observer) for value in data[:5])
+    local = _Inputs(*sources, *data[5:])
+    result = _observe(local, game, column)
+    _release(local.bits, (game, column, observer), result, prior, muted, output)
+
+
+def project(context, bank, muted):
+    """Observe once in SELF and publish only fully qualified owner evidence."""
+    # The caller keeps all original owner permissions for ordinary role laws.
+    scope = context.inputs
+    lookup = jax.vmap(record_geometry.current_positions)(scope.cards[:, 0, 0])
+    observers = context.observer_ids.astype(jnp.int32)
+    data = _Inputs(context.support, context.dependencies, scope.ground, scope.hidden,
+                   scope.bits, observers, bank.count, bank.accepted, bank.save_routes,
+                   _fifth(bank.play_routes), lookup, context.geometry)
+    shape = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), context.sources)
+    run = pallas_backend.call(
+        _project, out_shape=(shape,), grid=observers.shape, name="hsm_visible_owners",
+        compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
+    return run(data, context.sources, muted)[0]

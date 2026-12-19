@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend
 from . import admission_kernel, connection_rules, duplicates, hsm_types, identity_witness
 from .matching_kernel import union
 
@@ -242,12 +243,52 @@ def _choose(table, cards, required, permission, committed):
                  possible, _count(proven))
 
 
-def _window(cards, members):
+def _responses(table, cards, members, offsets, required):
+    """Keep all immutable response facts beside the chosen positions.
+
+    Args:
+        table: This observer's original seats and already completed ranks.
+        cards: Remaining positions and their known and conditioned facts.
+        members: Selected ordinary or blind response positions.
+        offsets: Zero-based ordinal of each response within its stage.
+        required: Identity requested by that stage.
+
+    Returns:
+        Four ordered positions, each with an ordinary eligibility bit, plus
+        three votes about the original promises and Save permission.
+    """
+    # An ordinary window is one hand or up to four shared copies. A blind
+    # window offers at most three other hands and the original focus.
+    target = cards.owners == table.target
+    other = jnp.where(target, cards.conditioned, cards.actual)
+    restored = jnp.where(cards.owners == table.giver, cards.support, other)
+    available = (restored & required) != 0
+    label = (cards.ids + 1).astype(jnp.uint32)
+    label |= available.astype(jnp.uint32) << jnp.uint32(5)
+    packed = label << (offsets * 6).astype(jnp.uint32)
+
+    # Every accepted prefix retains the exact same masks and ordered slots.
+    # An earlier response can spend a slot but cannot change these three facts.
+    own = cards.gotten & target & (cards.slots != table.focus)
+    named = (cards.finesse & required) != 0
+    known = identity_witness.witnessed(
+        cards.conditioned, jnp.bool_(False), table.dead, cards.strong)
+    eligible = ~cards.conditional & (~target | ((known & required) != 0))
+    packed |= (~own).astype(jnp.uint32) << jnp.uint32(24)
+    packed |= (~named).astype(jnp.uint32) << jnp.uint32(25)
+    packed |= eligible.astype(jnp.uint32) << jnp.uint32(26)
+    present = members & (cards.ids >= 0)
+    return union(jnp.where(present, packed, 0), members.ndim - 1)
+
+
+def _window(table, cards, members, required):
     """Pack current physical slots newest first until the final admission.
 
     Args:
+        table: Current observer and original clue.
         cards: Padded twenty-card observer hand.
         members: Selected original candidates, bounded by one hand.
+        required: One original prerequisite identity.
 
     Returns:
         One unsigned word whose zero fields denote unused attempts.
@@ -256,9 +297,7 @@ def _window(cards, members):
     here = _bit(cards.slots)
     selected = union(jnp.where(members, here, 0), 0)
     earlier = selected & ~(here | (here - jnp.uint32(1)))
-    offset = (_count(earlier) * 6).astype(jnp.uint32)
-    encoded = (cards.ids + 1).astype(jnp.uint32) << offset
-    return union(jnp.where(members, encoded, 0), 0)
+    return _responses(table, cards, members, _count(earlier), required)
 
 
 def _flags(vote, certified):
@@ -327,7 +366,7 @@ def _advance(table, cards, saved, prefix, stage, identity, active):
     cutoff = jnp.where(nearest <= 5, nearest, 0)
     here = jnp.arange(4) == stage
     flags = jnp.where(here, _flags(vote, certified), prefix.flags)
-    windows = jnp.where(here, _window(cards, vote.members), prefix.candidates)
+    windows = jnp.where(here, _window(table, cards, vote.members, required), prefix.candidates)
     timing = jnp.where(jnp.arange(4) == stage + 1, cutoff, prefix.cutoffs)
     return _Prefix(ordinary, refined, established, committed, flags, windows, timing)
 
@@ -358,7 +397,7 @@ def _available(cards, table, prefix):
     return offered[None, :] & ~excluded & (distance < prefix.cutoffs[:, None])
 
 
-def _clockwise(table, cards, chosen, fallback, focus):
+def _clockwise(table, cards, chosen, fallback, focus, required):
     """Preserve clockwise response order with a lower focus fallback last.
 
     Args:
@@ -366,7 +405,8 @@ def _clockwise(table, cards, chosen, fallback, focus):
         cards: Current stable card IDs and owner seats.
         chosen: Eligible blind windows for all four prerequisites.
         fallback: Which stages also admit the lower focus itself.
-        focus: Stable ID of this group's focus.
+        focus: Position of this group's focus.
+        required: Four original prerequisite identities.
 
     Returns:
         Four packed windows of current physical positions.
@@ -376,11 +416,9 @@ def _clockwise(table, cards, chosen, fallback, focus):
     order = _bit((cards.owners - table.target + 4) % 5)
     members = union(jnp.where(chosen, order, 0), 1)
     offsets = _count(members[:, None] & (order - jnp.uint32(1)))
-    ids = (cards.ids + 1).astype(jnp.uint32)
-    packed = ids << (offsets * 6).astype(jnp.uint32)
-    windows = union(jnp.where(chosen, packed, 0), 1)
-    last = (focus + 1).astype(jnp.uint32) << (_count(members) * 6).astype(jnp.uint32)
-    return windows | jnp.where(fallback, last, 0)
+    last = fallback[:, None] & (cards.slots == focus)
+    offsets = jnp.where(last, _count(members)[:, None], offsets)
+    return _responses(table, cards, chosen | last, offsets, required[:, None])
 
 
 def _blind(facts, row, table, cards, prefix, required, active):
@@ -414,7 +452,7 @@ def _blind(facts, row, table, cards, prefix, required, active):
     conditional = (count > 1) | fallback
     chosen = jnp.where(conditional[:, None], available, matching)
     focus = jnp.where(facts.cards[row, table.focus] >= 0, table.focus, -1)
-    windows = _clockwise(table, cards, chosen, fallback, focus)
+    windows = _clockwise(table, cards, chosen, fallback, focus, required)
 
     # A visible blind card can replace an inferred Play, never an old Prompt.
     matching = chosen & (cards.visible == required[:, None])
@@ -434,54 +472,62 @@ def _blind(facts, row, table, cards, prefix, required, active):
     return selected, jnp.where(use, windows, prefix.candidates)
 
 
-def _kernel(facts, identities, saved, active, *outputs):
-    """Read suppliers only for a game with a real clue or a discard question.
+def _kernel(facts, saved, active, flags, attempts, windows):
+    """Walk each distinct nonempty prerequisite chain just once.
 
     Args:
-        facts: Frozen physical and conditioned inputs.
-        identities: Ascending candidate identities.
-        saved: Independent Save permissions.
+        facts: Shared original physical frame.
+        saved: Independently available Save masks.
         active: Game-level presence of a clue, or None for direct callers.
-        *outputs: Ordinary and blind supplier windows and refinements.
+        flags: Original and proposed votes with the focus identity.
+        attempts: Original ordinary response positions.
+        windows: Chosen response positions.
     """
-    # A real clue still computes its unused padded alternatives because the
-    # original ledger retains them. A hypothetical giver has no such ledger.
-    if active is None:
-        return _vote(facts, identities, saved, *outputs)
+    # Each physical identity votes for its ordinal among the eligible bits.
+    # All trailing empty records share the first identity-24 interpretation.
     row, lane = pl.program_id(0), pl.program_id(1)
-    columns = identities.shape[0] // active.shape[0]
-    enabled = active[row // columns]
-    if columns == 1:
-        enabled &= identities[row, lane] < 25
+    domain = facts.domain[row] & jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+    identities = jnp.arange(32)
+    bits = _bit(identities)
+    earlier = _count(domain & (bits - jnp.uint32(1)))
+    selected = ((domain & bits) != 0) & (earlier == lane)
+    identity = jnp.min(jnp.where(selected, identities, 24))
+    enabled = lane <= _count(domain & jnp.uint32(0xFFFFFF))
+    enabled &= identity % 5 > facts.heights[row, identity // 5]
+    if active is not None:
+        columns = facts.domain.shape[0] // active.shape[0]
+        enabled &= (active[row // columns] if active.ndim == 1
+                    else active[row // columns, row % columns])
+        if columns == 1:
+            enabled &= lane < _count(domain)
 
     def unused():
-        """Keep the unused supplier arrays in a defined neutral state."""
-        # No later admission can infer a Play from these empty windows.
-        for output in outputs[:-1]:
-            output[row, lane, jnp.arange(4)] = jnp.zeros(4, jnp.uint32)
-        outputs[-1][row, lane] = jnp.uint32(0)
+        """Preserve an identity even when it needs no responses."""
+        # The separate presence vote still distinguishes padding from a Five.
+        return (jnp.zeros((4,), jnp.uint32),) * 3
 
-    jax.lax.cond(enabled, lambda: _vote(facts, identities, saved, *outputs), unused)
+    result = jax.lax.cond(enabled, lambda: _vote(facts, identity, saved, row), unused)
+    key = row, lane, jnp.arange(4)
+    flags[key] = result[0] | (identity.astype(jnp.uint32) << jnp.uint32(18))
+    attempts[key] = result[1]
+    windows[key] = result[2]
 
 
-def _vote(facts, identities, saved, old, attempts, selected, windows, refined):
-    """Read the four ordered prerequisites of one observer and focus identity.
+def _vote(facts, identity, saved, row):
+    """Read all prerequisites for one observer and focus identity.
 
     Args:
         facts: Immutable connection inputs for all observers.
-        identities: Original focus identities in stable ascending order.
+        identity: This original focus identity.
         saved: Existing named Save identities.
-        old: Output ordinary stage permissions.
-        attempts: Output ordinary candidate windows.
-        selected: Output stage permissions after the blind decision.
-        windows: Output candidate windows after the blind decision.
-        refined: Output indicator for newly ordinary prerequisites.
+        row: Pair of game and observer coordinates.
+
+    Returns:
+        Original and proposed votes, ordinary windows and proposed windows.
     """
     # All identity programs read the same immutable observer frame directly.
-    row, lane = pl.program_id(0), pl.program_id(1)
     table = _table(facts, row)
     cards = _cards(facts, row, table)
-    identity = jnp.minimum(identities[row, lane], 24)
     color = identity // 5
     height = facts.heights[row, color].astype(jnp.int32)
     rank = identity % 5
@@ -508,12 +554,12 @@ def _vote(facts, identities, saved, old, attempts, selected, windows, refined):
         jnp.sum(needs.astype(jnp.int32)) == 1,
         lambda: _blind(facts, row, table, cards, prefix, required, active),
         lambda: (prefix.flags | possible, prefix.candidates))
-    key = row, lane, stages
-    old[key] = prefix.flags
-    attempts[key] = prefix.candidates
-    selected[key] = flags
-    windows[key] = choices
-    refined[row, lane] = prefix.refined.astype(jnp.uint32)
+    # Later stages only inspect the original permission byte and the
+    # proposed role, giver and fallback flags, including rejection status.
+    combined = (prefix.flags & 255) | ((flags & 127) << jnp.uint32(8))
+    combined |= flags & jnp.uint32(1 << 16)
+    combined |= prefix.refined.astype(jnp.uint32) << jnp.uint32(17)
+    return combined, prefix.candidates, choices
 
 
 def build(facts, saved, active=None):
@@ -527,16 +573,11 @@ def build(facts, saved, active=None):
     Returns:
         Original lane records and classifications after ordinary admission.
     """
-    # Original focus enumeration and all later safety checks stay shared with
-    # the generic implementation. Only the stage votes change representation.
-    domain = facts.domain & jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
-    identities = jax.vmap(connection_rules._first_five, in_axes=(0, None))(domain, 25)
-    stage = jax.ShapeDtypeStruct(identities.shape + (4,), jnp.uint32)
-    flag = jax.ShapeDtypeStruct(identities.shape, jnp.uint32)
-    run = pl.pallas_call(
-        _kernel, out_shape=(stage, stage, stage, stage, flag),
-        grid=identities.shape, name="hsm_clue_suppliers",
+    # All original slots remain present in the output, including padding.
+    grid = (facts.domain.shape[0], 5)
+    stage = jax.ShapeDtypeStruct(grid + (4,), jnp.uint32)
+    run = pallas_backend.call(
+        _kernel, out_shape=(stage,) * 3, grid=grid, name="hsm_clue_suppliers",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
-    old, attempts, selected, windows, refined = run(facts, identities, saved, active)
-    votes = old, attempts, selected, windows
-    return admission_kernel.admit(facts, identities, saved, votes, refined, active)
+    votes = run(facts, saved, active)
+    return admission_kernel.admit(facts, saved, votes, active)

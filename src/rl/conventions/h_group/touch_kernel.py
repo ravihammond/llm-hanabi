@@ -63,7 +63,9 @@ def _restriction(ready, key, clues, source, touch, stock, dead, output):
     local = jnp.where(touched[game, slot], tag, ~tag)
     allowed = jnp.where(owner == recipient, local, jnp.uint32((1 << 25) - 1))
     limit = allowed & ~jnp.where(certain & compatible, reserved, 0)
-    pl.store(output, (game, column, owner, slot), limit, mask=lanes < 20)
+    # Keep masked writes past the fifth hand. The interpreter restores the
+    # previous value at every masked address, including duplicate addresses.
+    pl.store(output, (game, column, lanes // 4, slot), limit, mask=lanes < 20)
 
 
 def publish(ready, evidence, clues, pending, source, outputs):

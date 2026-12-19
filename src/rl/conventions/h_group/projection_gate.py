@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
+from . import pallas_backend
 from . import duplicates, provenance, record_geometry, role_projection, round_kernel
 from .matching_kernel import copy_limits, union
 
@@ -22,6 +23,7 @@ class _Ledger(NamedTuple):
     alive: jax.Array
     reserved: jax.Array
     target: jax.Array
+    positive: jax.Array
 
 
 class _Readers(NamedTuple):
@@ -31,6 +33,7 @@ class _Readers(NamedTuple):
     observers: jax.Array
     targets: jax.Array
     counts: jax.Array
+    order: jax.Array | None = None
 
 
 class _Members(NamedTuple):
@@ -99,7 +102,8 @@ def _needed(frame, ledger, row, group, members, accepted, settled):
     held = slot >= 0
     owned = held & frame.owned[row, position]
     focus = jnp.where(held, frame.support[row, position], geometry.focus_public[group])
-    compatible = (masks.possible[group] & focus) != 0
+    possible = masks.possible[group]
+    compatible = (possible & focus) != 0
     active = (masks.active[group] & focus) != 0
     linked = (masks.linked[group] & focus) != 0
     writer = (masks.writers[group] & focus) != 0
@@ -119,7 +123,10 @@ def _needed(frame, ledger, row, group, members, accepted, settled):
     live = owned | (held & linked) | narrows
     live |= held & active & frame.hidden[row, position] & ~visible
     live &= accepted & compatible
-    return live | (~accepted & owned & ~ledger.retired[group])
+    # Rejected readings can borrow only their Grounded focus identities.
+    # A missing response or unavailable card cannot be rescued by closure.
+    hears = (possible & frame.ground[row, position]) != 0
+    return live | (~accepted & owned & ~ledger.retired[group] & hears)
 
 
 def _schedule(frame, ledger, queue, row, owned, settled):
@@ -147,11 +154,27 @@ def _schedule(frame, ledger, queue, row, owned, settled):
     # A touched card stays in its original recipient's hand until it leaves
     # play. A held focus therefore already selects the only touched owner.
     owner = queue.targets[row, 0] // 4
-    touches = admitted & (ledger.target[game, group[2]] == owner)
+    # A positive literal clue permanently removes that stable card from
+    # touch.new. Only its first touch can supply permission or a reservation,
+    # so an accepted inactive touch cannot release another group's exclusion.
+    # Rejected interpretations can still add an independent receiver belief.
+    # Even after a focus departure the original side can be occupied.
+    # Its independent rejected touch must have had a positive word.
+    if ledger.alive is None:
+        # The original clue records retain a precomputed side flag. Only
+        # survivors read the exact current dead-identity mask in _reserved.
+        table = ledger.geometry.table
+        positive = (table[(*group, 0)] >> jnp.uint32(31)) != 0
+        reserve = (table[(*group, 1)] >> jnp.uint32(31)) != 0
+    else:
+        positive = ledger.positive[group]
+        reserve = ledger.alive[group] & ((ledger.reserved[group] & ~frame.dead[row]) != 0)
+    touches = admitted & ~accepted & positive
+    touches &= ledger.target[game, group[2]] == owner
 
     # The existing reservation worker checks every card and visible reader.
     # Only a live reservation can justify visiting it in the first place.
-    reserved = accepted & ledger.alive[group] & ((ledger.reserved[group] & ~frame.dead[row]) != 0)
+    reserved = accepted & reserve
     live = _needed(frame, ledger, row, group, members, accepted, settled)
     live |= jnp.max((~owned).astype(jnp.int32)) != 0
     mask = slots < queue.counts[game].astype(jnp.int32)
@@ -175,8 +198,7 @@ def _limits(owners, row, capacity):
         capacity: Identity masks with zero, one, two and three copies.
 
     Returns:
-        Whether the hand is settled, three direct-pin bounds, and whether
-        visible promises leave direct pins available.
+        Whether the original hand is settled and three direct-pin bounds.
     """
     # Keep each physical card in its own lane. A known concealed card
     # consumes a copy whether or not a clue also makes the card useful.
@@ -206,13 +228,12 @@ def _limits(owners, row, capacity):
     # slot. These two masks let every later focus exclude its own pair.
     pair = jax.lax.population_count(words.astype(jnp.int32)) == 2
     any_pair, shared = copy_limits(jnp.where(hidden & pair, words, 0))
-
     # A duplicate visible promise bars a direct pin even when settled.
     _, external = copy_limits(jnp.where(hidden, 0, promised))
     return settled, (any_pair, shared, last), external == 0
 
 
-def _qualify(frame, row, position):
+def qualify(frame, row, position):
     """Qualify just one proof or one pending attempt in the original order.
 
     Args:
@@ -226,7 +247,7 @@ def _qualify(frame, row, position):
     # A direct group usually needs neither proof nor attempted response.
     # Dynamic positions stay in registers throughout an actual lookup.
     scope, suppliers = frame.qualified
-    slots = position.reshape((-1,))
+    slots = position.reshape((32,))
     keys = row, slots[:, None], jnp.arange(2)[None, :]
 
     def read(field):
@@ -240,9 +261,12 @@ def _qualify(frame, row, position):
         strong=read(scope.strong), hidden=read(scope.hidden), owned=read(scope.owned),
         dead=scope.dead[row], playable=scope.playable[row], bits=read(scope.bits),
         original_dependencies=read(scope.original_dependencies))
-
-    # Each owner has four requested positions. A source that read any
-    # of those original cards cannot constrain an outer hidden attempt.
+    if len(visible) == 3:
+        # The observation pass may have replaced a visible supplier even
+        # where no original touch exists. Keep its proof beside its word.
+        marked = ~facts.hidden & (visible[0] != 0)
+        visible = (jnp.where(marked, facts.ground, visible[1]),
+                   jnp.where(marked[:, None], facts.bits, visible[2]))
     involved = jnp.zeros_like(slots, dtype=jnp.uint32)
     own = frame.targets[row, jnp.arange(4)]
     for half in (0, 1):
@@ -252,42 +276,13 @@ def _qualify(frame, row, position):
     external = facts.raw & facts.ground
     external &= jnp.where(independent, sources.masks, jnp.uint32((1 << 25) - 1))
     words = jnp.where(facts.hidden & ~facts.owned, external, read(frame.support))
-
-    # Only the visible-copy test may consult the extra observed sources.
     values = role_projection._group_supplier_inputs(
         read(frame.proof), sources, facts, visible)
-    shaped = tuple(value.reshape(position.shape + value.shape[1:]) for value in values)
-    return shaped, words.reshape(position.shape)
-
-
-def lookup(frame, row, position):
-    """Qualify only the cards requested by this particular supplier test.
-
-    Args:
-        frame: Current owner evidence and immutable source facts.
-        row: Numerical owner position.
-        position: Card slots from the original response or proof program.
-
-    Returns:
-        Permissions for those specific cards and their unconditioned words.
-    """
-    # A compact projection receives the source facts directly. Generic
-    # callers can supply the already expanded permissions for every card.
-    if frame.original is None:
-        return _qualify(frame, row, position)
-
-    def select(field):
-        """Project the existing fallback qualifications into card order."""
-        # Dependencies and masks use the same original coordinate.
-        if field.ndim == 2:
-            return field[row, position]
-        return field[row, position[..., None], jnp.arange(2)]
-
-    return tuple(select(field) for field in frame.qualified), frame.original[row, position]
+    return tuple(x.reshape(position.shape + x.shape[1:]) for x in values), words.reshape(position.shape)
 
 
 def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins):
-    """Prepare chronological orders and shared direct-pin checks in one warp.
+    """Prepare the complete scheduling and supplier premises in one warp.
 
     Args:
         owners: Existing final scopes with ordinary support and proofs.
@@ -297,15 +292,28 @@ def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins)
         reserve: Independent reservation order.
         touches: Independent touch order.
         counts: Number of required chronological visits.
-        stable: Whether a settled hand permits direct local pins.
+        stable: Whether ordinary closure has already settled.
         pins: Copy limits that every direct alternative can reuse.
     """
     # Use one actual hand and its current evidence for every original group.
-    row = pl.program_id(0)
+    outputs = laws, reserve, touches, counts, stable, pins
+    if queue.order is None:
+        return _prepare(pl.program_id(0), owners, ledger, queue, *outputs)
+    from . import requested_owner
+
+    row, active = requested_owner.position(queue.order)
+    owners = requested_owner.bind(owners, row, queue.order.shape[0])
+    pl.when(active)(lambda: _prepare(row, owners, ledger, queue, *outputs))
+
+
+def _prepare(row, owners, ledger, queue, laws, reserve, touches, counts, stable, pins):
+    """Build all three chronological orders only for a demanded hand."""
+    # Deferred rows have no reader in the owner kernel.
     scope = owners.scope
     capacity = round_kernel._capacities(scope, row)
     frame = SimpleNamespace(cards=scope.cards, hidden=scope.hidden, bits=scope.bits,
-                            owned=scope.owned, dead=scope.dead, support=owners.support)
+                            owned=scope.owned, dead=scope.dead, support=owners.support,
+                            ground=scope.ground)
     owned = scope.owned[row, queue.targets[row, jnp.arange(4)]]
     settled, bounds, direct = _limits(owners, row, capacity)
     for output, word in zip(pins, bounds, strict=True):
@@ -319,8 +327,8 @@ def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins)
 
 
 def _shapes(rows):
-    """Reserve only the three group orders and their shared hand checks."""
-    # The original sources stay in place until a reading asks for them.
+    """Use the existing card, proof and concealed-hand dimensions for output."""
+    # Each scheduled owner needs the same four-card hand and eight slots.
     def field(*axes, dtype=jnp.uint32):
         """Describe an owner operand in its unpadded output layout."""
         # A scalar is also a separate slot for each owner.
@@ -330,26 +338,30 @@ def _shapes(rows):
     return (field(2),) * 3 + fields + ((field(),) * 3,)
 
 
-def plan(bank, geometry, owners, suppliers):
-    """Plan the original groups while retaining the shared source evidence.
+def plan(bank, geometry, owners, suppliers, order=None):
+    """Prepare all three orders beside the owner-specific proof fields.
 
     Args:
         bank: Shared original ledger.
         geometry: Positions and immutable projection eligibility.
         owners: Numerical reader rows.
         suppliers: Original and visible sources for the same owners.
+        order: Optional physical owner permutation derived from action demand.
 
     Returns:
         Complete owner inputs, group and side schedules, and group counts.
     """
     # No owner needs copies of the shared physical history.
-    alive = bank.play_routes.alive.any(-1) | bank.save_routes.alive.any(-1)
-    reserved = provenance.union(bank.side_reserved_masks, -1)
+    alive = reserved = positive = None
+    if not isinstance(geometry, record_geometry.PackedGroups):
+        alive = bank.play_routes.alive.any(-1) | bank.save_routes.alive.any(-1)
+        reserved = provenance.union(bank.side_reserved_masks, -1)
+        positive = (bank.touch_belief_masks != 0).any(-1)
     ledger = _Ledger(geometry, bank.accepted, bank.interpreted, bank.belief_retired,
-                     alive, reserved, bank.target)
-    queue = _Readers(owners.game, owners.observer, owners.targets, bank.count)
+                     alive, reserved, bank.target, positive)
+    queue = _Readers(owners.game, owners.observer, owners.targets, bank.count, order)
     rows = owners.game.size
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=_shapes(rows), grid=(rows,), name="hsm_owner_plan",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     keep, reserve, touched, counts, stable, pins = run(owners, ledger, queue)

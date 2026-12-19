@@ -49,19 +49,10 @@ class HGroupTrainingState:
         if isinstance(runtime, HGroupRuntime) and isinstance(tracker, hsm_types.HSMState):
             batch, players, hand = tracker.hand_card_ids.shape
             if jobs._parallel_queue(batch):
-                # Save the real boundary once. Only a changed response or
-                # a missing donor requires another deduction before a clue.
-                history = preview_history.empty(batch, players, hand)
                 # Only standard games obey the bound on the private clue ledger.
                 if players == 5 and authority.info_tokens.shape[-1] <= 8:
-                    from . import index_kernel, record_geometry
-
-                    # Pair the initial committed bank with its own empty index.
-                    tracker = storage.trim(tracker)
-                    seats = jnp.broadcast_to(jnp.arange(5), (batch, 5))
-                    geometry = record_geometry.prepare(tracker, seats)
-                    history = history._replace(indexed=index_kernel.snapshot(geometry))
-                    return _PackedTrainingState(authority, Carry.pack(tracker, history))
+                    return _PackedTrainingState.from_tracker(authority, tracker, runtime.topology)
+                history = preview_history.empty(batch, players, hand)
         return cls(authority, tracker, history)
 
     def advance(self, runtime, after, actions, legal, resets):
@@ -91,34 +82,84 @@ class HGroupTrainingState:
 
 @struct.dataclass
 class _PackedTrainingState:
-    """Keep the compact ledger private to five-player GPU training."""
+    """Keep the compact ledger inside the five-player transition."""
 
     env_state: Any
     carry: Carry
 
-    @property
-    def hsm_state(self):
-        """Present every clue in the public tracker layout for inspection."""
-        # Training only reads verdicts, so the compiler can skip this expansion.
-        return storage.publish(self.carry.unpack()[0])
+    topology: object = struct.field(pytree_node=False)
 
-    def advance(self, runtime, after, actions, legal, resets):
-        """Reuse the ordinary transition and publish the full tracker on demand.
+    @classmethod
+    def from_tracker(cls, authority, tracker, topology):
+        """Index an initial deal or a public five-player boundary for one move."""
+        from . import index_kernel, record_geometry
+
+        # A public boundary has the full ledger but no cached donor history.
+        # Recreate the index from its actual cards before evaluating a move.
+        tracker = storage.trim(tracker)
+        games = tracker.hand_card_ids.shape[0]
+        seats = jnp.broadcast_to(jnp.arange(5), (games, 5))
+        geometry = record_geometry.prepare(tracker, seats)
+        delta = index_kernel.Transition(
+            index_kernel.snapshot(geometry), jnp.ones((games,), bool), tracker.clues.count,
+            jnp.zeros((games, 2), jnp.uint32), jnp.zeros_like(tracker.clues.play_routes.alive))
+        previous = (tracker.hand_card_ids, tracker.ready.grounded_masks,
+                    jnp.zeros((games,), bool), jnp.zeros((games,), bool))
+        boundary = tracker.replace(ready=None, unresolved=None)
+        return cls(authority, Carry.pack(boundary, (previous, delta)),
+                   topology)
+
+    def read(self, capture, actions=None):
+        """Resolve the current evidence only at the boundary that needs it.
 
         Args:
-            runtime: Tracker that prepared this training batch.
-            after: Actual physical games after actions and resets.
-            actions: One selected action per game.
-            legal: Which selected actions were legal.
-            resets: Games whose physical authority was newly dealt.
+            capture: Whether to prepare facts shared with a clue response.
+            actions: Actual selected actions, or None for complete inspection.
 
         Returns:
-            A private training carry and the public update with the same verdict.
+            The prepared tracker and its optional temporary clue evidence.
         """
-        # The history stays paired with the same private group coordinates.
-        before = HGroupTrainingState(self.env_state, *self.carry.unpack())
-        result, update = before.advance(runtime, after, actions, legal, resets)
-        current = _PackedTrainingState(after, Carry.pack(result.hsm_state, result.history))
+        from . import knowledge, consumers
+
+        # Input evidence is always the pre-move ledger. Never consult a later
+        # draw to judge the selected action, including a terminal one.
+        tracker, (previous, index) = self.carry.unpack()
+        query = None
+        if actions is not None:
+            query = consumers.request(tracker, self.env_state, actions)
+        result = knowledge.prepare_ready(
+            tracker, self.env_state, self.topology, capture=capture, index=index, query=query,
+            previous=previous)
+        facts, donors = result if capture else (result, None)
+        return tracker.replace(ready=facts.ready, unresolved=facts.unresolved), donors
+
+    @property
+    @jax.jit
+    def hsm_state(self):
+        """Return the full public view through the same inference routine."""
+        # Inspection needs no prospective donor history.
+        return storage.publish(self.read(False)[0])
+
+    def advance(self, runtime, after, actions, legal, resets):
+        """Resolve the actual move before exposing the next boundary.
+
+        Args:
+            runtime: H-Group adapter for this game's dimensions.
+            after: Physical boundary following the move or a fresh deal.
+            actions: One selected action per game.
+            legal: Authority legality before the move.
+            resets: Games starting a new deal.
+
+        Returns:
+            The updated training carry and the original public verdict.
+        """
+        # The selected move and prospective questions share the original calculation.
+        state, donors = self.read(True, actions)
+        update, changes = semantic_model._step_selected(
+            state, self.env_state, after, actions, legal, resets,
+            runtime.topology, history=donors, defer=True)
+        current = _PackedTrainingState(
+            after, Carry.pack(update.next_state, changes), self.topology)
         return current, update.replace(next_state=current.hsm_state)
 
 

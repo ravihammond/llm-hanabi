@@ -17,6 +17,7 @@ class PreparedClues(NamedTuple):
     state: hsm_types.HSMState
     prepared: knowledge.PreparedContext
     original_ready: hsm_types.ReadyFacts
+    first: object = None
 
 
 def _response_changes(state, passed):
@@ -140,8 +141,34 @@ def _refresh_ready(context, bank, project, changed, original):
     return workers.select_lanes(changed, ready, original)
 
 
+def _queried_changes(bank, dirty, actor, alternatives, selected):
+    """Identify passed-response columns whose decisions are actually read.
+
+    Args:
+        bank: Unchanged admissions and original recipients.
+        dirty: Every changed response cursor or survival flag.
+        actor: Physical acting seat per game.
+        alternatives: Games asking the actor about other possible clues.
+        selected: Actual recipient, or minus one when no clue was selected.
+
+    Returns:
+        Observer columns that need a new factual or receiver decision.
+    """
+    # Actual clues consult every observer. Alternative clues are judged
+    # solely by the giver and may ask about any recipient in that game.
+    observers = jnp.arange(dirty.shape[1])
+    asked = (selected[:, None] >= 0) | (observers == actor[:, None])
+
+    # An unaccepted reading cannot change factual support. Its receiver
+    # beliefs belong only to the original target's hand, and the clue reader
+    # asks about that hand only when choosing the new recipient's focus.
+    same_hand = bank.target == selected[:, None]
+    receiver = bank.interpreted & (same_hand | alternatives[:, None])[:, None, :]
+    return asked & jnp.any(dirty & (bank.accepted | receiver), axis=-1)
+
+
 def prepare(state, authority, active, topology, observer_ids=None, *,
-            actor_mask=None, history=None):
+            actor_mask=None, history=None, selected=None):
     """Prepare one reusable clue context after passing old response windows.
 
     Args:
@@ -152,6 +179,7 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
         observer_ids: None for all observers, or actual actor seats [B, 1].
         actor_mask: Games sharing a full batch but requiring only the giver.
         history: Donors paired with the current training boundary, if available.
+        selected: Selected clue recipient or minus one, if known.
 
     Returns:
         Passed original records, prepared observer facts, and pre-clue readiness.
@@ -170,13 +198,23 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
         original = jax.tree.map(select, original)
     if actor_mask is not None:
         active |= actor_mask
-    passed = lifecycle.pass_clue_response(state, authority, active, topology)
+    # The original frozen hand is identical for real and hypothetical
+    # actions. Never forward the selected event or the resulting public board.
+    response = getattr(history, "response", None)
+    history = history._replace(response=None) if response is not None else history
+    passed = lifecycle.pass_clue_response(state, authority, active, topology, proposed=response)
     # Only shared training queues start at a fully committed boundary.
     reuse = actor_mask is not None and observer_ids is None and original.receiver is not None
     requested = None
     if reuse:
         dirty = _response_changes(state, passed)
-        changed = jnp.any(dirty, axis=-1) | state.unresolved[:, None]
+        changed = jnp.any(dirty, axis=-1)
+        if selected is not None and history is not None and storage.packed(state.clues):
+            # Geometry still receives every cursor change, including those
+            # outside this question. Only the decision refresh is selective.
+            changed = _queried_changes(state.clues, dirty, jnp.argmax(authority.cur_player_idx, -1),
+                                       actor_mask, selected)
+        changed |= state.unresolved[:, None]
         requested = (changed, active, dirty) if history is not None else (changed, active)
 
     def project(current, bank):

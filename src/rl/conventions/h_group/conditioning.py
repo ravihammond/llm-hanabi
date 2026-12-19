@@ -284,31 +284,6 @@ def _receiver_output(state, original, grounded):
     return receiver_projection.condition(receiver, grounded)
 
 
-def _actor_stages(state, authority, clue, original):
-    """Condition a recipient in separate stages for ordinary observer layouts.
-
-    Args:
-        state: Original tracker and clue history.
-        authority: Public physical game before the proposed clue.
-        clue: One clue per actor.
-        original: Original observer support and donor facts.
-
-    Returns:
-        The recipient queue, hand support, feasibility, withdrawals and pair.
-    """
-    # Only the proposed clue's physical pair changes. Use those cards for
-    # all four rounds, then check the narrowed hand before projecting it.
-    pair, literal_feasible, ledger = _actor_pair_words(state, authority, clue, original)
-    queue = _compact_actor_queue(state, clue, original, pair, ledger)
-    imports = _foreign_imports(queue, original.inputs)
-    words, proof, _, simplified = _replay_stages(
-        original, queue, state.clues, imports, support_only=True, active=clue.active)
-    words, _, feasible = _match_actor(original, queue, words, proof, imports)
-    support, feasible, simplified = _actor_owner_output(
-        state, original, queue, words, feasible & ~simplified, literal_feasible)
-    return queue, support, feasible, simplified, pair
-
-
 def _condition_actor(state, authority, clue, original):
     """Replay one changed scope and return only the owner words callers read.
 
@@ -326,11 +301,19 @@ def _condition_actor(state, authority, clue, original):
     # keep the final matching and failure gates before projecting the hand.
     if original.concealed is not None and isinstance(state.clues, storage.History):
         from . import witness_kernel
-        queue = _actor_queue(state, original, original.inputs, clue)
+        games = jnp.arange(clue.target.shape[0])[:, None]
+        queue = ScopeQueue(games, jnp.zeros_like(games), original.observer_ids,
+                           clue.target[:, None], original.inputs, None, None)
         support, feasible, simplified, pair = witness_kernel.evaluate_actor(state, original, clue, queue)
     else:
-        queue, support, feasible, simplified, pair = _actor_stages(
-            state, authority, clue, original)
+        pair, literal_feasible, ledger = _actor_pair_words(state, authority, clue, original)
+        queue = _compact_actor_queue(state, clue, original, pair, ledger)
+        imports = _foreign_imports(queue, original.inputs)
+        words, proof, _, simplified = _replay_stages(
+            original, queue, state.clues, imports, support_only=True, active=clue.active)
+        words, _, feasible = _match_actor(original, queue, words, proof, imports)
+        support, feasible, simplified = _actor_owner_output(
+            state, original, queue, words, feasible & ~simplified, literal_feasible)
     # The physical pair is already solved. Reuse its recipient half without
     # importing any later factual matching restrictions into receiver beliefs.
     hand = state.hand_card_ids.shape[-1]
@@ -368,6 +351,11 @@ def _queue(state, original, inputs, clue):
         axis=1,
     )
     games = jnp.broadcast_to(jnp.arange(batch)[:, None], owners.shape)
+    # Packed readers use the same physical table as the unconditioned pass.
+    # Only their nine observer and owner addresses travel with this clue.
+    if (original.concealed is not None and state.ready.receiver is not None
+            and knowledge.packed_rounds(getattr(state.clues, "original", state.clues), original.geometry)):
+        return ScopeQueue(games, observers, observers, owners, inputs, None, None)
     return _scope_queue(state, inputs, games, observers, observers, owners)
 
 
@@ -684,7 +672,7 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False, active
             and queue.inputs.raw.shape[1:] == (1, 20)
             and knowledge.packed_rounds(bank.original, original.geometry)):
         from . import round_kernel
-        return round_kernel.actor(original, queue, bank, imports, active)
+        return round_kernel.evaluate_actor(original, queue, bank, imports, active)
 
     foreign = _slice_queue(queue, slice(1, None)) if full else queue
     words = queue.inputs.raw & queue.inputs.ground
@@ -955,18 +943,20 @@ def _condition_stages(original, queue, bank, inputs, active):
         active: Games with a pending clue.
 
     Returns:
-        Updated support, proofs, sources, withdrawal and donor permissions.
+        Matched support, optional proof, sources, feasibility and withdrawal.
     """
     # The packed SELF pass prepares both directions of the four questions.
     # Other layouts keep the same grants in their full numerical card order.
-    if (queue.inputs.raw.shape[1:] == (9, 20)
-            and knowledge.packed_rounds(bank, original.geometry)):
+    if queue.indices is None:
         from . import round_kernel
         return round_kernel.condition(original, queue, bank, active)
 
     imports = _foreign_imports(_slice_queue(queue, slice(1, None)), inputs)
-    results = _replay_stages(original, queue, bank, imports, active=active)
-    return (*results, imports)
+    words, proof, sources, simplified = _replay_stages(
+        original, queue, bank, imports, active=active)
+    words, proof, feasible, simplified = _match_final(
+        original, queue, words, proof, simplified, imports)
+    return words, proof, sources, feasible, simplified
 
 
 def _condition_context(state, authority, clue, original, physical, ledger):
@@ -1000,12 +990,10 @@ def _condition_context(state, authority, clue, original, physical, ledger):
             original, queue, words, evidence, imports)
     else:
         queue = _queue(state, original, inputs, clue)
-        words, evidence, sources, simplified, imports = _condition_stages(
+        words, evidence, sources, feasible, simplified = _condition_stages(
             original, queue, state.clues, inputs, clue.active)
-        words, evidence, feasible, simplified = _match_final(
-            original, queue, words, evidence, simplified, imports)
         if (original.concealed is not None and state.ready.receiver is not None
-                and knowledge.packed_rounds(state.clues, original.geometry)):
+                and knowledge.packed_rounds(getattr(state.clues, "original", state.clues), original.geometry)):
             from . import conditioned_kernel
             result = conditioned_kernel.publish(
                 state, clue, original, physical, queue, words, sources, feasible, simplified)

@@ -7,6 +7,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import knowledge, matching, round_kernel, semantic_kernel
 from .matching_kernel import union
 
@@ -41,7 +42,7 @@ def _match(data, row, actor, target, inputs):
     # physical matching and read just the supported masks and feasibility.
     identities = jnp.arange(32)
     stock = jnp.where(identities < 25, capacity[row, jnp.minimum(identities, 24)], 0)
-    live = hidden[row, 0, offset]
+    live = hidden[row, slots] & ((offset < 4) | (actor != target))
     empty = jnp.zeros_like(narrowed)
     result, _, _, valid = semantic_kernel._solve(narrowed, empty, empty, live, stock)
     return slots, jnp.where(live, result, narrowed), valid
@@ -127,7 +128,7 @@ def _domains(literals, cards, row, slots, target, clue):
     return jnp.where(changed, allowed & limit, allowed), ids >= 0
 
 
-def _first_pair(literals, inputs, targets, indices, clue, snapshots, valid, raw, ground):
+def _first_pair(literals, inputs, targets, actor, clue, snapshots, valid, raw, ground):
     """Condition one pair and deliver the same eight slots to the owner."""
     # Only the twenty hand positions and the original counts will be read.
     # Negative and positive clues have no other consumer in a witness.
@@ -135,7 +136,7 @@ def _first_pair(literals, inputs, targets, indices, clue, snapshots, valid, raw,
     row = pl.program_id(0)
     target = targets[row, 0]
     offset = jnp.arange(8)
-    slots = indices[row, 0, offset]
+    slots = jnp.where(offset < 4, target, actor) * 4 + offset % 4
     domains, held = _domains(literals, cards, row, slots, target, clue)
     ranks = jnp.arange(32)
     stock = jnp.where(ranks < 25, capacity[row, jnp.minimum(ranks, 24)], 0)
@@ -154,7 +155,7 @@ def _first_pair(literals, inputs, targets, indices, clue, snapshots, valid, raw,
     use = ranks < 20
     dest = row, ranks
     pl.store(raw, dest, facts[row, places] & allowed, mask=use)
-    visible = (ranks // 4 != target) & (ranks // 4 != (indices[row, 0, 4] // 4))
+    visible = (ranks // 4 != target) & (ranks // 4 != actor)
     pl.store(ground, dest, before[row, places], mask=visible & use)
     ground[row, slots] = result.masks
 
@@ -170,12 +171,15 @@ def _permissions(scope, prior, actor, row, claims, support):
         raw=scope.raw[key], ground=scope.ground[key], bits=bits,
         strong=scope.strong[key], owned=valid & scope.owned[key],
         hidden=valid & scope.hidden[key], dead=scope.dead[row], playable=scope.playable[row])
-    own = prior[row, 0, actor, slots]
+    own = prior[row, slots]
     result = knowledge.prepare_self_import(frame, own, union)
     claims.donors[row, jnp.arange(2)] = result.donors
-    pl.store(claims.outer, key, result.outer, mask=valid)
-    pl.store(claims.identities, key, result.identities, mask=valid)
-    pl.store(support, key, frame.raw & frame.ground, mask=valid)
+    # Only the reads may clamp padding to card 19. A masked store in the
+    # interpreter restores the prior value at its destination.
+    destination = row, jnp.arange(32)
+    pl.store(claims.outer, destination, result.outer, mask=valid)
+    pl.store(claims.identities, destination, result.identities, mask=valid)
+    pl.store(support, destination, frame.raw & frame.ground, mask=valid)
 
 
 def _evaluate(program, original, question, data, hands, scratch, support, success, reset, pair):
@@ -183,7 +187,7 @@ def _evaluate(program, original, question, data, hands, scratch, support, succes
 
     Args:
         program: Existing four-round reader with private actor evidence.
-        original: Observer physical grounds and retained flags.
+        original: Original observer retention flags.
         question: Public literals and the proposed clue.
         data: Original hand support and recovery status.
         hands: Current cards, owner coordinates and valid hidden positions.
@@ -196,25 +200,29 @@ def _evaluate(program, original, question, data, hands, scratch, support, succes
     # The physical pair supplies both the first semantic words and the
     # original permissions. No other program reads this candidate's scratch.
     row = pl.program_id(0)
-    actors, targets, cards, grounded, indices, valid = hands
+    actors, targets, cards, grounded = hands
     raw, ground, initial, literal, claims, work = scratch
-    scope = program.reader.scope
+    game = program.reader.game[row]
+    actor = actors[row, 0]
+    address = game * 5 + targets[row, 0]
+    scope = jax.tree.map(lambda field: round_kernel._Row(field, address), program.reader.scope)
+    prior = round_kernel._Row(program.reader.scope.ground, game * 5 + actor)
     sources = scope.cards, scope.raw, scope.ground, scope.capacity
-    _first_pair(question[0], sources, targets, indices, question[1], pair, literal, raw, ground)
-    plgpu.debug_barrier()
+    _first_pair(question[0], sources, targets, actor, question[1], pair, literal, raw, ground)
+    pallas_backend.barrier()
     scope = scope._replace(raw=raw, ground=ground)
-    _permissions(scope, original[0], actors[row, 0], row, claims, initial)
-    plgpu.debug_barrier()
+    _permissions(scope, prior, actor, row, claims, initial)
+    pallas_backend.barrier()
 
     # The original dependency and all chronological vetoes remain intact.
     # Once the last import settles, project only this question's recipient.
-    reader = program.reader._replace(scope=scope, support=initial)
+    reader = program.reader._replace(scope=scope, support=initial, proof=scope.original_dependencies)
     program = program._replace(reader=reader, imports=program.imports._replace(permissions=claims))
     round_kernel._kernel(program, *work)
-    plgpu.debug_barrier()
+    pallas_backend.barrier()
     history = work[2]
-    incoming = history.words, claims, valid, scope.capacity
-    flags = history.simplified, original[1], literal
+    incoming = history.words, claims, scope.hidden, scope.capacity
+    flags = history.simplified, original, literal
     positions = actors, targets, cards, grounded, raw, pair
     _kernel(data, incoming, flags, positions, support, success, reset)
 
@@ -231,7 +239,7 @@ def evaluate_actor(state, original, clue, queue):
     Returns:
         Final hand words, feasibility, withdrawals and physical clue masks.
     """
-    # Reuse the existing owner kernel's physical premises and exact timers.
+    # Reuse the existing owner kernel's physical premises and recovery checks.
     reader, physical, donors, start = round_kernel.actor_inputs(original, queue, state.clues)
     reader = reader._replace(support=None)
     program = round_kernel._program(reader, state.clues.original, original.geometry,
@@ -240,9 +248,9 @@ def evaluate_actor(state, original, clue, queue):
     data = (original.support, original.dependencies, original.feasible, original.simplified,
             original.physical.feasible)
     hands = (queue.observers, queue.owners, state.hand_card_ids,
-             original.physical.grounded_masks, queue.indices, queue.valid)
+             original.physical.grounded_masks)
     question = state.literal_masks, (clue.active, clue.identity_mask, clue.touched)
-    prior = original.inputs.ground, original.base.retained
+    prior = original.base.retained
 
     # These rows exist only within one program. The first four coordinates
     # of the physical pair also supply the output Grounded hand.
@@ -253,8 +261,8 @@ def evaluate_actor(state, original, clue, queue):
                round_kernel._shape(count, donors))
     status = shape(original.feasible.shape, jnp.bool_)
     output = (scratch, shape(original.support.shape, jnp.uint32), status, status,
-              shape(queue.valid.shape, jnp.uint32))
-    call = pl.pallas_call(
+              shape((count, 1, 8), jnp.uint32))
+    call = pallas_backend.call(
         _evaluate, out_shape=output, grid=(count,), name="hsm_actor_witness",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     return call(program, prior, question, data, hands)[1:]

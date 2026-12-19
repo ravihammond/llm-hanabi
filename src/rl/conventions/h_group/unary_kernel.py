@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend, uncontested
 from . import hsm_types, record_geometry, supplier_kernel
 from .matching_kernel import union
 
@@ -60,7 +61,7 @@ def _accepted(accepted, game, observer, count):
     return groups, jnp.sum(keep.astype(jnp.int32))
 
 
-def _kernel(inputs, rows, dependencies, retained):
+def _kernel(inputs, rows, dependencies, retained, risk):
     """Keep all continuing card words in the same GPU program across clues.
 
     Args:
@@ -68,9 +69,10 @@ def _kernel(inputs, rows, dependencies, retained):
         rows: Final identity masks, promises, beliefs and useful-card flags.
         dependencies: Two original-card membership words per current position.
         retained: Whether any group still contributes an original card fact.
+        risk: Shared observer restrictions for ordinary and clue readers.
     """
     # Each program owns the twenty stable card positions of one observer.
-    raw, cards, bits, count, seats, accepted, focus, masks, positives, touches, table = inputs
+    raw, cards, bits, count, seats, accepted, focus, masks, positives, touches, table, position, ground = inputs
     game, column = pl.program_id(0), pl.program_id(1)
     observer = seats[game, column]
     slot = jnp.arange(32)
@@ -92,7 +94,8 @@ def _kernel(inputs, rows, dependencies, retained):
         else:
             # The index already holds both reading masks. Its last word
             # also remembers whether any original supplier survives.
-            meaning = record_geometry._permission(table[game, column, group, 0], 0)
+            packed = table[game, column, group, 0]
+            meaning = record_geometry._permission(packed, 0)
             status = table[game, column, group, 7]
             useful_mask = status & jnp.uint32((1 << 25) - 1)
             alive |= (status >> jnp.uint32(31)) != 0
@@ -100,8 +103,17 @@ def _kernel(inputs, rows, dependencies, retained):
         positive = jnp.where(applies, useful_mask, 0)
         allowed &= jnp.where(applies, meaning, hsm_types.FULL_IDENTITY_MASK)
         active = jnp.where(valid, ids, -2)
-        match, strength, marked, a, b = _read_touches(
-            touches, (game, group), key, allowed, active, focus[key])
+        def collect():
+            """Read only records with a possible positive touch or belief."""
+            # The corresponding stable card must still be held by this game.
+            return _read_touches(touches, (game, group), key, allowed, active, focus[key])
+
+        if table is None:
+            match, strength, marked, a, b = collect()
+        else:
+            touched = (packed >> jnp.uint32(31)) != 0
+            match, strength, marked, a, b = jax.lax.cond(
+                touched, collect, lambda: (zero,) * 5)
         allowed &= jnp.where(match != 0, match, hsm_types.FULL_IDENTITY_MASK)
         useful |= positive | jnp.where(strength != 0, match, 0)
         known = (strength == 2) | ((allowed != 0) & ((allowed & ~positive) == 0))
@@ -113,6 +125,15 @@ def _kernel(inputs, rows, dependencies, retained):
     initial = words, zero, zero, zero != 0, zero, zero, zero != 0
     groups, length = _accepted(accepted, game, observer, count[game].astype(jnp.int32))
     result = supplier_kernel.chronological(groups, length, apply, initial)
+    _write(result, rows, dependencies, retained, game, column, slot, here)
+    if risk is not None:
+        pallas_backend.barrier()
+        uncontested.publish(rows[0], accepted, table, position, ground, game, column, observer, risk)
+
+
+def _write(result, rows, dependencies, retained, game, column, slot, here):
+    """Publish every final unary decision before classifying the history."""
+    # Later offer bounds require the final order-sensitive unary domain.
     for index in range(4):
         pl.store(rows[index], (game, column, slot), result[index], mask=here)
     for index in range(2):
@@ -120,7 +141,7 @@ def _kernel(inputs, rows, dependencies, retained):
     retained[game, column] = jnp.max(result[-1].astype(jnp.int32)) != 0
 
 
-def apply(base, cards, bits, seats, clues, table=None):
+def apply(base, cards, bits, seats, clues, table=None, position=None, ground=None):
     """Run one chronological pass across all original observer hands.
 
     Args:
@@ -130,6 +151,8 @@ def apply(base, cards, bits, seats, clues, table=None):
         seats: Actual physical observer seats in the requested profile.
         clues: Packed training ledger in the original game and seat order.
         table: Shared immutable focus and supplier status for each group.
+        position: Physical location of this focus or minus one after departure.
+        ground: Full original physical frames for the observer certificate.
 
     Returns:
         The combined unary facts and all surviving supplier relations.
@@ -140,11 +163,12 @@ def apply(base, cards, bits, seats, clues, table=None):
     count = jnp.minimum(clues.count, clues.accepted.shape[-1])
     masks = (clues.focus_masks, clues.active_focus_masks) if table is None else (None, None)
     inputs = (base.raw, cards, bits, count, seats, clues.accepted, clues.focus_card_ids,
-              *masks, touches, table)
+              *masks, touches, table, position, ground)
     shape = jax.tree.map(lambda value: jax.ShapeDtypeStruct(value.shape, value.dtype),
                          (base[:4], base.dependencies, base.retained))
-    run = pl.pallas_call(_kernel, out_shape=shape, grid=seats.shape,
+    risk = jax.ShapeDtypeStruct((*seats.shape, 2), jnp.uint32) if ground is not None else None
+    run = pallas_backend.call(_kernel, out_shape=(*shape, risk), grid=seats.shape,
                          compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
                          name="hsm_original_clues")
-    values, evidence, live = run(inputs)
-    return type(base)(*values, evidence, live | base.retained)
+    values, evidence, live, risk = run(inputs)
+    return type(base)(*values, evidence, live | base.retained, risk)

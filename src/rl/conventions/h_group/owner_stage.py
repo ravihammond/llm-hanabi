@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import jax.numpy as jnp
 
-from . import join_kernel, round_kernel
+from . import join_kernel
 from .matching_kernel import union
 
 
@@ -57,14 +57,6 @@ def close(frame, ledger, row, key, focus, accepted):
     view = SimpleNamespace(support=_Support(frame, accepted), proof=frame.proof,
                            scope=frame)
     closure = frame.closure
-    if closure is None:
-        # Only a connected reading needs the two concealed hands. Use the
-        # same positions and capacities as the earlier chronological pass.
-        scope = frame.qualified[0]
-        reader = SimpleNamespace(scope=scope, support=frame.support,
-                                 observer=round_kernel._Constant(key[1]))
-        closure = round_kernel._closure(reader, row, round_kernel._capacities(scope, row))
-
     slots = frame.slots
     group = ledger.geometry
     state = join_kernel._initial(view, closure, row)
@@ -76,14 +68,14 @@ def close(frame, ledger, row, key, focus, accepted):
     data.strong = _Factual(closure.strong, accepted)
     data.once = _Factual(closure.external_once, accepted)
     data.twice = _Factual(closure.external_twice, accepted)
+    data.occupied = frame.occupied
     local, possible = join_kernel.readings(
         view, row, closure, slots, group, key, ledger.saves, state, data)
 
     # An already empty visible domain precludes every original interpretation.
     cards = jnp.arange(32)
     positions = jnp.minimum(cards, 19)
-    external = (cards < 20) & (frame.cards[row, positions] >= 0)
-    external &= ~frame.hidden[row, positions]
+    external = (frame.cards[row, positions] >= 0) & ~frame.hidden[row, positions] & (cards < 20)
     invalid = external & (view.support[row, positions] == 0)
     return local, possible & (union(invalid.astype(jnp.uint32), 0) == 0)
 

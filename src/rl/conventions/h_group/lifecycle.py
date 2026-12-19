@@ -1031,7 +1031,7 @@ def _advance_responses(state, before, event, trusted_follow, *, hypothetical=Fal
     return (result, extra.reshape(routes.alive.shape)) if capture else result
 
 
-def pass_clue_response(state, authority_state, active, topology, *, capture=False):
+def pass_clue_response(state, authority_state, active, topology, *, capture=False, proposed=None):
     """Prepare the one shared old-record bank after a prospective clue pass.
 
     Args:
@@ -1040,6 +1040,7 @@ def pass_clue_response(state, authority_state, active, topology, *, capture=Fals
         active: Games with an actual prospective clue question [B].
         topology: Standard game geometry, shared with the actual event caller.
         capture: Include readiness blockers while preparing a training boundary.
+        proposed: Optional frozen, trust-independent response to a hypothetical pass.
 
     Returns:
         New original-record bank and optional hand slots that can veto the pass.
@@ -1055,7 +1056,10 @@ def pass_clue_response(state, authority_state, active, topology, *, capture=Fals
     if storage.packed(state.clues):
         from . import response_kernel
 
-        lookup = _response_lookup(state, authority_state, actor)
+        from . import response_lookup
+        if proposed is not None:
+            return response_kernel.apply_pass(state, proposed, event.active)
+        lookup = ResponseLookup(*response_lookup.prepare(state, authority_state, actor))
         return response_kernel.passed(state, lookup, event, capture)
     return _advance_responses(
         state, authority_state, event, false, hypothetical=True, capture=capture)
@@ -1084,7 +1088,7 @@ def _retire_focus_roles(routes, departed, identity, dead):
 
 
 def advance_public_duties(state, before, after, action_ids, legal, topology,
-                           *, trusted_follow, response_complete, track=False):
+                           *, trusted_follow, response_complete, track=False, projection=None, tables=None):
     """Retire public duties and condition a departed focus on its real reveal.
 
     Args:
@@ -1097,6 +1101,8 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
         trusted_follow: Original actor Follow verdict, frozen before learning.
         response_complete: Whether the frozen actual verdict is operationally resolved.
         track: Optional survival and cursor fields of the indexed preview.
+        projection: The shared event and public update on packed games.
+        tables: Optional frozen response tables shared with the proposed silence.
 
     Returns:
         State with public role retirement retained separately from original
@@ -1105,25 +1111,29 @@ def advance_public_duties(state, before, after, action_ids, legal, topology,
     """
     # A focus reveal refutes incompatible identities even when the move was an
     # untrusted play or a discard. Its original group and side evidence survive.
-    event = authority.project_card_event(state, before, after, action_ids, legal,
-                                         topology)
-    actual = legal & ~before.terminal & (action_ids >= 0) & (action_ids < topology.noop_action_id)
+    if projection is None:
+        event = authority.project_card_event(state, before, after, action_ids, legal, topology)
+        actual = legal & ~before.terminal & (action_ids >= 0) & (action_ids < topology.noop_action_id)
+    else:
+        event, actual = projection.event, projection.active
     is_play = event.active & (action_ids >= topology.hand_size)
     response = ResponseEvent(event.actor, event.card_id, event.identity,
                               event.successful, is_play, actual)
     # Only real legal events may retire a duty using the resulting board.
-    dead = jnp.where(actual, card_rules.dead_mask(after), jnp.uint32(0))
     if storage.packed(state.clues):
-        from . import response_kernel
+        from . import response_kernel, response_lookup
 
-        lookup = _response_lookup(state, before, event.actor)
+        if tables is None:
+            tables = response_lookup.prepare(state, before, event.actor, selected=(after, actual))
+        lookup = ResponseLookup(*tables[:6])
         result = response_kernel.advance(
-            state, before, lookup, response, trusted_follow, response_complete,
-            event.active, dead, track=track)
+            state, tables[6:], lookup, response, trusted_follow, response_complete,
+            event.active, tables[9], track=track)
         if track:
             updated, progress = result
             return updated, (progress, event.card_id, event.drawn_card_id)
         return result
+    dead = jnp.where(actual, card_rules.dead_mask(after), jnp.uint32(0))
     state = _advance_responses(state, before, response, trusted_follow,
                                actual_complete=response_complete)
     bank, routes = state.clues, state.clues.play_routes

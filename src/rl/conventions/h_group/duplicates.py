@@ -261,7 +261,7 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
             hidden, owned, capacity, dead, source_masks, source_dependencies,
             required_mask, cohort_dependencies, reserved_mask, reserved_dependencies,
             *, target_indices=None, touch_marked=None, frame=None, packed=False,
-            publication=()):
+            publication=(), order=None):
     """Project requested duplicate identities from shared source evidence.
 
     Args:
@@ -287,6 +287,7 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         frame: Optional concealed positions and validity from the physical hands.
         packed: Whether this call has the compact GPU training layout.
         publication: Additional evidence for publishing a ready owner hand.
+        order: Optional owners whose ready hands have a current consumer.
 
     Returns:
         Duplicate identity words in the requested target order.
@@ -297,7 +298,7 @@ def project(support, raw, ground, positive, strong, dependencies, card_bits,
         fields = (support, ground, hidden, dead, dependencies, card_bits, capacity,
                   source_masks, source_dependencies, (required_mask, cohort_dependencies),
                   (reserved_mask, reserved_dependencies))
-        return copy_kernel.project(fields, frame, target_indices, publication, raw)
+        return copy_kernel.project(fields, frame, target_indices, publication, raw, order)
     # One target/source reduction excludes both self-donation and circular facts.
     sources = _sources(support, raw, ground, positive, strong, hidden, owned, dead)
     # A visible clued copy still exists when its owner mistakenly believes it

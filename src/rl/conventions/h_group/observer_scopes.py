@@ -342,7 +342,7 @@ def map_owners(
 
 
 def project(context, bank, *, diagnostics, include_guarantees, owner_only,
-            include_receivers=False, visible_sources=None):
+            include_receivers=False, visible_sources=None, query=None):
     """Project every original owner while reading its observer's bank once.
 
     Args:
@@ -379,12 +379,13 @@ def project(context, bank, *, diagnostics, include_guarantees, owner_only,
         fields += (jnp.broadcast_to(targets[None, None], shape[:-1] + (hand,)),)
         # Compact training records retain the same proof channels when a
         # small set of changed observers needs its decisions refreshed.
+        from . import requested_owner
         shared = storage.packed(bank) or (
             shape[0] > 128 and bank.accepted.shape[-1] == hsm_types.MAX_CLUES)
-        if (workers.parallel_tiles() and shared and shape[1:] == (5, 5, 20)
+        if (workers.parallel_tiles() and shared and requested_owner.all_hands(context.support, context.geometry)
                 and visible_sources is not None and include_receivers
                 and context.geometry is not None and context.geometry.program is not None):
-            return projection_batch.project(context, bank, fields[-1], visible_sources)
+            return projection_batch.project(context, bank, fields[-1], visible_sources, query)
     queued = [value.reshape((-1,) + value.shape[2:]) for value in fields]
     games = jnp.broadcast_to(jnp.arange(shape[0])[:, None], prefix).reshape(-1)
     observers = context.observer_ids.reshape(-1)

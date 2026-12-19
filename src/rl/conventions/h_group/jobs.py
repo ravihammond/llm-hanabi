@@ -5,6 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
 from . import preview_history, storage, work_counts, workers
 
@@ -124,7 +125,7 @@ class SelectedClues(NamedTuple):
 
 
 def selected_clues(state, authority_state, selected, topology, *, actors=None,
-                   record_work=False):
+                   record_work=False, schedule=None):
     """Prepare original clue plans only for games whose selected move is a clue.
 
     Args:
@@ -150,7 +151,7 @@ def selected_clues(state, authority_state, selected, topology, *, actors=None,
         result = clue_rules.analyze(
             current, _gather_games(authority_state, indices),
             action_ids[indices], legal[indices] & enabled, topology,
-            actor_mask=actors, history=history)
+            actor_mask=actors, history=history, schedule=schedule)
         if actors is not None:
             actor, plan = result
             return actor, workers.select_lanes(active, plan, empty)
@@ -358,15 +359,16 @@ def _assign_alternatives(pending):
         position = starts[row] + jax.lax.cumsum(question.astype(jnp.int32), axis=0) - 1
         use = question & (position < ends[row])
         pl.store(chosen, (row, column), use, mask=valid)
-        # Masked lanes must never share the preceding question's destination.
-        position = jnp.where(use, position, batch)
-        pl.store(source, (position,), jnp.full_like(column, row), mask=use)
-        pl.store(code, (position,), column, mask=use)
+        # Masked writes in the CPU interpreter can restore a previous
+        # value. Give each unused lane its own out-of-range address.
+        destination = jnp.where(use, position, batch + column)
+        pl.store(source, (destination,), jnp.full_like(column, row), mask=use)
+        pl.store(code, (destination,), column, mask=use)
 
     rows = jax.ShapeDtypeStruct((batch,), jnp.int32)
     choices = jax.ShapeDtypeStruct(pending.shape, pending.dtype)
-    prefix = pl.pallas_call(allocate, out_shape=(rows, rows), grid=(1,), name="hsm_offsets")
-    write = pl.pallas_call(
+    prefix = pallas_backend.call(allocate, out_shape=(rows, rows), grid=(1,), name="hsm_offsets")
+    write = pallas_backend.call(
         publish, out_shape=(choices, rows, rows), grid=(batch,), name="hsm_alternatives",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
     starts, ends = prefix(pending.sum(-1, dtype=jnp.int32))
@@ -425,6 +427,11 @@ def _gather_actors(actor, games):
     ordinary = context._replace(self_support=None, self_dependencies=None, self_sources=None)
     bank = actor.state.clues
     shared = storage.packed(bank)
+    direct = shared and context.concealed is not None
+    if direct:
+        # The fused actor reads physical inputs and SELF rounds by the
+        # original game address rather than duplicating them per question.
+        ordinary = ordinary._replace(inputs=None)
     if shared:
         # Only the question changes. Read the ledger and geometry in place.
         ordinary = ordinary._replace(geometry=None)
@@ -434,6 +441,12 @@ def _gather_actors(actor, games):
         history = storage.History(bank.count[games], games.astype(jnp.int32), bank)
         queued = queued._replace(state=queued.state.replace(clues=history),
                                  prepared=queued.prepared._replace(geometry=context.geometry))
+
+    if direct:
+        context = queued.prepared._replace(
+            inputs=context.inputs, self_support=context.self_support,
+            self_dependencies=context.self_dependencies, self_sources=None)
+        return queued._replace(prepared=context)
 
     def select_stage(values):
         """Keep every original deduction stage for each selected game."""
@@ -536,6 +549,53 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
     return QuestionProgress(seen, answers, work)
 
 
+def _schedule(possible, active, reserved):
+    """Fill unclaimed rows with exact alternative questions in parallel."""
+    # Keep the actual clues on their own rows so the public commitment
+    # never needs a scatter. Alternatives read the same source repeatedly.
+    pending = possible & active[:, None]
+    width = active.size
+    if 128 < width <= 1024 and width & (width - 1) == 0 and workers.parallel_tiles():
+        from . import spare_rows
+        return spare_rows.schedule(pending, reserved)
+    chosen, games, codes, enabled = _pack_alternatives(pending)
+    spaces = jnp.cumsum((~reserved).astype(jnp.int32))
+    offset = jnp.maximum(spaces - 1, 0)
+    used = ~reserved & enabled[offset]
+    rows = jnp.where(used, games[offset], jnp.arange(active.size))
+    # Only mark questions actually answered. Everything else stays in the
+    # ordinary bounded queue, even if all rows were real selected clues.
+    counts = jnp.sum(chosen, axis=1, dtype=jnp.int32)
+    start = jnp.cumsum(counts) - counts
+    seen = chosen & (start[:, None] + jnp.cumsum(chosen, axis=1) <= spaces[-1])
+    return (rows, codes[offset], used), seen
+
+
+def _opening_progress(initial, seen, state, actor, clues, active, topology, record_work):
+    """Retain the first giver result only on the alternative rows."""
+    # Every used clue has an exact result and is excluded from later waves.
+    work = None
+    if record_work:
+        # The actor packet retains the whole passed bank. Only shared previews
+        # can reuse the previous physical frames and unchanged observers.
+        changed = seats = None
+        grounded = False
+        if clues is not None and state.ready.receiver is not None:
+            changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
+            seats = actor.prepared.observer_ids[:, 0]
+            grounded = ~jnp.any(state.unresolved)
+        work = work_counts.preparation(
+            active, clues, topology.num_players, changed=changed, seats=seats,
+            grounded=grounded)
+    if actor.first is not None:
+        witness, failed = actor.first
+        initial = initial._replace(available=initial.available | (active & witness),
+                                   incomplete=initial.incomplete | (active & failed))
+        if record_work:
+            # Only the giver and recipient pair feeds a discard answer.
+            work = work_counts.record(work, active, "candidate", topology.num_players)
+    return QuestionProgress(seen, initial, work)
+
 def _actor_questions(state, authority_state, action_ids, legal, needed,
                      possible, requested, active, initial, topology, profile,
                      record_work, selected=None):
@@ -567,16 +627,21 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
 
     # A selected clue already pays for every observer. Keep its actor row for
     # discard questions elsewhere in the same batch, before conditioning.
+    seen = jnp.zeros_like(possible)
     if selected is None:
         actor = prepare_actor()
         clues = None
     else:
         clues = selected.active
+        schedule = None
+        if storage.packed(state.clues) and not record_work:
+            schedule, seen = _schedule(possible, active, clues)
 
         def selected_plan():
             """Use one original reading for selected and hypothetical clues."""
             # A packed ledger stays at full width through both questions.
-            return selected_clues(state, authority_state, selected, topology, actors=active)
+            return selected_clues(state, authority_state, selected, topology, actors=active,
+                                  schedule=schedule)
 
         actor, plan = selected_plan() if storage.packed(state.clues) else jax.lax.cond(
             jnp.any(clues), selected_plan, lambda: (prepare_actor(), selected.empty))
@@ -584,20 +649,7 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
     initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
-    work = None
-    if record_work:
-        # The actor packet retains the whole passed bank. Only shared previews
-        # can reuse the previous physical frames and unchanged observers.
-        changed = seats = None
-        grounded = False
-        if clues is not None and state.ready.receiver is not None:
-            changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
-            seats = actor.prepared.observer_ids[:, 0]
-            grounded = ~jnp.any(state.unresolved)
-        work = work_counts.preparation(
-            active, clues, topology.num_players, changed=changed, seats=seats,
-            grounded=grounded)
-    progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
+    progress = _opening_progress(initial, seen, state, actor, clues, active, topology, record_work)
 
     def pending(carry):
         """Stop after every needed clue or the explicit finite action bound."""
@@ -606,16 +658,27 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
         remaining = _remaining_questions(current, requested, possible, needed)
         return (number < possible.shape[-1]) & jnp.any(remaining)
 
-    def evaluate(carry):
-        """Run the next parallel clue wave using unchanged original contexts."""
-        # A newly settled game releases its workers for the next wave.
-        number, current = carry
-        remaining = _remaining_questions(current, requested, possible, needed)
-        current = _question_wave(actor, authority_state, action_ids, legal,
-                                  current, remaining, topology, profile)
-        return number + 1, current
+    def discharge(current):
+        """Project a single acting reader once for all overflow questions."""
+        # On the shared layout every first answer already came from the full
+        # observer bank. Only an actual overflow needs its singleton view.
+        reader = actor
+        if actor.first is not None:
+            reader = prospective.select_actor(actor, authority_state)
 
-    _, progress = jax.lax.while_loop(pending, evaluate, (jnp.int32(0), progress))
+        def evaluate(carry):
+            """Reuse one chronological actor view for each remaining wave."""
+            # Each wave settles at least one remaining question per game.
+            number, previous = carry
+            remaining = _remaining_questions(previous, requested, possible, needed)
+            answered = _question_wave(reader, authority_state, action_ids, legal,
+                                      previous, remaining, topology, profile)
+            return number + 1, answered
+
+        return jax.lax.while_loop(pending, evaluate, (jnp.int32(0), current))[1]
+
+    more = pending((jnp.int32(0), progress))
+    progress = jax.lax.cond(more, discharge, lambda normal: normal, progress)
     if selected is not None:
         history = selected.history
         if history is not None and history.indexed is not None:
@@ -770,7 +833,7 @@ def selected_questions(state, authority_state, action_ids, legal, needed, topolo
     # Separate worker tiles continue to prepare each of their own readers.
     empty = clue_rules.empty_plan(active.size, topology)
     selected = SelectedClues(action_ids, legal, active, empty, history)
-    shared = selected if _parallel_queue(active.size) else None
+    shared = selected if storage.packed(state.clues) or _parallel_queue(active.size) else None
     actions = jnp.zeros((needed.shape[0], 0), jnp.int32)
     result = _dispatch_questions(state, authority_state, actions,
         jnp.zeros_like(actions, jnp.bool_), needed, topology, False, record_work, shared, permitted)

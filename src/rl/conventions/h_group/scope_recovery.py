@@ -182,6 +182,13 @@ def _restore(context, simplified, feasible, invalid=None):
         withheld = simplified | invalid
 
     # Every SELF snapshot follows the same recovery decision as its hand.
+    if context.self_support.shape[-1] == 4 and context.support.shape[1:] == (5, 5, 20):
+        # No earlier SELF pass is consumed by a ready-hand projection. Defer
+        # those four withdrawals to the compact handoff that actually reads it.
+        return context._replace(support=support, dependencies=clear(context.dependencies, withheld),
+                                sources=clear_sources(context.sources, withheld),
+                                simplified=simplified, feasible=feasible)
+
     games, columns = jnp.indices(context.observer_ids.shape)
     own = (games, columns, context.observer_ids)
     self_mask = simplified[own]

@@ -1257,7 +1257,7 @@ def build(inputs, saved_masks=None, *, active=None):
     queued = [value.reshape((-1,) + value.shape[2:]) for value in inputs]
     # The compiled lanes use five named readers and four cards per hand.
     # A prospective clue can also ask for just its giver's interpretation.
-    if (workers.parallel_tiles() and shape[0] > 128 and shape[1] in (1, 5)
+    if (workers.parallel_tiles() and (shape[0] == 1 or shape[0] > 128) and shape[1] in (1, 5)
             and inputs.cards.shape[-1] == 20 and inputs.required.shape[-1] == 5):
         from . import meaning_kernel
 

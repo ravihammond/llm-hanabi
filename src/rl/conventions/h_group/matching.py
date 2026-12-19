@@ -59,8 +59,8 @@ def _card_steps(start, stop, step, initial):
     Returns:
         State after the same ordered steps on either device.
     """
-    # Residual closure has one fixed step per original card. Only a new
-    # assignment can stop earlier when its transfer has already settled.
+    # Tracing each root as an integer also fixes its two inner loop lengths.
+    # Five-player hands need just 28 expansions and 36 replacements in total.
     if workers.parallel_tiles():
         current = initial
         for index in range(start, stop):
@@ -102,9 +102,6 @@ def _reachable_identities(domains, assignment, root, combine):
         discovered = ((assignment & reached) != 0) & (first == count)
         reached |= combine(jnp.where(discovered, domains, 0), 0)
         return reached, jnp.where(discovered, distance, first)
-
-    if not workers.parallel_tiles():
-        return _card_steps(1, root + 1, expand, (_card(domains, root), distances))
 
     def pending(state):
         """Finish when the remaining transfers would discover no new card."""
@@ -173,9 +170,6 @@ def _replace_path(assignment, domains, distances, endpoint, root):
             previous = jnp.where(identity != 0, _card(chosen, card), 0)
         changed = (identity != 0) & (slots == card)
         return jnp.where(changed, identity, chosen), previous
-
-    if not workers.parallel_tiles():
-        return _card_steps(0, root + 1, replace, (assignment, endpoint))[0]
 
     def pending(state):
         """Keep transferring while a predecessor still has an old identity."""
@@ -255,10 +249,9 @@ def _residual_reach(domains, assignment, bits, cards, *, per_card=False):
         assignment: One chosen identity bit per card, or zero for an empty slot.
         bits: One bit for each of the 25 identities.
         cards: Number of original card slots before any register padding.
-        per_card: Keep the original slot order for physical matching.
 
     Returns:
-        Reachable identities per occupied slot or per starting identity.
+        One word of reachable identities per starting identity.
     """
     # Only an assigned card can pass an identity on. Use one pivot per slot
     # and carry one word per card through the closure.
@@ -425,7 +418,6 @@ def _graph(domains, valid, capacity, cards, *, per_card=False):
         valid: Flags for occupied card slots.
         capacity: Available copies per identity.
         cards: Number of original card slots before any register padding.
-        per_card: Return transfer choices per slot for a packed physical hand.
 
     Returns:
         Identity bits, permitted domains, assigned identities, spare copies,
@@ -478,17 +470,13 @@ def support(domains, valid, capacity, *, inline=False):
     def supported_edges(words, occupied, copies):
         """Mark edges supported by an alternating cycle or a path to a spare."""
         # The same assignment supplies every card's supported identities.
-        packed = copies.size > IDENTITIES
         bits, allowed, assigned, spare, reach, feasible = _graph(
-            words, occupied, copies, cards, per_card=packed)
+            words, occupied, copies, cards, per_card=True)
         # Every spare and the card's own copy are already available. Only
         # the other occupied slots can offer a further route to either.
         direct = assigned | spare
         useful = (reach[None, :] & direct[:, None]) != 0
-        labels = assigned if packed else bits
-        masks = _reduction(bits.size)(jnp.where(useful, labels[None, :], 0), axis=1)
-        if packed:
-            masks |= direct
+        masks = direct | _reduction(bits.size)(jnp.where(useful, assigned[None, :], 0), axis=1)
         return SupportResult(jnp.where(feasible, allowed & masks, 0), feasible)
 
     if not inline and workers.parallel_tiles() and cards in (4, 8):
@@ -532,7 +520,7 @@ def _frame_proof(bits, mandatory, cohort, original, evidence, feasible, combine)
     return RequiredResult(combine(mandatory_bits, 0), only_owned, proof.astype(jnp.uint8), feasible)
 
 
-def required(domains, valid, card_ids, dependencies, *, frame=False):
+def required(domains, valid, card_ids, dependencies, *, frame=False, inline=False):
     """Certify useful identities occupied by every assignment of strong sources.
 
     Args:
@@ -541,6 +529,7 @@ def required(domains, valid, card_ids, dependencies, *, frame=False):
         card_ids: Original stable source IDs [N].
         dependencies: Independent source evidence [N, 2].
         frame: Limit final GPU certificates to the two concealed hands.
+        inline: Whether a caller already owns a GPU program for this frame.
 
     Returns:
         Required identities, membership, evidence and feasibility. Final GPU
@@ -550,7 +539,7 @@ def required(domains, valid, card_ids, dependencies, *, frame=False):
     cards = domains.size
     width = 32 if workers.parallel_tiles() and cards in (4, 8) else IDENTITIES
 
-    def required_sources(words, occupied, ids, evidence):
+    def solve(words, occupied, ids, evidence):
         """Read every mandatory identity and its original-card cohort."""
         # Every free identity reaches itself. A mandatory identity therefore
         # has no route to a spare bit and keeps all reachable owners.
@@ -568,7 +557,23 @@ def required(domains, valid, card_ids, dependencies, *, frame=False):
         return RequiredResult(combine(jnp.where(mandatory, bits, 0), 0),
                               members, proof, feasible)
 
-    if width > IDENTITIES:
+    def required_sources(words, occupied, ids, evidence):
+        """Skip unit-copy matching when this owner has no mandatory-live card."""
+        # The empty set is feasible and contributes no independent evidence.
+        if not frame:
+            return solve(words, occupied, ids, evidence)
+        zero = jnp.sum(words, dtype=jnp.uint32) & jnp.uint32(0)
+        proof = jnp.broadcast_to(zero.astype(jnp.uint8), (width,))
+        empty = RequiredResult(zero, zero, proof, zero == 0)
+        # A cohort in which every slot has more options than the total
+        # number of slots can avoid any identity independently.
+        count = jnp.sum(occupied.astype(jnp.int32))
+        width_per_slot = jax.lax.population_count(
+            (words & jnp.uint32((1 << IDENTITIES) - 1)).astype(jnp.int32))
+        active = jnp.max((occupied & (width_per_slot <= count)).astype(jnp.int32)) != 0
+        return jax.lax.cond(active, lambda: solve(words, occupied, ids, evidence), lambda: empty)
+
+    if width > IDENTITIES and not inline:
         from . import matching_kernel
         packet = jax.ShapeDtypeStruct((IDENTITIES, 2), jnp.uint32)
         word = jax.ShapeDtypeStruct((), jnp.uint32)
