@@ -55,7 +55,38 @@ hands. Custom Triton reductions need equivalent JAX reductions in CPU mode.
 The first combined trial, job 9627986, uses a shared dispatch function,
 typed masked loads, CPU reductions and six corrected writers for physical
 matches, clue choices, donor history and owner publication. Its 1,024-game
-shape trace retained 173,883,392 bytes before and after the turn. The GPU
-replay and end-to-end CPU check are pending. The earlier kernels passed
-focused CPU comparisons after the corrections. A fresh repeat of the
-starting measurement is job 9627914.
+shape trace retained 173,883,392 bytes before and after the turn.
+The follow-up uses explicit program coordinates inside nested loops and
+preserves GPU barriers while allowing sequential CPU evaluation. The
+integration job is 9628253. Its GPU result is pending.
+
+## CPU and reference checks
+
+The default CPU schedule keeps its bounded workspace. To exercise the
+training schedule on CPU, start a fresh process with
+`JAX_PLATFORMS=cpu HSM_PALLAS_INTERPRET=1`. On a GPU the same dispatcher
+uses compiled Pallas programs. For a small CPU regression use the command
+below from the repository root.
+
+```sh
+JAX_PLATFORMS=cpu uv run pytest -q tests/src/rl/conventions/h_group/test_pallas_cpu.py
+```
+
+The 1,024-row inactive selection and four- and eight-card matching checks
+passed. A separate 12-turn single-game check matched the original CPU
+control on all 138 returned arrays per turn, including repeated tracker
+fields. The unchanged `uv run verify-hgroup` passed all 21 approved games
+with zero differences and zero replay errors. These checks cover different
+paths from the full GPU benchmark. Keep all verifier sources, comparisons,
+replay support and approved data unchanged.
+
+## New draws on 19 December
+
+The [independent repeat](portable/pallasl39paired.csv) measured 2.194 ms
+overall and 2.266 ms fully active. [Unique write addresses](portable/pallasl40nativealias.csv)
+gave 2.221 and 2.216 ms. Keep that fix for CPU correctness. The donor reuse
+trial 9627738 failed Triton lowering. [Corrected reuse](portable/pallasl40stationary.csv)
+gave 2.173 and 2.231 ms and still needed repairs on 45 of 59 turns.
+[Direct donor writes](portable/pallasl40carryrelay.csv) took 2.261 and
+2.286 ms. Its turn 40 trace added 36 copy events, with copy duration rising
+from 77 to 160 µs. None improved full-width latency.
