@@ -8,6 +8,7 @@ from statistics import fmean
 ROOT = Path(__file__).resolve().parent
 TRIALS = ROOT / "portable"
 WIDTH = 1024
+DESIGN_MS = 0.2
 
 
 def _rows(path):
@@ -54,6 +55,30 @@ def _check_completion(record, certificate, rows):
         raise ValueError(f"{name} does not cover all 1,024 complete games")
 
 
+def _design_budget(name, full, counts):
+    """Estimate the work affordable in 200 µs at the all-active cost mix."""
+    # Only the mapped compiler bodies expose operations. Unknown kernels
+    # still consume time, so these are proportional estimates, not limits.
+    work = _rows(TRIALS / f"{name}-work.csv")
+    active = [r for r in work if int(r["live"]) == WIDTH]
+    if len(active) != len(full) or fmean(full) <= 0:
+        raise ValueError(f"{name} lacks a positive full-width work sample")
+    for i, row in enumerate(active):
+        if int(row["turn"]) != i + 1 or int(row["extra_events"]) != counts[i]:
+            raise ValueError(f"{name} has inconsistent work on turn {i + 1}")
+    scale = DESIGN_MS / fmean(full)
+    return dict(
+        full_under_200us=sum(t < DESIGN_MS for t in full),
+        remaining_full_us=round(1000 * max(0, fmean(full) - DESIGN_MS), 3),
+        full_speedup_needed=round(1 / scale, 4),
+        full_events_at_200us=round(scale * fmean(counts[:len(full)]), 2),
+        full_mapped_ops_at_200us=round(scale * fmean(int(r["extra_array_ops"]) for r in active), 2),
+        full_mapped_elements_at_200us=round(
+            scale * fmean(int(r["extra_result_elements"]) for r in active)
+        ),
+    )
+
+
 def _measure(record, certificate):
     """Check the paired trace and calculate full-width wall and event budgets."""
     # Match every timing row to its own profiling replay, including padding.
@@ -82,6 +107,7 @@ def _measure(record, certificate):
     peak = times.index(max(times))
     budgets = [count / t for count, t in zip(counts, times, strict=True) if t > 0]
     return dict(
+        **_design_budget(name, full, counts),
         finished_games=WIDTH,
         full_under_1ms=sum(t < 1 for t in full),
         turns_under_1ms=sum(t < 1 for t in times),

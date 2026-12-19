@@ -1,7 +1,8 @@
 # Five-player JAX + Pallas experiments
 
-The performance goal is **under 1 ms of added wall time per synchronized
-turn across 1,024 games** on one Isambard GH200. The laptop must remain able
+Aim for **200 µs of added wall time per synchronized turn across 1,024 games**
+on one Isambard GH200. The first milestone is below 1 ms.
+See [algorithm experiments and sources](algorithms.md). The laptop must remain able
 to run the tracker on CPU. The [Pallas scorecard](pallas.csv) orders verified
 runs by the mean over every turn that starts with all 1,024 games active.
 **Every GPU replay must finish all 1,024 games.** Each lane plays its first
@@ -220,3 +221,20 @@ The mean across all turns was 2.198 ms, a total of 129.690 ms added over
 games active. Tracking added 344,253,562 warp instructions and
 10,813,862,362 thread instructions on that turn. Those counts describe
 that one turn only.
+
+## Full-game measurements and the 200 µs target
+
+[Stripe](portable/pallasl40dedstripe.csv) averaged 2.106 ms while all 1,024
+were active and 2.256 ms over 58 turns, 130.843 ms total added. The first
+termination occurred on turn 14. The owner completion kernel took 226 µs
+on turn 40 compared with 107 µs on the separate split draw.
+[Combined deductions, public state and permissions](portable/pallasl39mix.csv)
+averaged 2.144 ms over 38 fully active turns and 2.111 ms over all 58.
+Both are being repeated. [Job 9629827](portable/pallasl39profiles.csv)
+also passed both additional raw profile checks for 11 completed replays.
+
+The scorecard adds the shortfall in µs, the required speedup and proportional
+event and visible operation budgets based only on fully active turns.
+The [algorithm experiments](algorithms.md) explain the replacements being tested.
+Job 9629452 matched game outcomes but failed tracker state comparisons on
+turns 4–55. Jobs 9630085 and 9630225 failed GPU lowering. All three are excluded.

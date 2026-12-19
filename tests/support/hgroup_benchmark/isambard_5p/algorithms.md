@@ -1,0 +1,87 @@
+# Algorithms for a 200 µs H-Group turn
+
+One call advances 1,024 games. All games finish. Compare [complete replays](pallas.csv)
+by the average added time across all turns that start with 1,024 active games.
+[Job 9629669](portable/pallasl40dedstripe.csv) needed 2.106 ms on that measure.
+A 10.53× reduction would bring that draw to 200 µs. The corresponding estimates
+of 34 events and 544 visible compiler operations assume proportional costs.
+Pallas code inside custom calls is invisible to those compiler counts.
+
+## Determine which questions are actually asked
+
+The [Codeforces bitset tutorial](https://codeforces.com/blog/entry/100910?locale=en&mobile=false)
+and [AtCoder Typical 90 problem 059](https://atcoder.jp/contests/typical90/editorial/2284?lang=en)
+propagate many graph queries together in a word. We can reverse the direction.
+Start with the consumers of an action and mark their prerequisites. All 25
+observer and hand combinations fit in one 32-bit mask. A real clue can affect
+all 25. A card action needs the five self deductions and the acting hand as
+seen by five observers, with one overlap. Early discard questions add the
+acting observer's other four hands. The three resulting masks request 25, 9
+or 13 pairs. These are upper bounds on who needs to reason about a hand.
+Even fewer consumers need the final role assignment.
+
+The experiment moves inference across the turn boundary. Once the policy
+chooses, the tracker derives facts from the unchanged pre-action state.
+Only after freezing the decision can it learn from the action. The public
+state must still be available on every turn, including terminal and frozen
+positions. This removes 14,958,592 bytes of private carry at width 1,024.
+The replay of [job 9629012](portable/pallasl40carryanswers.csv) implies
+805,152 to 845,136 requested pairs out of 1,356,400. Executing a masked
+array expression can still cost as much as the original dense expression.
+Check the kernels and the wall time separately.
+
+## Reuse one boundary across response versions
+
+[Differential dataflow](https://www.microsoft.com/en-us/research/wp-content/uploads/2013/01/differentialdataflow.pdf)
+distinguishes versions within iterative computations. The
+[materialization maintenance algorithms of Hu, Motik and Horrocks](https://www.cs.ox.ac.uk/boris.motik/pubs/hmh18optimised-maintenance.pdf)
+explain why removal can require deriving a fact again when other proofs
+remain. Passing a clue response changes cursor positions or live alternatives.
+The physical hands are identical in the two versions. Reuse those hands and
+the original facts for unaffected observers. Recompute an affected proof even
+when its final domain is unchanged. In particular, a veto can disappear before
+the last support for an identity disappears.
+
+## Change the representation of history
+
+The [Codeforces Round 368 editorial for D](https://codeforces.com/blog/entry/46662)
+shares unchanged shelves across versions. The [ABC278 D solution](https://atcoder.jp/contests/ABC278/editorial/5240?lang=en)
+represents exceptions to a common reset value.
+[Briggs and Torczon's sparse sets](https://www.dcs.gla.ac.uk/~pat/ads2/papers/sparseSets.pdf)
+check addresses against a live prefix. Use stable card IDs, one append per actual
+clue and small mutable response fields. For the five-player private representation,
+two words mark up to 40 records in chronological order. A departed focus can
+leave independent side evidence. A reset must still expose canonical blank
+records. [Job 9629584](portable/pallasl40carryretain.csv) reduced visible work
+but cost 2.205 ms on fully active turns. The next test removes the materialized
+response geometry itself.
+
+## Compose chronological rules
+
+The [ABC261 E editorial](https://atcoder.jp/contests/abc261/editorial/4490?lang=en)
+represents a per-bit transformation by its two possible outputs.
+A mask update can be written as `(input & keep) | grant`. Two such updates
+compose by intersecting their keep masks and applying the second function to
+the first grant. [Al.Cash's Codeforces article](https://codeforces.com/blog/entry/18051/?locale=en)
+explains the importance of order for noncommuting operators.
+[Blelloch's parallel reduction](https://www.cs.cmu.edu/afs/cs/academic/class/15750-s09/www/Handouts/PrefixSumBlelloch.pdf)
+reduces depth to logarithmic with linear work. Preserve order for later focus
+overrides, cheapest proof ties, the last hearing and irreversible conflicts.
+The initial tree passed 117,600 CPU output comparisons but failed GPU
+lowering in job 9630225. It supplies no timing.
+
+## Solve all copy constraints from one matching
+
+[ICPC NERC Dominoes](https://nerc.icpc.global/archive/2022/nef-2022-tutorial.pdf#page=2)
+uses alternating reachability to reason about changes to a matching.
+[Codeforces Round 810](https://codeforces.com/blog/entry/105232?locale=en)
+considers vertices required by maximum matchings.
+[Tassa's allowed-edge algorithm](https://www.openu.ac.il/Lists/MediaServer_Documents/PersonalSites/TamirTassa/maxmatch.pdf)
+finds the supported edges from a maximum matching. Hanabi adds copy counts
+and a requirement to retain evidence. Use capacities to isolate tightly
+constrained slots, assign available copies in parallel, repair unmatched
+slots along alternating paths, then derive all supported identities and
+mandatory copies from packed residual reachability. Free copies count as
+escape paths. Test infeasibility, competing singleton claims, multiple copies
+and changed proofs. The first implementation matched 16,384 CPU frames
+across six outputs and 300 owners across 55 fields.
