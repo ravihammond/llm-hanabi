@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend
 from . import hsm_types, record_geometry, supplier_kernel
 from .matching_kernel import union
 
@@ -143,7 +144,7 @@ def apply(base, cards, bits, seats, clues, table=None):
               *masks, touches, table)
     shape = jax.tree.map(lambda value: jax.ShapeDtypeStruct(value.shape, value.dtype),
                          (base[:4], base.dependencies, base.retained))
-    run = pl.pallas_call(_kernel, out_shape=shape, grid=seats.shape,
+    run = pallas_backend.call(_kernel, out_shape=shape, grid=seats.shape,
                          compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
                          name="hsm_original_clues")
     values, evidence, live = run(inputs)

@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend
 from . import authority, card_rules, duplicates, hsm_types, literal, storage
 from .matching_kernel import union
 
@@ -154,7 +155,9 @@ def _window(play, key, enabled, lookup, event, focus):
     length = position = count = zero
     first = zero - 1
     original = member = blocked = fallback = answered = passed = absent
-    for attempt in storage.attempts(play):
+    # Four hand positions bound a Prompt. A blind window has at most
+    # three intervening seats plus the focus in standard five-seat play.
+    for attempt in range(4 if isinstance(play.candidate_ids, storage._Candidates) else 5):
         card = play.candidate_ids[(*key, attempt)].astype(jnp.int32)
         safe = jnp.maximum(card, 0)
         length = jnp.where(card >= 0, attempt + 1, length)
@@ -390,6 +393,31 @@ def _explain(bank, key, first, lookup, event, valid, source=None):
                         required, role, answered)
 
 
+def _candidate(bank, event, key, valid, first, actor):
+    """Require an original pending identity matching the observed public play.
+
+    Args:
+        bank: Original observer records.
+        event: Public actor, played identity and current permissions.
+        key: Original physical group and lane addresses.
+        valid: Unpadded alternative flags.
+        first: First original pending stage, or four for an empty lane.
+        actor: Whether the result must certify the actor's own Finesse.
+
+    Returns:
+        Whether an explanation could change this observer's records.
+    """
+    # A matching original is needed even for a private withdrawal. A deferred
+    # Finesse can be proved only by an earlier accepted ordinary answer.
+    slot = (*key, jnp.minimum(first, 3))
+    needed = bank.play.stage_identity_masks[slot]
+    matches = (needed & _bit(event.identity)) != 0
+    live = valid & bank.play.alive[key] & (first < 4) & bank.accepted[key[:3]]
+    if actor:
+        live &= (bank.play.stage_roles[slot] == 3) & bank.play.evidence_allowed[key]
+    return _any(_any(live & matches, 1), 0)
+
+
 def _actor(bank, evidence, lookup, events, simplified, group, focus, required, enabled):
     """Ask for hidden actor evidence only after a successful public play."""
     # No other action can consume a private Finesse explanation.
@@ -398,7 +426,15 @@ def _actor(bank, evidence, lookup, events, simplified, group, focus, required, e
     def certify():
         """Compare every viable original explanation of the real play."""
         # Successful plays keep the original observer-specific evidence.
-        _certify(bank, evidence, lookup, events, simplified, group, focus, required, enabled)
+        current = bank._replace(play=storage.read_routes(bank.play))
+        actor = events.actor[game].astype(jnp.int32)
+        event = _event(events, lookup, simplified, game, actor)
+        key, valid = _rows(current.play, event)
+        _, first = _pending(current.play, key)
+        active = _candidate(current, event, key, valid, first, True)
+        calculate = lambda: _certify(
+            game, bank, evidence, lookup, events, simplified, group, focus, required, enabled)
+        jax.lax.cond(active, calculate, absent)
 
     def absent():
         """Mark the actor evidence as unusable for every other action."""
@@ -411,10 +447,11 @@ def _actor(bank, evidence, lookup, events, simplified, group, focus, required, e
     jax.lax.cond(events.successful[game], certify, absent)
 
 
-def _certify(bank, evidence, lookup, events, simplified, group, focus, required, enabled):
+def _certify(game, bank, evidence, lookup, events, simplified, group, focus, required, enabled):
     """Certify a unique original actor Finesse without exporting hidden faces.
 
     Args:
+        game: Game coordinate captured before entering the conditional.
         bank: Shared original response and touch records.
         evidence: Existing independent action evidence.
         lookup: Current stable card membership and readiness.
@@ -427,7 +464,6 @@ def _certify(bank, evidence, lookup, events, simplified, group, focus, required,
     """
     # Ordinary responses also count as explanations of the same action.
     bank = bank._replace(play=storage.read_routes(bank.play))
-    game = pl.program_id(0)
     actor = events.actor[game].astype(jnp.int32)
     event = _event(events, lookup, simplified, game, actor)
     key, valid = _rows(bank.play, event)
@@ -543,7 +579,9 @@ def _defer(bank, evidence, lookup, event, key, focus, permitted, future):
     required = play.stage_identity_masks[index]
     cursor = play.cursor[index].astype(jnp.int32)
     possible = supplied = hidden = jnp.zeros_like(required)
-    for attempt in storage.attempts(play):
+    # Four hand positions bound a Prompt. A blind window has at most
+    # three intervening seats plus the focus in standard five-seat play.
+    for attempt in range(4 if isinstance(play.candidate_ids, storage._Candidates) else 5):
         card = play.candidate_ids[(*index, attempt)].astype(jnp.int32)
         safe = jnp.maximum(card, 0)
         owner = lookup.owners[event.game, safe].astype(jnp.int32)
@@ -669,12 +707,11 @@ def _attribution(bank, evidence, lookup, events, simplified, trusted, sources, o
     key, valid = _rows(bank.play, event)
     allowed = trusted[game] & event.usable
 
-    def inspect():
+    def inspect(pending, first):
         """Check the entire observer's explanations before advancing responses."""
         # Keep actor evidence frozen, including any mistaken earlier pass.
         group, card, mask, certified = (field[game] for field in sources)
         source = group, card, mask, certified != 0
-        pending, first = _pending(bank.play, key)
         explanation = _explain(bank, key, first, lookup, event, valid, source)
         alive, saved, withdrawn = _retain(
             bank, evidence, lookup, event, source, key, valid, explanation, allowed)
@@ -701,11 +738,18 @@ def _attribution(bank, evidence, lookup, events, simplified, trusted, sources, o
         alive = bank.play.alive[key].astype(jnp.uint32)
         return alive | (bank.save.alive[key].astype(jnp.uint32) << jnp.uint32(1))
 
-    votes = jax.lax.cond(allowed & event.successful, inspect, unchanged)
+    def successful():
+        """Avoid the observer proof pass unless a current role could match."""
+        # An empty authority still preserves all original Play and Save flags.
+        pending, first = _pending(bank.play, key)
+        active = _candidate(bank, event, key, valid, first, False)
+        return jax.lax.cond(active, lambda: inspect(pending, first), unchanged)
+
+    votes = jax.lax.cond(allowed & event.successful, successful, unchanged)
     _write(output, event, votes)
 
 
-def _progress(bank, lookup, event, key, votes, trusted, complete):
+def _progress(bank, lookup, event, key, votes, trusted, complete, preview):
     """Advance only original lanes with a pending response in this block.
 
     Args:
@@ -716,6 +760,7 @@ def _progress(bank, lookup, event, key, votes, trusted, complete):
         votes: Equal-priority alternatives from the whole observer.
         trusted: Frozen usable Follow verdict.
         complete: Frozen resolved permission for real refusals.
+        preview: Previous survival and cursor answers for the proposed clue.
 
     Returns:
         Progress for every retained lane, including any corrected supplier.
@@ -730,25 +775,44 @@ def _progress(bank, lookup, event, key, votes, trusted, complete):
     membership = jnp.where(later & (changed[:, :, None] != 0), changed[:, :, None], original)
     alive = (votes & jnp.uint32(1)) != 0
     pending, first = _pending(play, key)
+    refusal = complete & event.usable & (event.observer != event.actor)
+    refusal &= bank.accepted[key[:3]] & play.evidence_allowed[key]
+    # A proposed pass already covered every legal clue. Only a delayed
+    # Finesse after a fulfilled prefix can add a new refusal on commitment.
+    delayed = refusal & alive & (first > 0) & (first < 4)
+    delayed &= play.stage_roles[(*key, jnp.minimum(first, 3))] == 3
+    reuse = event.active & (event.card < 0) & ~_any(_any(delayed, 1), 0)
+    reuse &= jnp.bool_(preview is not None)
 
     def respond():
         """Preserve every possible completion, including a lower fallback."""
         # The current stage is frozen before any response changes the route.
         focus = bank.focus[key[:3]].astype(jnp.int32)
         allowed = trusted & play.evidence_allowed[key]
-        refusal = complete & event.usable & (event.observer != event.actor)
-        refusal &= bank.accepted[key[:3]] & play.evidence_allowed[key]
         frozen = alive, focus, pending, first, _meaning(play, key)
         return _respond(play, key, membership, lookup, event, frozen, allowed, refusal)
 
     def unchanged():
-        """Skip only a block without any active original response."""
-        # Public duty retirement still runs independently below.
-        return (alive, play.cursor[stage].astype(jnp.int32), play.done[stage],
+        """Retain physical progress and reuse a permitted silence if available."""
+        # An untrusted clue cannot justify an ordinary missed response.
+        prior, start = alive, play.cursor[stage]
+        if preview is not None:
+            prior = jnp.where(reuse & trusted, preview[0][key], prior)
+            start = jnp.where(reuse & trusted, preview[1][stage], start)
+        return (prior, start.astype(jnp.int32), play.done[stage],
                 play.fulfilled_by[stage].astype(jnp.int32))
 
-    active = pending & alive[:, :, None]
-    enabled = event.active & (jnp.max(active.astype(jnp.int32)) != 0)
+    # Only an actual answer, a selected Prompt or Finesse candidate or a
+    # silence on the current stage can change a live response field.
+    role = play.stage_roles[stage]
+    answers = event.successful & ((play.stage_identity_masks[stage] & _bit(event.identity)) != 0)
+    selected = event.play & ((role == 2) | (role == 3))
+    allowed = trusted & play.evidence_allowed[key]
+    silence = (allowed | refusal)[:, :, None] & (role == 3)
+    silence |= allowed[:, :, None] & play.conditional[stage]
+    silence &= first[:, :, None] == jnp.arange(4)
+    active = pending & alive[:, :, None] & (answers | selected | silence)
+    enabled = event.active & ~reuse & (jnp.max(active.astype(jnp.int32)) != 0)
     alive, cursor, done, cards = jax.lax.cond(enabled, respond, unchanged)
     current = jnp.arange(4) == first[:, :, None]
     withdrawn = (votes & jnp.uint32(4)) != 0
@@ -778,7 +842,8 @@ def _commit(bank, lookup, events, simplified, decisions, votes, preview, *output
     def retire():
         """Apply the ordinary response sequence to this populated block."""
         # Keep the full original branch at the edge of the live prefix.
-        _retire(bank, lookup, events, simplified, decisions, votes, preview, *outputs)
+        _retire((game, observer, start), bank, lookup, events, simplified, decisions,
+                votes, preview, *outputs)
 
     def empty():
         """Fill an untouched suffix without consulting any clue premise."""
@@ -799,10 +864,11 @@ def _commit(bank, lookup, events, simplified, decisions, votes, preview, *output
         retire()
 
 
-def _retire(bank, lookup, events, simplified, decisions, votes, preview, *outputs):
+def _retire(position, bank, lookup, events, simplified, decisions, votes, preview, *outputs):
     """Commit independent lane results without a second cross-group reduction.
 
     Args:
+        position: Game, observer and first lane of this program.
         bank: Original observer ledger.
         lookup: Frozen literal and readiness tables.
         events: Public moves for every physical game.
@@ -816,16 +882,16 @@ def _retire(bank, lookup, events, simplified, decisions, votes, preview, *output
     # borrows a real address but has no vote or write in the resulting ledger.
     original = bank.play
     bank = bank._replace(play=storage.read_routes(original))
-    game, observer = pl.program_id(1), pl.program_id(2)
+    game, observer, start = position
     event = _event(events, lookup, simplified, game, observer)
     trusted, complete, departed, dead = (field[game] for field in decisions)
-    offsets = (pl.program_id(0) * 32 + jnp.arange(32))[:, None]
+    offsets = (start + jnp.arange(32))[:, None]
     groups = votes.shape[2]
     key = game, observer, jnp.minimum(offsets // 5, groups - 1), offsets % 5
     flags = votes[key].astype(jnp.uint32)
     saved = (flags & jnp.uint32(2)) != 0
     alive, cursor, done, cards, membership = _progress(
-        bank, lookup, event, key, flags, trusted & event.usable, complete)
+        bank, lookup, event, key, flags, trusted & event.usable, complete, preview)
 
     # A real departure can disprove a focus. Ordinary exhaustion ends only
     # the original duty and the prerequisite stages that depend on it.
@@ -887,7 +953,7 @@ def passed(state, lookup, events, capture):
     if capture:
         outputs += (jax.ShapeDtypeStruct(play.alive.shape, jnp.uint8),)
     grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _pass, out_shape=outputs, grid=grid, name="hsm_pass_response",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
     alive, cursor, *guards = run(
@@ -966,11 +1032,11 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
     shape = jax.ShapeDtypeStruct
     batch = events.actor.shape
     integer = shape(batch, jnp.int32)
-    source = pl.pallas_call(
+    source = pallas_backend.call(
         _actor, out_shape=(integer, integer, shape(batch, jnp.uint32), integer),
         grid=batch, name="hsm_actor_response",
         compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})(*shared)
-    votes = pl.pallas_call(
+    votes = pallas_backend.call(
         _attribution, out_shape=shape(play.alive.shape, jnp.uint16),
         grid=play.alive.shape[:2], name="hsm_attribution",
         compiler_params={"triton": {"num_warps": 4, "num_stages": 1}})(
@@ -984,7 +1050,7 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
     if track:
         outputs += (_shape(play.alive),)
     grid = ((play.alive.shape[2] * 5 + 31) // 32,) + play.alive.shape[:2]
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _commit, out_shape=outputs, grid=grid, name="hsm_commit_response",
         compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     decisions = (trusted, jnp.broadcast_to(complete, batch), departed, dead)

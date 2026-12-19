@@ -8,6 +8,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import duplicates
 from .matching_kernel import union
 
@@ -207,7 +208,7 @@ def project(fields, frame, targets, publication=(), raw=None):
 
     card = shape(4)
     outputs = (card, card, card, shape(4, 6), shape(4, 3), card, shape())
-    call = pl.pallas_call(
+    call = pallas_backend.call(
         _kernel, out_shape=outputs if publication else card, grid=(1,),
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1),
         name="hsm_copy_projection")

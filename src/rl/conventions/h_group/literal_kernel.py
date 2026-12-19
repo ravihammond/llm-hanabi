@@ -8,6 +8,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import card_rules, literal, matching
 
 
@@ -118,7 +119,10 @@ def _solve(context, ids, literals, game, pair, first, second, copies):
     result = jax.lax.cond(
         stable, lambda: matching.SupportResult(saved, feasible),
         lambda: matching.support(allowed, valid, copies, inline=True))
-    return result, (game, reader, owner, slot), used
+    # SELF reads one hand twice. Its four masked writes must not alias
+    # the four live destinations in the Pallas interpreter.
+    destination = jnp.where(first == second, offset, slot)
+    return result, (game, reader, owner, destination), used
 
 
 def _kernel(public, held, ids, literals, pairs, context, masks, feasible, *inventories):
@@ -177,7 +181,7 @@ def prepare(authority, ids, literals, previous=None, preview=None, condition=Non
         hands = authority.player_hands.reshape((batch, 5, 4, 25))
         held = jnp.sum(hands.astype(jnp.int32), axis=2)
         outputs += (jax.ShapeDtypeStruct((batch, 5, 5, 25), jnp.int32),)
-    call = pl.pallas_call(
+    call = pallas_backend.call(
         _kernel, out_shape=outputs, grid=(15, batch), name="hsm_literal_pairs",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     context = previous, preview, condition

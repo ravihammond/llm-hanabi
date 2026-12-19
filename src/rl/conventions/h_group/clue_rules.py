@@ -327,8 +327,8 @@ def _context(state, authority, clue, topology, prepared, original_ready):
         sources, after, witnesses, gotten, trash, focus, guarantees, existing, touch, waits = hands
         return ClueContext(clue, conditioned, gotten != 0, trash != 0, sources, witnesses,
                            focus, dead, remaining, observers, state.ready, original_ready,
-                           guarantees, conditioned_sources=after, existing=existing,
-                           prepared_waits=waits, prepared_touch=touch)
+                           guarantees, conditioned_sources=after, existing=existing, prepared_waits=waits,
+                           prepared_touch=touch)
     ids = state.hand_card_ids
     positive = state.literal_positive[jnp.arange(ids.shape[0])[:, None, None],
                                       jnp.maximum(ids, 0)]
@@ -932,7 +932,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
         reserved = jnp.where(simplified, 0, touch_inputs.reserved)
         inputs = _receiver_connections(inputs, reserved, remaining)
 
-    # Inactive training rows cannot supply a record or a verdict.
+    # Empty training rows will never publish a record or a verdict.
     active = clue.active if context.conditioned_sources is not None else None
     connected = connection_rules.build(inputs, saved.masks, active=active)
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
@@ -1072,8 +1072,10 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
     """
     # Decode public geometry once, then share one candidate support preparation.
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
+    selected = jnp.where(clue.active, clue.target, -1)
     shared = prospective.prepare(
-        state, authority, clue.active, topology, actor_mask=actor_mask, history=history)
+        state, authority, clue.active, topology, actor_mask=actor_mask, history=history,
+        selected=selected)
 
     def plan(current, physical, question):
         """Interpret each selected clue against its original observer facts."""

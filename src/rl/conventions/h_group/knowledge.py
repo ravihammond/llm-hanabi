@@ -880,7 +880,23 @@ def _owner_hands(words, hand):
     return jnp.take_along_axis(words, indices[None, None], axis=-1)
 
 
-def working_inputs(state, authority, base, ground, physical, observer_ids):
+def expand_inputs(inputs):
+    """Align shared physical premises with the requested observer scopes.
+
+    Args:
+        inputs: Raw premises with singleton axes for the fields shared by
+            owners or observers in a physical game.
+
+    Returns:
+        The same fields in numerical reader order.
+    """
+    # Only the three leading frame axes change. Every trailing card and
+    # proof dimension stays exactly as supplied by its original producer.
+    frames = inputs.ground.shape[:3]
+    return jax.tree.map(lambda field: jnp.broadcast_to(field, frames + field.shape[3:]), inputs)
+
+
+def working_inputs(state, authority, base, ground, physical, observer_ids, *, shared=False):
     """Prepare the immutable per-scope premises shared by every worker phase.
 
     Args:
@@ -891,6 +907,7 @@ def working_inputs(state, authority, base, ground, physical, observer_ids):
         ground: Permitted physical identities for every reader scope.
         physical: Solved physical frames and their remaining-copy capacities.
         observer_ids: Actual observer seats for the local observer columns.
+        shared: Whether to leave shared axes narrow until game selection.
 
     Returns:
         Aligned immutable inputs for every observer and modeled owner.
@@ -908,7 +925,7 @@ def working_inputs(state, authority, base, ground, physical, observer_ids):
     owned = seats == owners
     dead = card_rules.dead_mask(authority)
     playable = card_rules.playable_mask(authority)
-    values = (
+    values = scope_records.ScopeInputs(
         cards[:, None, None],
         state.revealed_identities[:, None, None],
         base.raw[:, :, None],
@@ -923,27 +940,10 @@ def working_inputs(state, authority, base, ground, physical, observer_ids):
         playable[:, None, None],
         provenance.card_bits(cards)[:, None, None],
     )
-    tails = (
-        (cards_count,),
-        (50,),
-        (cards_count,),
-        (cards_count,),
-        (cards_count,),
-        (cards_count,),
-        (cards_count, 2),
-        (cards_count,),
-        (cards_count,),
-        (25,),
-        (),
-        (),
-        (cards_count, 2),
-    )
-    return scope_records.ScopeInputs(
-        *(
-            jnp.broadcast_to(value, ground.shape[:-1] + tail)
-            for value, tail in zip(values, tails)
-        )
-    )
+    if shared:
+        # This static seat map still needs a game axis for sparse indexing.
+        return values._replace(owned=jnp.broadcast_to(owned, (batch, *owned.shape[1:])))
+    return expand_inputs(values)
 
 
 def validate_context(context, *, matched=False):
@@ -1117,7 +1117,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     geometry = record_geometry.prepare(state, observer_ids, history, changes)
     base = _base_facts(state, observer_ids, geometry if workers.parallel_tiles() else None)
     ground = _scoped_ground(state, authority, physical, observer_ids)
-    inputs = working_inputs(state, authority, base, ground, physical, observer_ids)
+    inputs = working_inputs(state, authority, base, ground, physical, observer_ids, shared=True)
 
     def derive(state, physical, base, inputs, geometry, observer_ids):
         """Run the full original deduction on the selected game rows.
@@ -1135,6 +1135,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         """
         # A sparse refresh must derive every owner of its selected games.
         # Without history, keep the existing per-owner preparation policy.
+        inputs = expand_inputs(inputs)
         support, proof = inputs.ground & inputs.raw, inputs.original_dependencies
         physical_valid = jnp.all(physical.feasible, -1)
         needed = None
@@ -1165,8 +1166,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
     data = state, physical, base, inputs, geometry, observer_ids
     if history is None or changes is None:
         return derive(*data)
-    return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive,
-                                   project_pass)
+    return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive, project_pass)
 
 
 def supplier_words(inputs, sources, words):
@@ -1253,19 +1253,17 @@ def _cohort_jobs(context, frame):
     Returns:
         Collective certificates restored to the original independent scopes.
     """
+    # Direct readers need no intermediate eight-card gathers or proof tables.
+    if workers.parallel_tiles() and context.support.shape[1:] == (5, 5, 20):
+        from . import matching_kernel
+        return matching_kernel.cohorts(context)
+
     # All identities share the matching and residual graph of their original
     # cohort.
     shape = context.support.shape
     prefix = shape[:-1]
-    arrays = (
-        context.support,
-        context.dependencies,
-        *frame,
-        *context.inputs,
-    )
-    queued = [
-        value.reshape((-1,) + value.shape[len(prefix) :]) for value in arrays
-    ]
+    arrays = (context.support, context.dependencies, *frame, *context.inputs)
+    queued = [value.reshape((-1,) + value.shape[len(prefix):]) for value in arrays]
 
     def calculate(support, proof, positions, occupied, *premises):
         """Qualify the source cards before asking the one shared cohort graph.

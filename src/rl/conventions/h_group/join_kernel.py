@@ -7,6 +7,7 @@ import jax
 from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import lane_kernel, lane_stages, prompt_waits, record_geometry, scope_records
 from .matching_kernel import union
 
@@ -179,10 +180,11 @@ def _update(state, candidate, dependency):
     return State(tuple(words), tuple(lo), tuple(hi))
 
 
-def _kernel(frame, group, focus_ids, saves, operands, words, proof):
+def _kernel(frame, group, focus_ids, saves, operands, words, proof, row=None):
     """Execute all remaining originals without writing an intermediate hand."""
-    # Each active owner's program consumes its own chronological membership.
-    row = pl.program_id(0)
+    # Nested callers already know the owner, even in CPU interpretation.
+    if row is None:
+        row = pl.program_id(0)
     game, seat = frame.game[row], frame.observer[row]
     closure, slots, remaining, count = operands
     initial = _initial(frame, closure, row)
@@ -258,7 +260,7 @@ def join(bank, geometry, readers, orders):
     operands = jax.vmap(_plan)(readers, orders)
     shape = tuple(jax.ShapeDtypeStruct(value.shape, value.dtype)
                   for value in readers[:2])
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=shape, grid=(readers.support.shape[0],),
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
         name="hsm_ordered_join")

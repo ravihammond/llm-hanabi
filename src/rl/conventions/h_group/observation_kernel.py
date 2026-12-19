@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
+from . import pallas_backend
 from . import clue_sources, duplicates, record_geometry, storage
 from .matching_kernel import union
 
@@ -341,7 +342,7 @@ def collect(support, proof, scope, bank, observers, geometry):
                    fifth, lookup, geometry)
     word = jax.ShapeDtypeStruct(support.shape, jnp.uint32)
     pair = jax.ShapeDtypeStruct((*support.shape, 2), jnp.uint32)
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         _kernel, out_shape=(word, pair, pair), grid=observers.shape,
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1),
         name="hsm_visible_finesse")

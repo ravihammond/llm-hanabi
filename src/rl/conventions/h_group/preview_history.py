@@ -5,9 +5,11 @@
 
 from typing import NamedTuple
 
+from flax import struct
 import jax
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import clue_sources, provenance
 
 
@@ -147,7 +149,7 @@ def _move_hand(source, target, read, write, withdrawn=None, ground=None):
         move(source.sources.readers, target.sources.readers, half)
 
 
-def _handoff(previous, observers, giver, recovery, output):
+def _handoff(previous, observers, giver, recovery, literal_self, output):
     """Move all four SELF rounds and the current owner hands in one warp.
 
     Args:
@@ -155,6 +157,7 @@ def _handoff(previous, observers, giver, recovery, output):
         observers: Actual seat in each observer column.
         giver: Expected physical giver in each game.
         recovery: Current withdrawals and literal hands on restoration only.
+        literal_self: Original physical masks when saving a fresh set of donors.
         output: Newly arranged support and proofs.
     """
     from jax.experimental import pallas as pl
@@ -178,7 +181,14 @@ def _handoff(previous, observers, giver, recovery, output):
         source = (*row, owner, owner * 4 + slots[None, :])
         view = (*row, actor, seat * 4 + slots)
         _move_hand(previous.concealed, output.concealed, view, concealed)
-        _move_hand(previous.stages, output.stages, earlier, stages)
+        # Each historical SELF row is withdrawn under the same final mask.
+        own = previous.simplified[(*row, seat)]
+        ground = literal_self[(*row, seat, seat * 4 + slots[None, :])]
+        _move_hand(previous.stages, output.stages, earlier, stages, own, ground)
+        output.count_masks[concealed] = jnp.where(own, 0, previous.count_masks[concealed])
+        for half in (0, 1):
+            key = (*concealed, half)
+            output.count_proofs[key] = jnp.where(own, 0, previous.count_proofs[key])
     else:
         failed, literal, hidden = recovery
         source = locations
@@ -204,7 +214,7 @@ def _handoff(previous, observers, giver, recovery, output):
         pl.store(output.dependencies, (*targets, half), proof, mask=mask)
 
 
-def _transport(previous, observers, giver, recovery=None):
+def _transport(previous, observers, giver, recovery=None, literal_self=None):
     """Apply a single handoff to every game and observer in parallel.
 
     Args:
@@ -212,6 +222,7 @@ def _transport(previous, observers, giver, recovery=None):
         observers: Physical seat IDs by game and observer.
         giver: Next acting seat.
         recovery: Literal replacement inputs for the destination boundary.
+        literal_self: Original physical masks for each SELF donor.
 
     Returns:
         The transported owner and SELF fields in the requested order.
@@ -222,15 +233,13 @@ def _transport(previous, observers, giver, recovery=None):
     # this call, with the four historical rounds returned in time order.
     batch = giver.size
     shape = empty(batch, 5, 4)._replace(giver=None, valid=None, feasible=None, simplified=None)
-    if recovery is None:
-        shape = shape._replace(count_masks=None, count_proofs=None)
-    else:
+    if recovery is not None:
         shape = shape._replace(stages=_empty_hand((4, batch, 5, 4)))
     result = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), shape)
-    kernel = pl.pallas_call(
+    kernel = pallas_backend.call(
         _handoff, out_shape=(result,), grid=(batch, 5), name="hsm_donor_hands",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
-    return kernel(previous, observers, giver, recovery)[0]
+    return kernel(previous, observers, giver, recovery, literal_self)[0]
 
 
 def capture(context, giver, *, keep_index=False):
@@ -271,13 +280,12 @@ def capture(context, giver, *, keep_index=False):
         counts = jax.tree.map(lambda value: value[stages[1:]], counts)
     final = _Hand(context.support, context.dependencies, context.sources)
     history = _Hand(context.self_support, context.self_dependencies, context.self_sources)
-    if keep_index and history.support.shape[-1] == 4:
+    if history.support.shape[-1] == 4 and players == 5 and context.support.shape[1:] == (5, 5, 20):
         source = PreviewHistory(None, None, final.support, final.dependencies,
-                                final, history, None, None, None, None)
-        moved = _transport(source, context.observer_ids, giver)
+                                final, history, None, context.simplified, counts.masks, counts.dependencies)
+        moved = _transport(source, context.observer_ids, giver, literal_self=context.inputs.ground)
         return moved._replace(giver=giver, valid=jnp.all(context.physical.feasible, -1),
                               feasible=context.feasible, simplified=context.simplified,
-                              count_masks=counts.masks, count_proofs=counts.dependencies,
                               indexed=indexed)
     return PreviewHistory(
         giver, jnp.all(context.physical.feasible, -1),
@@ -303,6 +311,7 @@ def _restore(snapshot, data, giver):
     # Only a full shared queue can borrow from this game-first training carry.
     # The caller replaces every affected row before any reader consumes it.
     _, physical, base, inputs, geometry, observers = data
+    inputs = knowledge.expand_inputs(inputs)
     batch, players = observers.shape
     hand = snapshot.support.shape[-1]
     owned, concealed, stages = _indices(observers, giver, players, hand)
@@ -386,7 +395,7 @@ def _restore_compact(snapshot, data, giver, failures):
         moved.count_masks, moved.count_proofs,
         jnp.zeros_like(moved.count_proofs), jnp.zeros_like(moved.count_masks, bool))
     return knowledge.PreparedContext(
-        physical, base, inputs, moved.support, moved.dependencies, None,
+        physical, base, knowledge.expand_inputs(inputs), moved.support, moved.dependencies, None,
         *moved.stages, counts, (snapshot.feasible | simplified) & valid[:, None, None],
         observers, simplified, geometry, moved.concealed)
 
@@ -452,6 +461,7 @@ def _project(state, context, changed, project):
     return workers.select_lanes(changed, ready, original)
 
 
+
 def _affected_rows(affected, width):
     """Number the games needing fresh decisions in their original game order.
 
@@ -476,13 +486,15 @@ def _affected_rows(affected, width):
         ends = jax.lax.cumsum(live.astype(jnp.int32), axis=0)
         count = jnp.max(ends)
         branch[()] = (count > 0).astype(jnp.int32) + (count > width).astype(jnp.int32)
-        assigned = live & (ends <= width)
-        destination = jnp.where(assigned, ends - 1, width)
-        pl.store(rows, (destination,), games, mask=assigned)
+        # A masked lane cannot share the prior game's destination. The
+        # interpreter preserves that slot by writing its previous value.
+        used = live & (ends <= width)
+        targets = jnp.where(used, ends - 1, width + games)
+        pl.store(rows, (targets,), games, mask=used)
         pad = jnp.arange(pl.next_power_of_2(width))
         pl.store(rows, (pad,), jnp.full_like(pad, batch), mask=(pad >= count) & (pad < width))
 
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         assign, out_shape=(jax.ShapeDtypeStruct((), jnp.int32),
                            jax.ShapeDtypeStruct((width,), jnp.int32)),
         grid=(1,), name="hsm_response_rows",
@@ -490,29 +502,74 @@ def _affected_rows(affected, width):
     return run(affected)
 
 
-def _affected_games(snapshot, acting, changes, physical, project):
-    """Select changed evidence and decisions for the current acting player.
+@struct.dataclass
+class _OriginalRows:
+    """Locate a selected game's original clue program without copying the bank."""
+
+    values: jax.Array
+    games: jax.Array
+
+    @property
+    def shape(self):
+        """Present the selected width to each ordinary geometry consumer."""
+        # Only the game axis has changed in a sparse refresh.
+        return self.games.shape + self.values.shape[1:]
+
+    def __getitem__(self, key):
+        """Read precisely the requested observer, clue and stage coordinates."""
+        # Every response warp has one selected game throughout its work.
+        return self.values[(self.games[key[0]], *key[1:])]
+
+
+def _selected(data, source, compact):
+    """Give sparse owners their unchanged ledger and original game address.
 
     Args:
-        snapshot: Saved hands and the giver for which they are valid.
-        acting: Current player indicators for each game.
-        changes: Changed response columns and games asking a question.
-        physical: Current literal hand matches.
-        project: Whether the caller needs complete decision updates.
+        data: Physical premises, observer geometry and working evidence.
+        source: Real game supplying each numerical row, including padding.
+        compact: Whether all consumers read their geometry inside owner warps.
 
     Returns:
-        Acting seats, changed observers and games needing fresh hands.
+        Premises in sparse row order with the original historical fields.
     """
-    # Donors must match both the physical state and the actual giver.
+    from . import knowledge
+
+    # The live donor and decision outputs remain compact. Original groups
+    # are immutable and can be read by address throughout these owner passes.
+    if not compact:
+        return knowledge.select_inputs(data, source)
+    fields = knowledge.select_inputs((*data[:4], data[5]), source)
+    geometry = jax.tree.map(lambda values: _OriginalRows(values, source), data[4])
+    return (*fields[:4], geometry, fields[4])
+
+
+def _requests(snapshot, acting, changes, data, project):
+    """Find the exact games and observer columns requiring a new preparation.
+
+    Args:
+        snapshot: Previous donor hands and their expected giver.
+        acting: Physical current seats of the full batch.
+        changes: Revised observers and games asking a clue question.
+        data: Current records and physical evidence.
+        project: Optional calculation of revised decisions.
+
+    Returns:
+        Prior decisions, changed observers, affected games and their givers.
+    """
+    # Even an unchanged response needs a new donor when a prior physical
+    # failure prevented the current giver from receiving its ordinary hand.
+    state, physical = data[:2]
     changed, requested = changes[:2]
     giver = jnp.argmax(acting, -1)
     failed = ~jnp.all(physical.feasible, -1)
     stale = ~snapshot.valid | (snapshot.giver != giver) | failed
     affected = requested & (stale | jnp.any(changed, -1))
-    if project:
+    original = None
+    if project is not None:
+        original = state.ready
         changed |= failed[:, None]
         affected |= jnp.any(changed, -1)
-    return giver, changed, affected
+    return original, changed, affected, giver
 
 
 def refresh(snapshot, acting, changes, data, derive, project=None):
@@ -537,11 +594,9 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
     # Geometry has already been refreshed. Only donor hands enter sparse
     # substitutions and must share the same field layout as fresh captures.
     snapshot = snapshot._replace(indexed=None)
-    state, physical = data[:2]
-    giver, changed, affected = _affected_games(snapshot, acting, changes, physical, project is not None)
-    original = state.ready if project is not None else None
+    original, changed, affected, giver = _requests(snapshot, acting, changes, data, project)
     width = prospective.projection_width(affected.size)
-    compact = project is not None and knowledge.packed_rounds(state.clues, data[4])
+    compact = project is not None and knowledge.packed_rounds(data[0].clues, data[4])
 
     if compact:
         case, slots = _affected_rows(affected, width)
@@ -558,7 +613,7 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
             games = slots if compact else jnp.nonzero(
                 affected, size=width, fill_value=affected.size)[0]
             source = jnp.minimum(games, affected.size - 1)
-            inputs = knowledge.select_inputs(data, source)
+            inputs = _selected(data, source, compact)
             fresh = derive(*inputs)
             ready = None
             if project is not None:
@@ -581,7 +636,7 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
         ready = None
         if project is not None:
             ready = jax.lax.cond(jnp.any(changed),
-                                 lambda: _project(state, context, changed, project),
+                                 lambda: _project(data[0], context, changed, project),
                                  lambda: original)
         if compact:
             return Carry.pack(ready, capture(context, giver))

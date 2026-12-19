@@ -52,6 +52,11 @@ def _source_proof(original, context, cards):
     # instead uses the same giver-modeled scope as the existing supplier reader.
     hand = cards.shape[-1]
     giver = context.clue.giver
+    if original.concealed is not None and original.observer_ids.shape[1] == 1:
+        # This single observer is always the giver. No other hidden reader
+        # can supply identity evidence to the giver about its own hand.
+        footprint = original.dependencies | provenance.card_bits(cards)
+        return footprint, ~context.conditioned.simplified[..., None]
     if original.concealed is not None:
         from . import preview_history
         # Only the observer's four concealed slots can need this proof.

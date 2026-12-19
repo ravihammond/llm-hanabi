@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend
 from . import connection_rules, duplicates, hsm_types, identity_witness, prompt_waits
 from . import provenance
 from .matching_kernel import union
@@ -61,22 +62,21 @@ def _column(words, stage):
 
 
 def _member(windows, card):
-    """Check all five ordered six-bit physical slots for membership."""
-    # A zero field represents padding, preserving every real original ID.
-    result = jnp.zeros_like(windows, jnp.bool_)
-    for index in range(5):
-        candidate = (windows >> jnp.uint32(index * 6)) & jnp.uint32(63)
+    """Check all four responses and the implicit unused final position."""
+    # The canonical fifth position is always absent in a five-player deal.
+    result = jnp.zeros_like(windows, jnp.bool_) | (card == -1)
+    for index in range(4):
+        candidate = (windows >> jnp.uint32(index * 6)) & jnp.uint32(31)
         result = result | (candidate == (card + 1).astype(jnp.uint32))
     return result
 
 
-def _routes(facts, row, identities, saved, votes):
+def _routes(facts, row, saved, votes):
     """Reconstruct both the proposed and ordinary connection permissions.
 
     Args:
         facts: Original observer inputs.
         row: Current flattened observer.
-        identities: Ascending focus alternatives.
         saved: Independent named Save masks.
         votes: Packed clued and blind response results.
 
@@ -85,11 +85,13 @@ def _routes(facts, row, identities, saved, votes):
     """
     # Read at most five real alternatives. Padded lanes can never survive.
     lanes = jnp.arange(8)
-    original_lane = jnp.minimum(lanes, 4)
+    domain = facts.domain[row] & jnp.uint32(hsm_types.FULL_IDENTITY_MASK)
+    last = jax.lax.population_count((domain & 0xFFFFFF).astype(jnp.int32))
+    original_lane = jnp.minimum(lanes, jnp.minimum(last, 4))
     index = row, original_lane[:, None], jnp.arange(4)[None, :]
-    old, attempts, chosen, windows = (value[index] for value in votes)
-    candidate = identities[row, original_lane]
-    identity = jnp.minimum(candidate, 24)
+    old, attempts, windows = (value[index] for value in votes)
+    chosen = ((old >> jnp.uint32(8)) & 127) | (old & 65536)
+    identity = (_column(old, 0) >> jnp.uint32(18)).astype(jnp.int32)
     height = facts.heights[row, identity // 5].astype(jnp.int32)
     rank = identity % 5
     ranks = height[:, None] + jnp.arange(4)
@@ -98,7 +100,8 @@ def _routes(facts, row, identities, saved, votes):
     masks = jnp.where(active, bits, 0)
     roles = jnp.where(active, chosen & 3, 0)
     giver = ~_any(active & ((chosen & 8) == 0), 1)
-    present = (lanes < 5) & (candidate < 25) & (rank >= height)
+    count = jax.lax.population_count(domain.astype(jnp.int32))
+    present = (lanes < 5) & (lanes < count) & (rank >= height)
     save = (saved[row] & _bit(identity)) != 0
 
     # A saved focus cannot depend on any fresh response.
@@ -263,37 +266,20 @@ def _restore(routes, rejected):
         proposed=routes.proposed & ~stage)
 
 
-def _response(facts, row, encoded, required, used):
-    """Find ordinary and Prompt evidence for the same original position.
-
-    Args:
-        facts: Frozen evidence for every current card.
-        row: Original game and observer.
-        encoded: Physical positions plus one, or zero for no supplier.
-        required: Identity needed at the current rank.
-        used: Slots consumed by previous ranks.
-
-    Returns:
-        Candidate position bits, source identities and unused ordinary choices.
-    """
-    # The giver keeps its own support. The recipient uses the candidate
-    # domain, and other owners are limited to the conditioned source.
-    slot = jnp.maximum(encoded.astype(jnp.int32) - 1, 0)
-    bit = jnp.where(encoded != 0, _bit(slot), 0)
-    actual = facts.conditioned_sources[row, slot]
-    owner = facts.owners[row, slot]
-    other = jnp.where(owner == facts.target[row], facts.conditioned[row, slot], actual)
-    restored = jnp.where(owner == facts.giver[row], facts.support[row, slot], other)
-    available = ((restored & required) != 0) & ((used & bit) == 0)
-    return bit, actual, jnp.where(available, bit, 0)
+def _response(encoded, used):
+    """Retain an original response only if the prefix has not spent it."""
+    # Each supplier already voted with the correct owner-specific mask.
+    position = (encoded & 31).astype(jnp.int32)
+    slot = jnp.maximum(position - 1, 0)
+    bit = jnp.where(position != 0, _bit(slot), 0)
+    available = ((encoded & 32) != 0) & ((used & bit) == 0)
+    return bit, slot, jnp.where(available, bit, 0)
 
 
-def _ordinary(facts, row, window, required, role, progress):
+def _ordinary(window, required, role, progress):
     """Consume the first matching ordinary supplier without a Prompt prefix.
 
     Args:
-        facts: Frozen evidence for all possible suppliers.
-        row: Physical game and current observer.
         window: Ordered original attempts at this rank.
         required: Current rank requirement.
         role: Ordinary or blind stage roles.
@@ -303,11 +289,11 @@ def _ordinary(facts, row, window, required, role, progress):
         Progress including the same first original and ordinary failure flag.
     """
     # No harmless attempt can consume a card or advance a rank here.
-    # Inspect all five candidates together and choose the first eligible one.
-    attempts = jnp.arange(8)
-    shifts = (6 * jnp.minimum(attempts, 4)).astype(jnp.uint32)
+    # Inspect the four candidates together and choose the first eligible one.
+    attempts = jnp.arange(4)
+    shifts = (6 * attempts).astype(jnp.uint32)
     encoded = (window[:, None] >> shifts[None, :]) & 63
-    _, _, eligible = _response(facts, row, encoded, required[:, None], progress.used[:, None])
+    _, _, eligible = _response(encoded, progress.used[:, None])
     first = jnp.min(jnp.where(eligible != 0, attempts[None, :], 8), 1)
     chosen = union(jnp.where(first[:, None] == attempts[None, :], eligible, 0), 1)
     safe = progress.safe & ((role != 1) | (chosen != 0))
@@ -340,7 +326,7 @@ def _rank(facts, row, routes, outside, guaranteed, stage, progress):
         _any(prompt, 0),
         lambda: _ordered(facts, row, routes, outside, guaranteed, stage, progress,
                          role, required, window),
-        lambda: _ordinary(facts, row, window, required, role, progress))
+        lambda: _ordinary(window, required, role, progress))
 
 
 def _ordered(facts, row, routes, outside, guaranteed, stage, progress, role, required, window):
@@ -354,7 +340,8 @@ def _ordered(facts, row, routes, outside, guaranteed, stage, progress, role, req
     here = jnp.arange(4) == stage
     for index, prior in enumerate(progress.waits):
         encoded = (window >> jnp.uint32(index * 6)) & 63
-        bit, actual, eligible = _response(facts, row, encoded, required, progress.used)
+        bit, slot, eligible = _response(encoded, progress.used)
+        actual = facts.conditioned_sources[row, slot]
         ordinary = jnp.where(ordinary == 0, eligible, ordinary)
 
         # Every harmless earlier attempt consumes its own physical original.
@@ -419,7 +406,7 @@ def _consume(facts, row, routes):
     initial = _Progress(jnp.zeros((8,), jnp.uint32),
                         jnp.full((8,), facts.dead[row], jnp.uint32),
                         jnp.ones((8,), jnp.bool_), jnp.zeros((8, 4), jnp.bool_),
-                        (jnp.zeros((8, 4), jnp.uint32),) * 5)
+                        (jnp.zeros((8, 4), jnp.uint32),) * 4)
 
     def advance(stage, current):
         """Check this rank before making it available to a later stage."""
@@ -437,23 +424,10 @@ def _consume(facts, row, routes):
 
 def _promises(facts, row, routes, flags):
     """Read each original response once to find recipient-owned promises."""
-    # A missing attempt is padding. A live one must refer to an older card
-    # already protected by the recipient for the whole promise to count.
-    found = jnp.zeros_like(flags, jnp.bool_)
-    outside = found
-    ordinary = found
-    for attempt in range(5):
-        label = (routes.windows >> jnp.uint32(attempt * 6)) & 63
-        place = label.astype(jnp.int32)
-        position = jnp.maximum(place - 1, 0)
-        present = (label != 0) & (place != 0)
-        known = facts.gotten[row, position] & (position != facts.focus[row])
-        target = facts.owners[row, position] == facts.target[row]
-        active = facts.roles[row, position, 2] & facts.playable[row]
-        named = ~facts.conditions[row, position] & ((active & routes.masks) != 0)
-        found |= present
-        outside |= present & ~(known & target)
-        ordinary |= present & ~named
+    # These original votes depend only on the chosen ordered window.
+    found = (routes.windows & jnp.uint32(0xFFFFFF)) != 0
+    outside = (routes.windows & jnp.uint32(1 << 24)) != 0
+    ordinary = (routes.windows & jnp.uint32(1 << 25)) != 0
 
     # Only an unconditional Prompt or a reused Finesse reserves an identity.
     role = flags & 3
@@ -541,19 +515,14 @@ def _established(facts, row, masks, flags, windows):
     """Restore stable supplier IDs while checking final Save displacement."""
     # Each current position is unique throughout this clue. Store its
     # stable card ID only at publication, before any real card can move.
-    matched = jnp.zeros_like(flags, jnp.bool_)
+    matched = (windows & jnp.uint32(1 << 26)) != 0
     originals = jnp.zeros_like(windows)
-    for slot in range(5):
-        name = (windows >> jnp.uint32(slot * 6)) & 63
+    for slot in range(4):
+        name = (windows >> jnp.uint32(slot * 6)) & 31
         position = name.astype(jnp.int32)
         index = row, jnp.maximum(position - 1, 0)
         encoded = jnp.where(position > 0, facts.cards[index] + 1, 0)
         originals |= encoded.astype(jnp.uint32) << jnp.uint32(slot * 6)
-        known = identity_witness.witnessed(
-            facts.conditioned[index], jnp.bool_(False), facts.dead[row],
-            facts.useful_copy_guaranteed[index])
-        eligible = (facts.owners[index] != facts.target[row]) | ((known & masks) != 0)
-        matched |= (name != 0) & (position != 0) & eligible & ~facts.conditions[index]
 
     # Missing stages carry no obligations. All remaining stages need a Play.
     ordinary = ((flags & 3) == 1) & ((flags & 16) != 0) & matched
@@ -577,22 +546,21 @@ def _final_answers(lanes, bits, status, unsafe):
     return lanes, mask(approved), unsafe, mask(completed), mask(unresolved), mask(established)
 
 
-def _kernel(facts, identities, saved, votes, active, *outputs):
+def _kernel(facts, saved, votes, active, *outputs):
     """Skip all original admission work for an inactive question.
 
     Args:
         facts: Frozen observer inputs.
-        identities: Original ascending focus alternatives.
         saved: Independent Save masks.
         votes: Original proposals.
         active: Optional game mask with one flag per current question.
         *outputs: Status, ordered stages, candidates and wait words.
     """
     # Public component calls still expose every original alternative.
-    if active is None:
-        return _resolve(facts, identities, saved, votes, *outputs)
     row = pl.program_id(0)
-    columns = identities.shape[0] // active.shape[0]
+    if active is None:
+        return _resolve(row, facts, saved, votes, *outputs)
+    columns = facts.domain.shape[0] // active.shape[0]
     enabled = active[row // columns]
     if columns == 1:
         enabled &= facts.domain[row] != 0
@@ -605,16 +573,16 @@ def _kernel(facts, identities, saved, votes, active, *outputs):
         for output in outputs[1:]:
             output[index] = jnp.zeros((8, 4), jnp.uint32)
 
-    jax.lax.cond(enabled, lambda: _resolve(facts, identities, saved, votes, *outputs),
+    jax.lax.cond(enabled, lambda: _resolve(row, facts, saved, votes, *outputs),
                  unused)
 
 
-def _resolve(facts, identities, saved, votes, status, masks, stages, cards, *waits):
+def _resolve(row, facts, saved, votes, status, masks, stages, cards, *waits):
     """Admit all original response windows under one observer program.
 
     Args:
+        row: Current observer row selected by the calling program.
         facts: Original connection evidence.
-        identities: Selected original focus identities.
         saved: Independently available Save masks.
         votes: Packed ordinary and proposed supplier windows.
         status: Output lane permissions and pending links.
@@ -625,8 +593,7 @@ def _resolve(facts, identities, saved, votes, status, masks, stages, cards, *wai
     """
     # First restore unavailable proposals. Earlier independent qualifications
     # never let a rejected blind response survive its actual safety test.
-    row = pl.program_id(0)
-    routes = _routes(facts, row, identities, saved, votes)
+    routes = _routes(facts, row, saved, votes)
     slot = facts.focus[row].astype(jnp.int32)
     focus = jnp.where(facts.cards[row, slot] >= 0, slot, -1)
     routes, delayed = _fallback(routes, focus)
@@ -658,6 +625,7 @@ def _resolve(facts, identities, saved, votes, status, masks, stages, cards, *wai
         summary, delayed, routes.masks, flags, routes.windows, progress.waits)
     established, windows = _established(facts, row, required, flags, windows)
     summary |= established.astype(jnp.uint32) << jnp.uint32(11)
+    summary |= _column(routes.old, 0) & jnp.uint32(0x7E0000)
 
     # Output register padding has unique private positions, never aliases.
     index = row, jnp.arange(8)[:, None], jnp.arange(4)[None, :]
@@ -669,31 +637,32 @@ def _resolve(facts, identities, saved, votes, status, masks, stages, cards, *wai
         output[index] = value
 
 
-def admit(facts, identities, saved, votes, refined, active=None):
+def admit(facts, saved, votes, active=None):
     """Apply original safety, then reuse the ordinary qualification producer.
 
     Args:
         facts: Existing immutable observer inputs.
-        identities: Original ascending selected identities.
         saved: Existing Save masks.
         votes: Clued and blind flags plus ordered candidate windows.
-        refined: New ordinary permission flags from those same windows.
         active: Optional game mask for training questions.
 
     Returns:
         The existing final routes and all permission summaries.
     """
     # All original cards keep the same position through admission.
-    rows = identities.shape[0]
+    rows = facts.domain.shape[0]
     summary = jax.ShapeDtypeStruct((rows, 8), jnp.uint32)
     stage = jax.ShapeDtypeStruct((rows, 8, 4), jnp.uint32)
-    run = pl.pallas_call(
-        _kernel, out_shape=(summary,) + (stage,) * 8,
+    run = pallas_backend.call(
+        _kernel, out_shape=(summary,) + (stage,) * 7,
         grid=(rows,), name="hsm_route_admission",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
-    outputs = run(facts, identities, saved, votes, active)
+    outputs = run(facts, saved, votes, active)
     status, masks, flags, windows, *waiting = (value[:, :5] for value in outputs)
-    identity = jnp.minimum(identities, 24).astype(jnp.int8)
+    # The canonical ledger includes one unused fifth wait for each rank.
+    waiting.append(jnp.zeros_like(waiting[0]))
+    identity = (status >> 18).astype(jnp.int8)
+    refined = (status & jnp.uint32(1 << 17)) != 0
     bits = jnp.uint32(1) << identity.astype(jnp.uint32)
     unsafe = provenance.union(jnp.where((status & 16) != 0, bits, 0), 1)
     order = jnp.arange(5, dtype=jnp.uint32)

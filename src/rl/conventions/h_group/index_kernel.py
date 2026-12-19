@@ -7,6 +7,7 @@ import jax
 from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import matching_kernel, prompt_waits, record_geometry, record_program
 from . import provenance, storage
 
@@ -299,23 +300,22 @@ def _unused(result, target):
         pl.store(result.waits, (*target, slots), jnp.zeros(32, jnp.uint32), mask=slots < 20)
 
 
-def _kernel(data, result, group=None):
+def _kernel(data, result, position=None):
     """Dispatch each warp according to its original clue ordinal."""
     # Only the prefix with real records needs interpretation.
-    column, game = pl.program_id(1), pl.program_id(2)
-    if group is None:
-        group = pl.program_id(0)
+    if position is None:
+        position = pl.program_id(2), pl.program_id(1), pl.program_id(0)
+    game, _, group = position
     jax.lax.cond(group < data.lengths[game],
-                 lambda: _live(data, result, group),
-                 lambda: _unused(result, (game, column, group)))
+                 lambda: _live(data, result, position),
+                 lambda: _unused(result, position))
 
 
-def _live(data, result, group):
+def _live(data, result, target):
     """Read one observer's original group and map every stable card once."""
     # Dispatch the complete observer and original clue axes in parallel.
-    column, game = pl.program_id(1), pl.program_id(2)
+    game, column, group = target
     row = game, data.seats[game, column], group
-    target = game, column, group
     focus = data.focus[row].astype(jnp.int32)
     safe = jnp.maximum(focus, 0)
     place = data.lookup[game, safe].astype(jnp.int32)
@@ -442,18 +442,17 @@ def _moved(ledger, result):
     return result._replace(focus_position=current.astype(jnp.int8))
 
 
-def _preview(previous, ledger, result, group):
+def _preview(previous, ledger, result, target):
     """Update only permission masks changed by the proposed silence.
 
     Args:
         previous: Original public geometry, valid even when a donor failed.
         ledger: Clue history after the hypothetical cursor or survival change.
         result: Aliased record index receiving the updated group.
-        group: Ordinal of the affected clue.
+        target: Game, observer and affected clue positions.
     """
     # No original moved during a hypothetical pass. The candidate flags,
     # historical proofs, public identity and focus all stay unchanged.
-    target = pl.program_id(2), pl.program_id(1), group
     stage = jnp.minimum(jnp.arange(32), 19)
     index = (*target, stage // 4, stage % 4)
     flags = previous.routes.words[index]
@@ -499,10 +498,11 @@ def _refresh(previous, ledger, changed, result, *, preview):
         # cards and progress could not have acquired a different meaning.
         bit = remaining & (jnp.uint32(0) - remaining)
         slot = jax.lax.population_count((bit - jnp.uint32(1)).astype(jnp.int32))
+        target = game, observer, start + slot
         if preview:
-            _preview(previous, ledger, result, start + slot)
+            _preview(previous, ledger, result, target)
         else:
-            _kernel(ledger, result, start + slot)
+            _kernel(ledger, result, target)
         return remaining ^ bit
 
     count = jax.lax.population_count(pending.astype(jnp.int32))
@@ -526,7 +526,7 @@ def _index(ledger, shape, output, history, changes):
     # change the observers identified by the prospective response test.
     options = {"triton": {"num_warps": 1, "num_stages": 1}}
     if history is None or history.indexed is None:
-        run = pl.pallas_call(_kernel, out_shape=(output,), grid=shape[::-1],
+        run = pallas_backend.call(_kernel, out_shape=(output,), grid=shape[::-1],
                              compiler_params=options, name="hsm_index_originals")
         return run(ledger)[0]
 
@@ -534,7 +534,7 @@ def _index(ledger, shape, output, history, changes):
     aliases = {i: i for i in range(len(jax.tree.leaves(output)))}
     grid = 2, shape[1], shape[0]
     refresh = partial(_refresh, preview=changes is not None)
-    run = pl.pallas_call(refresh, out_shape=(output,), grid=grid,
+    run = pallas_backend.call(refresh, out_shape=(output,), grid=grid,
                          compiler_params=options, input_output_aliases=aliases,
                          name="hsm_index_changed")
     result = run(history.indexed, ledger, changed)[0]

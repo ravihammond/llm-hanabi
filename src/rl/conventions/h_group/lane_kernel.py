@@ -10,6 +10,7 @@ from jax import custom_batching
 from jax.experimental import pallas as pl
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import duplicates, prompt_waits, support_lanes, support_rules
 
 _BLOCK = 32
@@ -394,7 +395,7 @@ def _launch(data):
     batch, lanes, _ = data.words.shape
     shape = (jax.ShapeDtypeStruct(data.words.shape, jnp.uint32),
              jax.ShapeDtypeStruct((batch, lanes), jnp.uint32))
-    launch = pl.pallas_call(
+    launch = pallas_backend.call(
         _kernel, out_shape=shape, grid=(pl.cdiv(batch, _BLOCK), lanes),
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}},
         name="hsm_close_lanes")

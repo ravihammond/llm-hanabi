@@ -8,6 +8,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import card_rules, clue_hand_kernel, discard_rules, hsm_types, receiver_decisions
 from .matching_kernel import union
 
@@ -143,7 +144,7 @@ def selected(state, authority, action, legal):
     batch = action.size
     outputs = tuple(jax.ShapeDtypeStruct(shape, jnp.uint32)
                     for shape in ((batch, 4), (batch,), (batch, 5)))
-    compute = pl.pallas_call(
+    compute = pallas_backend.call(
         _kernel, grid=(5, batch), out_shape=outputs, name="hsm_selected_cards",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     plays, discards, phase = compute(

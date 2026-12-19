@@ -5,6 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import action_diagnostics, authority, card_rules, clue_rules, discard_rules, hsm_types, prospective
 from . import preview_history, storage, work_counts, workers
 
@@ -358,15 +359,16 @@ def _assign_alternatives(pending):
         position = starts[row] + jax.lax.cumsum(question.astype(jnp.int32), axis=0) - 1
         use = question & (position < ends[row])
         pl.store(chosen, (row, column), use, mask=valid)
-        # Masked lanes must never share the preceding question's destination.
-        position = jnp.where(use, position, batch)
-        pl.store(source, (position,), jnp.full_like(column, row), mask=use)
-        pl.store(code, (position,), column, mask=use)
+        # Masked writes in the CPU interpreter can restore a previous
+        # value. Give each unused lane its own out-of-range address.
+        destination = jnp.where(use, position, batch + column)
+        pl.store(source, (destination,), jnp.full_like(column, row), mask=use)
+        pl.store(code, (destination,), column, mask=use)
 
     rows = jax.ShapeDtypeStruct((batch,), jnp.int32)
     choices = jax.ShapeDtypeStruct(pending.shape, pending.dtype)
-    prefix = pl.pallas_call(allocate, out_shape=(rows, rows), grid=(1,), name="hsm_offsets")
-    write = pl.pallas_call(
+    prefix = pallas_backend.call(allocate, out_shape=(rows, rows), grid=(1,), name="hsm_offsets")
+    write = pallas_backend.call(
         publish, out_shape=(choices, rows, rows), grid=(batch,), name="hsm_alternatives",
         compiler_params={"triton": {"num_warps": 1, "num_stages": 1}})
     starts, ends = prefix(pending.sum(-1, dtype=jnp.int32))
@@ -425,6 +427,11 @@ def _gather_actors(actor, games):
     ordinary = context._replace(self_support=None, self_dependencies=None, self_sources=None)
     bank = actor.state.clues
     shared = storage.packed(bank)
+    direct = shared and context.concealed is not None
+    if direct:
+        # The fused actor reads physical inputs and SELF rounds by the
+        # original game address rather than duplicating them per question.
+        ordinary = ordinary._replace(inputs=None)
     if shared:
         # Only the question changes. Read the ledger and geometry in place.
         ordinary = ordinary._replace(geometry=None)
@@ -434,6 +441,12 @@ def _gather_actors(actor, games):
         history = storage.History(bank.count[games], games.astype(jnp.int32), bank)
         queued = queued._replace(state=queued.state.replace(clues=history),
                                  prepared=queued.prepared._replace(geometry=context.geometry))
+
+    if direct:
+        context = queued.prepared._replace(
+            inputs=context.inputs, self_support=context.self_support,
+            self_dependencies=context.self_dependencies, self_sources=None)
+        return queued._replace(prepared=context)
 
     def select_stage(values):
         """Keep every original deduction stage for each selected game."""

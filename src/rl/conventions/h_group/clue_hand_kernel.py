@@ -8,9 +8,10 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
+from . import pallas_backend
 from . import authority as public_authority
-from . import card_rules, connection_rules, duplicates, identity_witness, pending_kernel
-from . import prompt_waits, provenance, receiver_decisions, touch_kernel
+from . import duplicates, identity_witness, pending_kernel, receiver_decisions, touch_kernel
+from . import card_rules, connection_rules, prompt_waits, provenance
 from .matching_kernel import union
 
 
@@ -162,8 +163,7 @@ def _history(original, clue, conditioned, authority):
     hidden = None
     if original.observer_ids.shape[1] > 1:
         _, hidden = preview_history.giver_evidence(original, clue.giver)
-    playable = card_rules.playable_mask(authority)
-    return original.dependencies, hidden, conditioned.simplified, playable
+    return original.dependencies, hidden, conditioned.simplified, card_rules.playable_mask(authority)
 
 
 def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
@@ -285,7 +285,7 @@ def prepare(state, authority, clue, conditioned, observers, dead, remaining, ori
     if history is not None:
         shapes += (jax.ShapeDtypeStruct((batch, columns, 20), jnp.uint32),
                    jax.ShapeDtypeStruct((batch, columns, 20, 2), jnp.uint32))
-    compute = pl.pallas_call(
+    compute = pallas_backend.call(
         _kernel, out_shape=shapes,
         grid=(columns, batch), name="hsm_clue_hands",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))

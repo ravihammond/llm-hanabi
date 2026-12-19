@@ -97,6 +97,23 @@ def acting_players(authority):
     return roster, roster * games.size + games
 
 
+def _read_boundary(state, observations):
+    """Order the observation producer before the packed training read.
+
+    Args:
+        state: Physical state with an optional packed tracker.
+        observations: Observations computed by this environment step.
+
+    Returns:
+        Unchanged values paired at the same compilation boundary.
+    """
+    # Only the packed training path has a ledger to read at this point.
+    if hasattr(state, "carry"):
+        carry, observations = jax.lax.optimization_barrier((state.carry, observations))
+        state = state.replace(carry=carry)
+    return state, observations
+
+
 def step_environment(
     env,
     runtime,
@@ -147,6 +164,8 @@ def step_environment(
         after = normalize_authority(after)
         roster, rows = acting if acting is not None else acting_players(before)
         selected = actions[rows].astype(jnp.int32)
+        # Finish producing the physical boundary before reading the clue ledger.
+        state, observations = _read_boundary(state, observations)
         next_state, update = state.advance(
             runtime,
             after,

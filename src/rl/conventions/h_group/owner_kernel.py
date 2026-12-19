@@ -1,6 +1,7 @@
 """Project all compatible original readings in one GPU program per owner."""
 
 from functools import partial
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import jax
@@ -8,7 +9,8 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 
-from . import duplicates, hsm_types, owner_stage, projection_gate, record_geometry, round_kernel
+from . import pallas_backend
+from . import duplicates, hsm_types, owner_stage, record_geometry, round_kernel
 from .matching_kernel import union
 
 
@@ -22,7 +24,7 @@ class _Frame(NamedTuple):
     owned: jax.Array
     hidden: jax.Array
     ground: jax.Array
-    original: jax.Array | None
+    original: jax.Array
     dead: jax.Array
     playable: jax.Array
     qualified: tuple
@@ -31,6 +33,7 @@ class _Frame(NamedTuple):
     proof: jax.Array
     closure: object
     slots: jax.Array
+    occupied: jax.Array
     strong: jax.Array
 
 
@@ -287,8 +290,16 @@ def _visit(frame, ledger, queue, row, hand, slot, previous):
     def connected():
         """Run every original restriction when a pin may change another card."""
         # A rejected reading starts again from Grounded support.
+        current = frame
+        if frame.closure is None:
+            # Only a stage or an uncertified pin needs both concealed hands.
+            scope = frame.qualified[0]
+            reader = SimpleNamespace(scope=scope, support=frame.support, observer=queue.observers)
+            levels = round_kernel._capacities(scope, row)
+            closure = round_kernel._closure(reader, row, levels)
+            current = frame._replace(closure=closure, occupied=closure.valid)
         local, possible = owner_stage.close(
-            frame, ledger, row, group.index, group.focus, group.accepted)
+            current, ledger, row, group.index, group.focus, group.accepted)
         pending = jnp.where(possible, group.pending, 0)
         resolved = group._replace(local=local, possible=possible, pending=pending)
         domains = owner_stage.domains(frame, row, resolved, hand.positions[None, :])
@@ -319,7 +330,7 @@ def _proof(frame, ledger, row, key):
     first = frame.bits[row, position, 0]
     second = frame.bits[row, position, 1]
     member = (slots < 20) & (((first & low) | (second & high)) != 0)
-    readers = projection_gate.lookup(frame, row, position)[0][3]
+    readers = _lookup(frame, row, position)[0][3]
     low |= union(jnp.where(member, _half(readers, 0), 0), 0)
     high |= union(jnp.where(member, _half(readers, 1), 0), 0)
 
@@ -347,8 +358,34 @@ def _stages(ledger, group):
 
 def _half(words, index):
     """Select one of the two evidence words already held in registers."""
-    # Select the requested reader word without slicing a register array.
+    # The pinned GPU backend supports this vote on arbitrary register axes.
     return union(jnp.where(jnp.arange(2) == index, words, 0), words.ndim - 1)
+
+
+def _lookup(frame, row, position):
+    """Qualify only the cards requested by this particular supplier test.
+
+    Args:
+        frame: Current owner evidence and immutable source facts.
+        row: Numerical owner position.
+        position: Card slots from the original response or proof program.
+
+    Returns:
+        Permissions for those specific cards and their unconditioned words.
+    """
+    # Ordinary direct foci never consult a supplier qualification at all.
+    if len(frame.qualified) == 2:
+        from . import projection_gate
+        return projection_gate.qualify(frame, row, position)
+
+    def select(field):
+        """Project the existing fallback qualifications into card order."""
+        # Dependencies and masks use the same original coordinate.
+        if field.ndim == 2:
+            return field[row, position]
+        return field[row, position[..., None], jnp.arange(2)]
+
+    return tuple(select(field) for field in frame.qualified), frame.original[row, position]
 
 
 def _qualified(group, stages, evidence, facts):
@@ -417,12 +454,11 @@ def _votes(frame, ledger, row, group, stages, evidence):
     names = ready = jnp.zeros_like(stages.mask)
     last = previous = jnp.full_like(stages.role, -1)
     invalid = covered = jnp.zeros_like(stages.pending)
-
-    # A gap in the window never renumbers a later attempt. Keep passed
-    # attempts too, since they can still cover a visible copy.
-    needed = stages.pending & ((stages.role != 0) | stages.conditional)
-    needed &= _first(group.possible)[:, None]
-    members = union(union(jnp.where(needed, stages.flags & 15, 0), 1), 0)
+    # Only occupied positions can affect current stage votes. A single
+    # survivor after a passed response still uses its original slot.
+    active = stages.pending & ((stages.role != 0) | stages.conditional)
+    active &= _first(group.possible)[:, None]
+    members = union(union(jnp.where(active, stages.flags & 15, 0), 1), 0)
 
     def cast(_, ballots):
         """Vote once for the next original position in every live window."""
@@ -431,7 +467,6 @@ def _votes(frame, ledger, row, group, stages, evidence):
         bit = remaining & (jnp.uint32(0) - remaining)
         attempt = jax.lax.population_count((bit - jnp.uint32(1)).astype(jnp.int32))
         position = ledger.geometry.routes.positions[(*key, attempt)].astype(jnp.int32)
-
         # A Save has no active supplier. Only the five Plays can ask for
         # candidate evidence, and their visible domains have no focus pin.
         slot = frame.slots[row, position]
@@ -441,7 +476,7 @@ def _votes(frame, ledger, row, group, stages, evidence):
             domain = jnp.where(slot == index, words[:, None], domain)
         outer = frame.hidden[row, position] & ~frame.owned[row, position]
         outer &= frame.cards[row, position] != group.focus
-        facts, prior = projection_gate.lookup(frame, row, position)
+        facts, prior = _lookup(frame, row, position)
         original = jnp.where(outer & stages.conditional, prior, domain)
         member = (stages.flags & bit) != 0
         matches = member & ((original & stages.mask) != 0)
@@ -948,8 +983,8 @@ def _initial(frame, ledger, queue, row, hand, side):
         slot = jax.lax.population_count((lowest - jnp.uint32(1)).astype(jnp.int32))
         word = upper.astype(jnp.int32)
         key = queue.games[row], queue.observers[row], word * 32 + slot
-        supplied = (reserve[row, word] & lowest) != 0
-        touched = (touch[row, word] & lowest) != 0
+        supplied = (jnp.where(upper, reserve[row, 1], reserve[row, 0]) & lowest) != 0
+        touched = (jnp.where(upper, touch[row, 1], touch[row, 0]) & lowest) != 0
         proof = jax.lax.cond(supplied, partial(_reserved, frame, ledger, row, key),
                              lambda prior: prior, proof)
         added, _, allow = _sides(ledger, hand, key, jnp.uint32(0))
@@ -1144,10 +1179,11 @@ def project(bank, geometry, owners, initial, keep, counts, feasible):
     # The original seats already determine both halves of the adjustable
     # hand. Apply the same inverse used by all four chronological rounds.
     slots = round_kernel._Slots(scope)[:, jnp.arange(20)]
+    occupied = None if closure is None else closure.valid
     frame = _Frame(owners.targets, owners.support, scope.cards, scope.bits, scope.owned,
                    scope.hidden, scope.ground, owners.original, scope.dead,
                    scope.playable, owners.qualified, scope.raw, scope.original_dependencies,
-                   owners.proof, closure, slots, scope.strong)
+                   owners.proof, closure, slots, occupied, scope.strong)
     ledger = _Ledger(bank.focus_card_ids, bank.accepted, bank.interpreted,
                      bank.belief_retired, bank.play_routes.record_ids, bank.save_routes,
                      geometry, bank.touched_card_ids,
@@ -1164,7 +1200,7 @@ def project(bank, geometry, owners, initial, keep, counts, feasible):
     field = shape(4)
     outputs = (shape(4, 6), shape(4, 3), field, shape(), shape(25, 2),
                field, shape(4, 4), field, field, field) + (field,) * 6
-    kernel = pl.pallas_call(
+    kernel = pallas_backend.call(
         _kernel, out_shape=outputs, grid=(counts.size,), name="hsm_owner_roles",
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
     (roles, ready, conditions, word, proof, domains, meanings, beliefs,

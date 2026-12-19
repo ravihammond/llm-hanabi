@@ -4,16 +4,11 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
+from . import pallas_backend
+
 # Grouping short fields reduces the number of arrays returned by a GPU turn.
 # Larger ledger fields are already contiguous and need no extra copying.
 _MAX_FIELD_BYTES_PER_GAME = 2048
-
-
-def _use_program(field):
-    """Keep CPU calls and small repairs on their ordinary array operations."""
-    # Traced training fields arrive with a full game axis on the GPU.
-    return (field.shape[0] > 128 and isinstance(field, jax.core.Tracer)
-            and jax.default_backend() == "gpu")
 
 
 def _write_fields(groups):
@@ -30,7 +25,7 @@ def _write_fields(groups):
     # Outside the full synchronized game, XLA can join tiny blocks on its own.
     batch = groups[0][0].shape[0]
     indices = [i for i, group in enumerate(groups) if len(group) > 1]
-    if not indices or not _use_program(groups[0][0]):
+    if batch < 128 or not indices or not isinstance(groups[0][0], jax.core.Tracer):
         return tuple(jnp.concatenate(fields, 1) if len(fields) > 1 else fields[0]
                      for fields in groups)
 
@@ -54,7 +49,7 @@ def _write_fields(groups):
                 pl.store(block, (game, start + columns), values, mask=used)
                 start += width
 
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         kernel, out_shape=outputs, grid=(batch,), name="hsm_write_fields",
         compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     blocks = dict(zip(indices, run(rows), strict=True))
@@ -75,7 +70,7 @@ def _read_fields(blocks, layout):
 
     # Host inspection and short repair batches retain their ordinary slices.
     batch = blocks[0].shape[0]
-    if not _use_program(blocks[0]):
+    if batch < 128 or not isinstance(blocks[0], jax.core.Tracer):
         return [blocks[i] if blocks[i].shape == shape else
                 blocks[i][:, start:stop].reshape(shape)
                 for i, start, stop, shape in layout]
@@ -102,7 +97,7 @@ def _read_fields(blocks, layout):
             values = pl.load(inputs[i], (game, start + columns), mask=used)
             pl.store(field, (game, columns), values, mask=used)
 
-    run = pl.pallas_call(
+    run = pallas_backend.call(
         kernel, out_shape=outputs, grid=(batch,), name="hsm_read_fields",
         compiler_params={"triton": {"num_warps": 2, "num_stages": 1}})
     leaves = dict(zip(indices, run(rows), strict=True))

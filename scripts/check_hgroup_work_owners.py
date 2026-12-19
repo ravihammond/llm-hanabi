@@ -34,21 +34,38 @@ OWNERS = {
     "witness_kernel._kernel": {"witness_kernel._evaluate": 1},
     "witness_kernel._evaluate": {"witness_kernel.evaluate_actor": 1},
     "witness_kernel.evaluate_actor": {"conditioning._condition_actor": 1},
-    "conditioning._actor_stages": {"conditioning._condition_actor": 1},
     "conditioning._match_actor": {
-        "conditioning._actor_stages": 1,
+        "conditioning._condition_actor": 1,
         "conditioning._condition_context": 1,
     },
     "conditioning._actor_pair_words": {
-        "conditioning._actor_stages": 1,
+        "conditioning._condition_actor": 1,
         "conditioning._actor_literal_pair": 1,
     },
-    "semantic_kernel._match": {"semantic_kernel._kernel": 1},
+    "semantic_kernel._match": {"semantic_kernel.publish": 1},
+    "semantic_kernel.publish": {"semantic_kernel._kernel": 1, "round_kernel._match": 1},
+    "round_kernel._match": {"round_kernel._kernel": 1},
+    "round_kernel._kernel": {
+        "round_kernel._question": 1,
+        "round_kernel._execute": 1,
+        "witness_kernel._evaluate": 1,
+    },
+    "round_kernel._question": {"round_kernel._execute": 1},
+    "round_kernel._execute": {
+        "round_kernel.advance": 2,
+        "round_kernel.condition": 2,
+        "round_kernel.evaluate_actor": 1,
+    },
+    "round_kernel.advance": {"knowledge._deduction_rounds": 1},
+    "round_kernel.condition": {"conditioning._condition_stages": 1},
+    "round_kernel.evaluate_actor": {"conditioning._replay_stages": 1},
     "semantic_kernel._kernel": {"semantic_kernel._run": 1},
     "semantic_kernel._run": {"semantic_kernel.apply": 2, "semantic_kernel.condition": 2},
     "semantic_kernel.apply": {"knowledge._semantic_jobs": 1},
     "semantic_kernel.condition": {"conditioning._match_final": 1},
-    "matching.required": {"knowledge._cohort_scope": 1},
+    "matching.required": {"knowledge._cohort_scope": 1, "matching_kernel._cohort_kernel": 1},
+    "matching_kernel._cohort_kernel": {"matching_kernel.cohorts": 1},
+    "matching_kernel.cohorts": {"knowledge._cohort_jobs": 1},
     "literal._solve_frames": {
         "literal.prepare": 1,
         "literal.prepare_observers": 1,
@@ -100,9 +117,30 @@ OWNERS = {
 # Keep the complete calls tied to their owner so an unchanged sibling cannot
 # conceal a larger queue in another function.
 GEOMETRY = {
+    ("pallas_backend.py", "call"): (
+        'return pl.pallas_call(*args, interpret=jax.default_backend() == "cpu", **kwargs)',
+    ),
+    ("matching_kernel.py", "cohorts"): (
+        "prefix = context.support.shape[:-1]",
+        "pallas_backend.call(_cohort_kernel, out_shape=(word, word, proof, flag), "
+        "grid=(5, 5, prefix[0]), name='hsm_unit_cohorts', "
+        "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
+    ("knowledge.py", "_cohort_jobs"): (
+        """if workers.parallel_tiles() and context.support.shape[1:] == (5, 5, 20):
+    from . import matching_kernel
+    return matching_kernel.cohorts(context)""",
+    ),
+    ("round_kernel.py", "_execute"): (
+        "count = reader.game.shape[0]",
+        "match = prior is not None or (imports is not None and imports.frozen is not None)",
+        "pallas_backend.call(_question if match and active is not None else _kernel, "
+        "out_shape=output, grid=(count,), name=name, "
+        "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
     ("witness_kernel.py", "evaluate_actor"): (
         "count = queue.owners.shape[0]",
-        "pl.pallas_call(_evaluate, out_shape=output, grid=(count,), "
+        "pallas_backend.call(_evaluate, out_shape=output, grid=(count,), "
         "name='hsm_actor_witness', "
         "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
     ),
@@ -115,14 +153,23 @@ GEOMETRY = {
     ("conditioning.py", "_condition_actor"): (
         """if original.concealed is not None and isinstance(state.clues, storage.History):
     from . import witness_kernel
-    queue = _actor_queue(state, original, original.inputs, clue)
+    games = jnp.arange(clue.target.shape[0])[:, None]
+    queue = ScopeQueue(games, jnp.zeros_like(games), original.observer_ids,
+                       clue.target[:, None], original.inputs, None, None)
     support, feasible, simplified, pair = witness_kernel.evaluate_actor(state, original, clue, queue)
 else:
-    queue, support, feasible, simplified, pair = _actor_stages(state, authority, clue, original)""",
+    pair, literal_feasible, ledger = _actor_pair_words(state, authority, clue, original)
+    queue = _compact_actor_queue(state, clue, original, pair, ledger)
+    imports = _foreign_imports(queue, original.inputs)
+    words, proof, _, simplified = _replay_stages(
+        original, queue, state.clues, imports, support_only=True, active=clue.active)
+    words, _, feasible = _match_actor(original, queue, words, proof, imports)
+    support, feasible, simplified = _actor_owner_output(
+        state, original, queue, words, feasible & ~simplified, literal_feasible)""",
     ),
     ("literal_kernel.py", "prepare"): (
         "pairs, _ = literal._pair_geometry(5)",
-        "pl.pallas_call(_kernel, out_shape=outputs, grid=(15, batch), "
+        "pallas_backend.call(_kernel, out_shape=outputs, grid=(15, batch), "
         "name='hsm_literal_pairs', compiler_params=plgpu.TritonCompilerParams("
         "num_warps=1, num_stages=1))",
     ),
@@ -135,7 +182,7 @@ else:
     ("semantic_kernel.py", "_run"): (
         "columns = data.observers.size",
         "fanout = 4 if data.frozen is None else 8",
-        "pl.pallas_call(_kernel, out_shape=tuple(output), "
+        "pallas_backend.call(_kernel, out_shape=tuple(output), "
         "grid=(columns if own is None else columns * fanout,), "
         "name='hsm_match_self' if own is None else 'hsm_match_foreign', "
         "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",

@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from . import pallas_backend
 from . import record_geometry, storage
 from .matching_kernel import union
 
@@ -56,7 +57,7 @@ def _check(game, seat, focus, accepted, old, routes, words):
 
     def check():
         """Ask only the older clues whose meanings still have support."""
-        # Lanes beyond the original records read a valid placeholder and cannot vote.
+        # The last 36 lanes read a valid placeholder and cannot vote.
         lane = jnp.arange(256)
         group = jnp.minimum(lane // 5, storage.GROUPS - 1)
         key = game, seat, group, lane % 5
@@ -250,7 +251,7 @@ def pending(bank, games, seats, focus, lookup):
     seats = seats.reshape(-1).astype(jnp.int32)
     focus = focus.reshape(-1).astype(jnp.int32)
     words = lookup.reshape((focus.size, -1))
-    call = pl.pallas_call(_kernel, out_shape=jax.ShapeDtypeStruct(focus.shape, jnp.int32),
+    call = pallas_backend.call(_kernel, out_shape=jax.ShapeDtypeStruct(focus.shape, jnp.int32),
                           grid=(focus.size,), name="hsm_finesse_membership",
                           compiler_params={"triton": {"num_warps": 4}})
     result = call(owners, seats, focus, words, bank.accepted, bank.focus_card_ids, bank.play_routes)
