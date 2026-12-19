@@ -429,3 +429,16 @@ all-active mix would allow about 33 extra events.
 1.943 ms on 48 all-active turns. The [idle reader trial](portable/pallasl40nativeidle.csv)
 averaged 1.989 ms over 49 all-active turns. GPU lowering failed for job
 9631896 before a usable run. It retains no score.
+
+## Independent repeats of the deployed calculation and owner projection
+
+The [integrated source repeat](portable/pallasl39replica.csv) measured
+1.806 ms over 20 all-active turns and 1.927 ms across all 57. The first
+draw measured 1.921 ms across 40 and 1.911 ms across 57. The all-active
+plain means were 2.045 and 1.943 ms. Tracked means were 3.852 and 3.864 ms.
+Most of the difference in reported overhead is therefore in the baseline.
+
+The [second observer trial](portable/pallasl40nativetargetrep.csv)
+averaged 1.925 ms over 41 turns and 1.916 ms over all 57, compared with
+1.935 and 1.905 ms on the first draw. Both versions require much larger
+algorithm changes to reach 200 µs.
