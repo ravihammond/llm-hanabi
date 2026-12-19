@@ -320,3 +320,25 @@ This draw passed all checks but cost 2.202 ms with all games active.
 Another [trial](portable/pallasl40carrywitnesses.csv) without the stage
 encoding also passed. That narrows the cause of job 9630366's failure
 without proving it on the same hands.
+
+## How the combined changes held up on fresh games
+
+[Job 9630935](portable/pallasl39ziptwo.csv) repeated job 9630749's source
+on new deals. All 1,024 games finished. Across 31 all-active turns the
+three paired means were 1.946, 1.919 and 1.948 ms, averaging **1.938 ms**.
+The complete run averaged 1.965 ms across 58 turns, 113.96 ms total.
+The original had 50 all-active turns averaging 2.008 ms. Different game
+lengths change which turns contribute. The result needs another 9.69×
+for 200 µs. At the measured mix this would correspond to about 33 extra
+events or 486 visible compiler operations per fully active turn. The
+compiler counts exclude the bodies of the Pallas calls.
+
+[Job 9630940](portable/pallasl39zipoffer.csv) added the discard shortcut.
+It averaged 1.957 ms over 48 all-active turns and 1.919 ms over all 57.
+The [previous approach](portable/pallasl39again.csv) repeated at 1.968 ms
+over 48 all-active turns. Restricting owner reads in that approach gave
+[1.971 ms](portable/pallasl39prior.csv) over 47 all-active turns. Neither
+comparison isolates a gain from the extra shortcut. The alternative
+[decision kernel](portable/pallasl39ruling.csv) reduced the number of
+events after deciding hypothetical clues from 22 to 11 on turn 40, yet
+still averaged 2.107 ms across 50 all-active turns.
