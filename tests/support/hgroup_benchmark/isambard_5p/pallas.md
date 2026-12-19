@@ -58,7 +58,12 @@ matches, clue choices, donor history and owner publication. Its 1,024-game
 shape trace retained 173,883,392 bytes before and after the turn.
 The follow-up uses explicit program coordinates inside nested loops and
 preserves GPU barriers while allowing sequential CPU evaluation. The
-integration job is 9628253. Its GPU result is pending.
+[integration job 9628253](portable/pallasl39checked.csv) matched 54,308
+moves and the 67 public leaves on all 58 turns, including the inactive
+lanes. It added 2.233 ms overall, 2.247 ms across 32 fully active turns
+and 2.691 ms at peak. CPU lowering passed for the packed 1,024-row step.
+This checks the translation of the complete grid. The laptop replay below
+only executes one game at a time.
 
 ## CPU and reference checks
 
@@ -90,3 +95,38 @@ gave 2.173 and 2.231 ms and still needed repairs on 45 of 59 turns.
 [Direct donor writes](portable/pallasl40carryrelay.csv) took 2.261 and
 2.286 ms. Its turn 40 trace added 36 copy events, with copy duration rising
 from 77 to 160 µs. None improved full-width latency.
+
+## How to read the latest results
+
+[Job 9628112](portable/pallasl39cpu.csv) has the lowest fully active mean
+so far, 2.129 ms. Its first game ended on turn 14. The existing baseline
+averaged 2.094 ms across those same turn numbers. On turns 2–40 the two
+means were 2.269 and 2.211 ms. A low mean from a shorter fully active
+period can be misleading. The other [early-stop run](portable/pallasl40dedretire.csv)
+took 2.160 ms overall and 2.209 ms on 42 fully active turns. Its only
+active change was stopping completed foreign deductions early.
+
+Several attempts to remove entire kernels moved their work elsewhere.
+On turn 40, [combining matching with deduction](portable/pallasl40dedmerge-events.csv)
+removed 51 µs of matching, while total SELF and foreign work grew from
+294 to 388 µs. [Combining duplicate detection with owner decisions](portable/pallasl40nativefinal-events.csv)
+removed 65 µs of copy projection and increased owner time from 205 to
+337 µs. [Combined owner planning and publication](portable/pallasl40nativeend-events.csv)
+reduced overall extra events from 351 to 323, yet its turn 40 owner kernel
+took 387 µs. These changes remain experiments. Current trials target the
+decisions that can safely reuse already computed results.
+
+The historical ordinary JAX job 9627790 completed its regular replay,
+timings and independent checks before an extra diagnostic failed on the
+floating-point legal-action mask. Its scheduled timing is retained. There
+is no usable reader census from that job.
+
+## Cost of fallback
+
+Restricting the second projection to eight spare games made the full
+deduction branch run on 24 of 57 turns, including initialization. The
+32-row integration used it on two of 58 turns. The [eight-row trial](portable/pallasl39skip.csv)
+rose to 2.396 ms overall. Keep the complete overflow branch and pursue
+eliminating repeated projection through exact reuse. [Reusing packed
+decision fields](portable/pallasl40carryparent.csv) reached 2.174 ms
+overall and 2.251 ms across 45 fully active turns.
