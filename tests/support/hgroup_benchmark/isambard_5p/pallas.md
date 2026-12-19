@@ -456,3 +456,5 @@ averaged 1.784 ms over 19 all-active turns but 1.926 ms over all 57,
 nearly the same complete cost as the first run. The [parallel votes](portable/pallasl40dedballot.csv)
 and [shared hand calculation](portable/pallasl40deddirect.csv) both matched
 independent replay. Their complete means were 1.934 and 1.991 ms.
+
+The direct-address repeat averaged 1.8073 ms over 23 fully active turns and 1.9269 ms over 57 complete turns. The joint version averaged 1.9312 ms over 45 fully active and 1.9123 ms complete. The frontier scheduler averaged 1.9428 ms over 47 fully active and 1.9129 ms complete. That evidence does not establish a speedup for the new schedule. The rank-slot experiment matched this draw but its initial all-zero header can exceed the valid word shift range. Exclude that encoding from integration.
