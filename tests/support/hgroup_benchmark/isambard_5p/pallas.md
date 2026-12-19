@@ -401,3 +401,14 @@ needs an 8.54× speedup.
 
 The separate singleton projection trial 9631586 failed GPU lowering on a
 mismatch between a Boolean and a 32-bit integer. It has no score.
+
+## Parallel changes to the four deduction rounds
+
+The [new clue calculation](portable/pallasl40dedpairs.csv) uses the five
+physical pairs containing the recipient to answer nine directed hand
+questions. It averaged 1.985 ms across 44 fully active turns and 1.943 ms
+over all 58 turns. [Suppressing unused observer work](portable/pallasl40nativereaders.csv)
+averaged 1.983 ms over 48 fully active turns and 1.936 ms over 57 turns.
+The [ledger](portable/pallasl40carryledger.csv) and [two-plane response](portable/pallasl40carryplanes.csv)
+experiments also matched every game. Both exceeded 1.97 ms on the
+all-active measure. None of these four draws establishes a new lead.
