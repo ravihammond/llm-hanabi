@@ -291,3 +291,14 @@ draw. Job 9630627 differed on support in turn 36, lane 273, and on support
 and Good Touch in turn 40, lane 517. The physical Grounded masks matched.
 The discrepancy is still under investigation. Passing a different draw
 does not establish its cause.
+
+## Combining the physical prior with the shorter deduction schedule
+
+[Job 9630749](portable/pallasl39zip.csv) combines the preceding physical
+bounds, selected reader masks, early settlement of unchanged scopes, and a
+shared projection of visible evidence. The 50 all-active turns averaged
+2.0082 ms added, with 2.0134, 1.9817 and 2.0293 ms in the three pairs.
+All 58 turns averaged 1.9582 ms added and totalled 113.578 ms. The complete
+draw averaged 302 extra events and peaked at 329. All 54,392 live decisions
+and the frozen lanes matched the independent replay. The 200 µs target
+would require another 10.04× speedup at this all-active mean.

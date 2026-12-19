@@ -8,9 +8,9 @@ the corresponding plain call. There is no division by the number of games.
 
 Updated 19 December 2026. **JAX + Pallas is the optimization target.**
 All 1,024 games finished in the leading Pallas run. It took 58 synchronized
-turns and recorded 54,292 live moves. The target metric was **2.042 ms added**
-on average over all 47 turns starting with 1,024 active games.
-The complete run averaged 2.000 ms added per turn, with 0 turns below 1 ms.
+turns and recorded 54,392 live moves. The target metric was **2.008 ms added**
+on average over all 50 turns starting with 1,024 active games.
+The complete run averaged 1.958 ms added per turn, with 0 turns below 1 ms.
 The [Pallas scorecard](pallas.csv) ranks checked runs by fully active latency.
 [Implementation and verification notes](pallas.md) cover CPU execution, GPU
 work and ongoing experiments. Pure JAX and CUDA provide comparison data.
@@ -24,7 +24,7 @@ Differences between jobs also reflect the deals and sampling keys.
 
 | Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
 |---|---:|---:|---:|---:|---:|---:|
-| [Pallas](portable/pallasl39previous.csv) | 9630626 | 1.926 | 3.926 | 2.000 | **2.042** | 2.316 |
+| [Pallas](portable/pallasl39zip.csv) | 9630749 | 1.898 | 3.857 | 1.958 | **2.008** | 2.229 |
 | [Pure JAX](portable/l40portcompletion.csv) | 9600000 | 1.908 | 14.666 | 12.758 | **13.215** | 14.522 |
 | [CUDA](portable/l40nativefocus.csv) | 9598517 | 1.913 | 2.861 | 0.947 | **0.979** | 1.127 |
 
@@ -38,7 +38,7 @@ recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
 
 | Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Pallas | 58 | 47 | 54,292 | 0.111679 | 0.227701 | 0.116022 | 1.980–2.023 |
+| Pallas | 58 | 50 | 54,392 | 0.110107 | 0.223684 | 0.113578 | 1.934–1.975 |
 | Pure JAX | 60 | 48 | 54,293 | 0.114504 | 0.879986 | 0.765482 | 12.692–12.814 |
 | CUDA | 58 | 49 | 54,288 | 0.110982 | 0.165911 | 0.054930 | 0.927–0.966 |
 
@@ -50,7 +50,7 @@ tracker digests agree on all 58 turns. Historical CSVs marked JAX include
 Pallas experiments. Current records distinguish all three backends explicitly.
 
 The [historical results](portable/README.md) detail the changes, failed
-experiments and event budgets. The [Pallas trace](portable/pallasl39previous-events.csv)
+experiments and event budgets. The [Pallas trace](portable/pallasl39zip-events.csv)
 counts each GPU event, including graph launches. Timings come from the unprofiled paired runs.
 The [matched profiles](portable/README.md#measured-events-and-work-inside-jax-kernels)
 include the exact shared JAX implementation and a fresh Pallas repeat.
@@ -546,9 +546,9 @@ the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_h
 
 ## Cost of a training rollout
 
-At the fully active rates above, 128 turns add 0.261 s for JAX + Pallas,
+At the fully active rates above, 128 turns add 0.257 s for JAX + Pallas,
 1.692 s for pure JAX and 0.125 s for CUDA. The 200 µs target allows 0.0256 s and the 1 ms milestone allows 0.128 s.
-The Pallas projection for 9,765,504 batched turns is 5.54 extra hours.
+The Pallas projection for 9,765,504 batched turns is 5.45 extra hours.
 These estimates exclude optimizer work and assume the same policy and turn
 mix. Continuous resets still need a separate training measurement.
 
