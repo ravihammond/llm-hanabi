@@ -536,3 +536,11 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9634059](portable/pallasl40nativesplice.csv) selected prior and revised evidence at the final handoff. On turn 40 a single 33 µs program replaced three donor gathers and a patch that together took 60 µs. The 45 fully active turns averaged 1.782 ms and all 57 averaged 1.769 ms. The 1,024-game path needs an independent repeat. Small batches that split across tiles must keep their original dimensions.
 
 [Job 9634098](portable/pallasl39ranks.csv) tested the [rank-prefix method](algorithms.md#which-readings-can-consume-an-entire-side-card). All 54,330 decisions and their states matched. Its 1.859 ms over 49 active turns and 1.820 ms over the full 58 were slightly slower than the original judge on a different cohort. Leave this variant experimental.
+
+### How often does a reader need a full history?
+
+[Job 9634264](portable/pallasl40carrycandidatepages.csv) counted an average of 50,097 stored observations per turn with all games active. Only 34 were waiting for a response. A reader could still have three waits, so a two-entry queue needs a way to handle overflow. Fully active timing was 1.812 ms over 47 turns and whole-game timing was 1.784 ms over 57.
+
+[Job 9634270](portable/pallasl39directrepeat.csv) repeated direct question rows, with 50 fully active turns averaging 1.816 ms. The mean over all 57 was 1.796 ms. Both runs spent about 1.49 ms in extra device work per complete turn. Different first terminal times account for part of the gap between their fully active figures.
+
+[Job 9634258](portable/pallasl40nativebraid.csv) reduced sparse repairs to three turns. Preparing the version information consumed the savings on this draw. Mean added wall time was 1.796 ms over 42 fully active turns and 1.807 ms over all 57.
