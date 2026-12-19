@@ -93,7 +93,8 @@ def _kernel(inputs, rows, dependencies, retained):
         else:
             # The index already holds both reading masks. Its last word
             # also remembers whether any original supplier survives.
-            meaning = record_geometry._permission(table[game, column, group, 0], 0)
+            packed = table[game, column, group, 0]
+            meaning = record_geometry._permission(packed, 0)
             status = table[game, column, group, 7]
             useful_mask = status & jnp.uint32((1 << 25) - 1)
             alive |= (status >> jnp.uint32(31)) != 0
@@ -101,8 +102,17 @@ def _kernel(inputs, rows, dependencies, retained):
         positive = jnp.where(applies, useful_mask, 0)
         allowed &= jnp.where(applies, meaning, hsm_types.FULL_IDENTITY_MASK)
         active = jnp.where(valid, ids, -2)
-        match, strength, marked, a, b = _read_touches(
-            touches, (game, group), key, allowed, active, focus[key])
+        def collect():
+            """Read only records with a possible positive touch or belief."""
+            # The corresponding stable card must still be held by this game.
+            return _read_touches(touches, (game, group), key, allowed, active, focus[key])
+
+        if table is None:
+            match, strength, marked, a, b = collect()
+        else:
+            touched = (packed >> jnp.uint32(31)) != 0
+            match, strength, marked, a, b = jax.lax.cond(
+                touched, collect, lambda: (zero,) * 5)
         allowed &= jnp.where(match != 0, match, hsm_types.FULL_IDENTITY_MASK)
         useful |= positive | jnp.where(strength != 0, match, 0)
         known = (strength == 2) | ((allowed != 0) & ((allowed & ~positive) == 0))

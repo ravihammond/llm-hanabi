@@ -56,7 +56,7 @@ def game_state(state):
         The underlying JAXMARL game.
     """
     # The state structure is fixed at trace time, including for imagined games.
-    return state.env_state if hasattr(state, "hsm_state") else state
+    return state.env_state if hasattr(type(state), "hsm_state") or hasattr(state, "hsm_state") else state
 
 
 def reset_environment(env, runtime, game_seed_keys):

@@ -294,18 +294,156 @@ def _run(data, imports=None, own=None):
     return _Answer(*run(data, imports, own))
 
 
-def apply(support, proof, inputs, observer_ids, simplified, physical, imports):
-    """Match every ordinary five-player scope in its original reader order."""
-    # Reshape only the leading dimensions. All card rows remain contiguous.
+def _inputs(support, proof, inputs, observer_ids, simplified, physical, imports):
+    """Address each ordinary hand in original game and seat order."""
+    # Both checked and partial preparations share the same hand coordinates.
     state = (support, proof, inputs.ground, inputs.cards, inputs.hidden, inputs.capacity)
     data = _Data(*(x.reshape((-1,) + x.shape[3:]) for x in state),
                  observer_ids.ravel(), simplified.ravel(), physical)
     data = data._replace(cards=inputs.cards[:, 0, 0])
     claims = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[3:]), imports)
+    return data, claims
+
+
+def apply(support, proof, inputs, observer_ids, simplified, physical, imports):
+    """Match every ordinary five-player scope in its original reader order."""
+    # Partial callers must keep both kinds of feasibility until later repair.
+    data, claims = _inputs(support, proof, inputs, observer_ids, simplified, physical, imports)
     result = _run(data, claims, _run(data))
     shape = simplified.shape
     return (result.words.reshape(support.shape), result.proof.reshape(proof.shape),
             result.feasible.reshape(shape) != 0, result.simplified.reshape(shape) != 0)
+
+
+class _Settled(NamedTuple):
+    """Final published scopes before collective useful-copy checks."""
+
+    words: jax.Array
+    proof: jax.Array
+    sources: object
+    feasible: jax.Array
+    simplified: jax.Array
+
+
+def _release(output, data, premises, column, place, reset, invalid):
+    """Restore a changed row and clear every dependent source on withdrawal."""
+    # A previous accepted premise survives only in a physically consistent row.
+    lanes = jnp.arange(32)
+    slots = jnp.minimum(lanes, 19)
+    raw, evidence, _ = premises
+    ground = data.ground[place, slots]
+    withheld = reset | invalid
+    words = jnp.where(reset, ground, raw[column, slots] & ground)
+    words = jnp.where(invalid, 0, words)
+    low = jnp.where(withheld, 0, evidence[column, slots, 0])
+    high = jnp.where(withheld, 0, evidence[column, slots, 1])
+    _write(output, place, slots, lanes < 20, words, low, high)
+
+    @pl.when(withheld)
+    def clear():
+        """Remove identities and the whole evidence packet as a single unit."""
+        # The other rows retain their deposited source through aliased storage.
+        key = place, lanes
+        packet = output.sources
+        mask = lanes < 20
+        blank = jnp.zeros(32, jnp.uint32)
+        pl.store(packet.masks, key, blank, mask=mask)
+        pl.store(packet.established, key, jnp.zeros(32, jnp.bool_), mask=mask)
+        for half in range(2):
+            pl.store(packet.dependencies, (*key, half), blank, mask=mask)
+            pl.store(packet.readers, (*key, half), blank, mask=mask)
+
+
+def _settled(data, premises, claims, own, previous, output):
+    """Finish an owner in place using only changed concealed slots when possible."""
+    # One warp owns each foreign destination. The first warp also copies SELF.
+    del previous
+    row = pl.program_id(0)
+    column, observer, owner, place, diagonal = _reader(data, row, False)
+    physical = data.physical[column // 5]
+    retained = premises[2][column]
+    invalid = ~physical & retained
+    failed = (own.simplified[column] != 0) | data.simplified[place]
+
+    @pl.when(~physical | failed)
+    def restore():
+        """An existing withdrawal or impossible hand needs no further match."""
+        # No new semantic witness can revive an already withdrawn hand.
+        reset = physical & failed
+        _release(output, data, premises, column, place, reset, invalid)
+        output.simplified[place] = reset
+
+    @pl.when(physical & ~failed)
+    def solve():
+        """Read the matched donor and update only hidden physical evidence."""
+        # Visible positions stay unchanged unless the recovery barrier fires.
+        result = _match(data, claims, own, row, column, observer, owner, place, place)
+        slots, valid, words, low, high, _, reset = result
+        output.simplified[place] = reset
+        @pl.when(reset | ~retained)
+        def restore():
+            """Preserve raw evidence for a hand without retained relations."""
+            _release(output, data, premises, column, place, reset, invalid)
+        @pl.when(~reset & retained)
+        def update():
+            """Publish the at most eight changed concealed cards."""
+            _write(output, place, slots, valid, words, low, high)
+
+    @pl.when(row % 4 == 0)
+    def copy_self():
+        """Give the diagonal its own original position in the settled table."""
+        # This donor already completed matching and all withdrawal checks.
+        reset = own.simplified[column] != 0
+        output.simplified[diagonal] = reset
+        @pl.when(reset | ~retained | invalid)
+        def restore():
+            """Use the same recovery rule for donor and recipients."""
+            _release(output, data, premises, column, diagonal, reset, invalid)
+        @pl.when(~reset & retained & physical)
+        def deliver():
+            """Only occupied concealed positions differ from their prior slots."""
+            slots = observer * 4 + jnp.arange(4)
+            _write(output, diagonal, slots, data.hidden[diagonal, slots], own.words[column, slots],
+                   own.proof[column, slots, 0], own.proof[column, slots, 1])
+
+
+def settle(final, inputs, observers, physical, imports, retained):
+    """Match, invalidate and publish all committed evidence at the final barrier.
+
+    Args:
+        final: Four-round outputs in original seat order.
+        inputs: The immutable count premises for each owner.
+        observers: Seats of the observers in this batch.
+        physical: Whether all physical pair frames were possible.
+        imports: Eligible evidence for each foreign hand.
+        retained: Whether an observer has any live original relation.
+
+    Returns:
+        One complete table ready to consume without copying the evidence again.
+    """
+    # Both hands have to meet during the last match. Every unmodified word,
+    # proof and source can then remain in the original destination buffer.
+    support, proof, sources, simplified = final
+    data, claims = _inputs(support, proof, inputs, observers, simplified, physical, imports)
+    shape = simplified.shape
+    rows = simplified.size
+    raw = inputs.raw[:, :, 0].reshape(-1, 20)
+    evidence = inputs.original_dependencies[:, :, 0].reshape(-1, 20, 2)
+    premises = raw, evidence, retained.ravel()
+    prior = jax.tree.map(lambda x: x.reshape((rows,) + x.shape[3:]), sources)
+    flags = jax.ShapeDtypeStruct((rows,), jnp.bool_)
+    spec = _Settled(data.words, data.proof, prior, None, flags)
+    spec = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), spec)
+    own = _run(data)
+    prefix = len(jax.tree.leaves((data, premises, claims, own)))
+    aliases = {0: 0, 1: 1, **{prefix + i: 2 + i for i in range(len(jax.tree.leaves(prior)))}}
+    run = pallas_backend.call(
+        _settled, out_shape=(spec,), grid=(observers.size * 4,),
+        input_output_aliases=aliases, name="hsm_settle_foreign",
+        compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
+    result, = run(data, premises, claims, own, prior)
+    result = jax.tree.map(lambda x: x.reshape(shape + x.shape[1:]), result)
+    return result._replace(feasible=jnp.broadcast_to(physical[:, None, None], shape))
 
 
 def condition(original, queue, support, proof, simplified, imports):

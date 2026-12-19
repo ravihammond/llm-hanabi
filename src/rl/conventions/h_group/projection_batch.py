@@ -420,7 +420,7 @@ def _compact(bank, geometry, owners, keep, initial, counts, capacity):
     return jax.vmap(partial(_reduce, fields))(initial, ends - counts, counts)
 
 
-def project(context, bank, targets, visible):
+def project(context, bank, targets, visible, query=None):
     """Choose one full parallel projection for the entire physical batch.
 
     Args:
@@ -456,6 +456,11 @@ def project(context, bank, targets, visible):
         # No packed lane workspace, padding, scatter or overflow pass is needed.
         from . import owner_kernel
 
+        if query is not None:
+            # The exact same membership word selects role, side and copy evidence.
+            use = query.reshape(-1)
+            counts = jnp.where(use, counts, 0)
+            initial = (*(jnp.where(use[:, None], bits, 0) for bits in initial[:2]), *initial[2:])
         result = owner_kernel.project(
             bank, context.geometry, owners, initial, keep, counts, context.feasible.ravel())
         return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)

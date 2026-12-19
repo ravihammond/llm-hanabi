@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
 from . import pallas_backend
-from . import authority, card_rules, duplicates, hsm_types, literal, storage
+from . import duplicates, hsm_types, storage
 from .matching_kernel import union
 
 
@@ -963,51 +963,12 @@ def passed(state, lookup, events, capture):
     return (updated, guards[0]) if capture else updated
 
 
-def _evidence(state, before, lookup, actor):
-    """Prepare only masked physical evidence usable by each observer.
-
-    Args:
-        state: Original retained facts.
-        before: Original public authority.
-        lookup: Current stable-card owners and hand slots.
-        actor: Responding player per game.
-
-    Returns:
-        Independent explanations, visible focus records and deferred readers.
-    """
-    # The independent action veto and visible focus correction conceal both
-    # original hands. Deferred suppliers read the observer's own old support.
-    batch = actor.size
-    observer = jnp.arange(5)[None, :, None]
-    seats = jnp.arange(5)[None, None, :]
-    concealed = seats == observer
-    paired = concealed | (seats == actor[:, None, None])
-    counts = literal.remaining_copies(before, paired)
-    games = jnp.arange(batch)[:, None, None]
-    owner = jnp.maximum(lookup.owners[:, None], 0)
-    slot = jnp.maximum(lookup.slots[:, None], 0)
-    index = games, observer, owner, slot
-    ready = state.ready
-
-    def visible(hidden):
-        """Mask hidden seats before packing permitted physical identities."""
-        # Every stable position names a card in this same game.
-        shown = jnp.where(hidden[..., None, None, None], 0, before.player_hands[:, None])
-        return authority.pack_identities(shown)[index]
-
-    readers = jnp.where(owner == observer, ready.support_masks[index], visible(concealed))
-    readers = jnp.where(lookup.owners[:, None] >= 0, readers, 0)
-    return _Evidence(card_rules.dead_mask(before), ready.grounded_masks, ready.support_masks,
-                     ready.duplicated_masks, ready.receiver, state.hand_card_ids, counts,
-                     visible(paired), readers)
-
-
-def advance(state, before, lookup, events, trusted, complete, departed, dead, *, track=False):
+def advance(state, tables, lookup, events, trusted, complete, departed, dead, *, track=False):
     """Resolve each actor certificate and commit all observer changes together.
 
     Args:
         state: Original immutable convention tracking state.
-        before: Public authority before the selected move.
+        tables: Frozen counts and physical evidence supplied to each observer.
         lookup: Original literal, owner and readiness tables.
         events: Selected public actions.
         trusted: Frozen original Follow decisions.
@@ -1027,7 +988,10 @@ def advance(state, before, lookup, events, trusted, complete, departed, dead, *,
     bank = _Ledger(play, save, history.focus_card_ids, history.accepted,
                    history.touched_card_ids, history.touch_masks, history.touch_strength,
                    history.touch_belief_masks, history.count)
-    evidence = _evidence(state, before, lookup, events.actor)
+    visible, readers, inactive, _, capacity = tables
+    ready = state.ready
+    evidence = _Evidence(inactive, ready.grounded_masks, ready.support_masks, ready.duplicated_masks,
+                         ready.receiver, state.hand_card_ids, capacity, visible, readers)
     shared = bank, evidence, lookup, events, state.ready.simplified
     shape = jax.ShapeDtypeStruct
     batch = events.actor.shape

@@ -25,6 +25,9 @@ class Ledger(NamedTuple):
     plays: object
     saves: object
     waits: object
+    touches: jax.Array
+    beliefs: jax.Array
+    reserved: jax.Array
 
 
 def _bits(card, half):
@@ -234,11 +237,25 @@ def _readings(data, row, target, flags, fifth, program, result):
     masks = record_geometry.projection_masks(
         groups, mask, active_save, stage_any=_stage_any, combine=_combine)
     packed = _permissions(data, row, readings + masks)
+    alive = routes.alive | ((slot < 5) & data.saves.alive[index])
+    packed = _side_flags(data, row, packed, _stage_any(alive, 0))
     # Unary evidence keeps live Play identities before a missing stage can
     # veto their eventual role. Combine them with every unretired Save.
     ready = routes.alive & ~routes.retired
     positive = active_save | _combine(jnp.where(ready, routes.identity_masks, 0), 0)
     return packed, _stage_plan(program, flags), retained, positive
+
+
+def _side_flags(data, row, packed, alive):
+    """Mark records that can add a side interpretation or reserve a card."""
+    # Neither of the two permission words uses bit 31. A touch can add a
+    # belief even after its focus has gone. A reservation needs a live lane.
+    slot = (*row, jnp.arange(4))
+    touched = _stage_any((data.touches[slot] | data.beliefs[slot]) != 0, 0)
+    reserved = alive & _stage_any(data.reserved[slot] != 0, 0)
+    first = packed[0] | (touched.astype(jnp.uint32) << jnp.uint32(31))
+    second = packed[1] | (reserved.astype(jnp.uint32) << jnp.uint32(31))
+    return first, second
 
 
 def _permissions(data, row, masks):
@@ -574,7 +591,8 @@ def prepare(state, seats, cards, history=None, changes=None):
     lookup = jax.vmap(record_geometry.current_positions)(cards)
     ledger = Ledger(seats.astype(jnp.int32), bank.kind, bank.value, bank.count,
                     lookup, state.revealed_identities,
-                    bank.focus_card_ids, plays, bank.save_routes, waits)
+                    bank.focus_card_ids, plays, bank.save_routes, waits,
+                    bank.touch_masks, bank.touch_belief_masks, bank.side_reserved_masks)
     borrow = (seats.shape[1] == 5 and plays.stage_roles is None
               and isinstance(waits, storage.WaitLedger))
     if borrow:

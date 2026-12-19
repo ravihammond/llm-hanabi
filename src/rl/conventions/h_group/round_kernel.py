@@ -1112,32 +1112,42 @@ def _kernel(program, words, proof, output, counts, row=None):
                        reader.proof[row, cards, 1], suppliers._empty((32,)),
                        withdrawn, active)
 
-    def step(number, carry):
-        """Reuse a settled hand until a later import actually narrows it."""
-        # A later donor may still contribute a better certificate even if
-        # its granted words do not change the owner's deductions.
-        previous, dirty = carry
+    if program.imports is None:
+        def snapshot(number, previous):
+            """Publish every SELF stage, including a settled donor."""
+            # Even a repeated packet must be present at its expected address.
+            result = jax.lax.cond(
+                previous.active,
+                lambda: _advance(program, (words, proof), row, previous, jnp.bool_(False))[0],
+                lambda: previous)
+            _publish(output, number, row, result, reader.observer[row])
+            return result
 
-        def update(value):
-            """Only rerun chronological joins for new physical evidence."""
-            # Importing words is the only way to import proof dependencies.
-            incoming, pending = _import(program.imports, row, number, value)
-            if program.imports is None:
-                return _advance(program, (words, proof), row, incoming, pending)
-            different = jnp.max((incoming.words != value.words).astype(jnp.int32)) != 0
-            revisit = dirty | different | incoming.simplified
-            return jax.lax.cond(
+        final = jax.lax.fori_loop(0, 4, snapshot, initial)
+    else:
+        def unfinished(carry):
+            """Stop after the last useful import or a convention withdrawal."""
+            # An initial withdrawal still needs its first recovery barrier.
+            # It clears evidence and restores Grounded. Later imports cannot
+            # revive a withdrawal, even if another SELF stage remains active.
+            number, previous, _ = carry
+            return (number < 4) & previous.active & ((number == 0) | ~previous.simplified)
+
+        def visit(carry):
+            """Import one donor and reconsider only affected conclusions."""
+            # Imported suppliers can improve despite identical support.
+            number, prior, dirty = carry
+            incoming, pending = _import(program.imports, row, number, prior)
+            changed = jnp.max((incoming.words != prior.words).astype(jnp.int32)) != 0
+            revisit = dirty | changed | incoming.simplified
+            result, dirty = jax.lax.cond(
                 revisit,
                 lambda: _advance(program, (words, proof), row, incoming, pending),
                 lambda: (incoming._replace(active=pending | revisit), revisit))
+            return number + 1, result, dirty
 
-        result = jax.lax.cond(previous.active, update, lambda value: carry, previous)
-        if program.imports is None:
-            _publish(output, number, row, result[0], reader.observer[row])
-        return result
-
-    final, _ = jax.lax.fori_loop(0, 4, step, (initial, jnp.bool_(True)))
-    if program.imports is not None:
+        start = jnp.int32(0), initial, jnp.bool_(True)
+        _, final, _ = jax.lax.while_loop(unfinished, visit, start)
         _finish(program, output, row, final)
     if output.matched is not None:
         _match(program, row, final, output.matched)
@@ -1364,7 +1374,7 @@ def _results(history, shape, seats=None):
         lambda field: field.reshape((field.shape[0],) + shape + field.shape[2:]), values)
 
 
-def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
+def advance(inputs, geometry, support, proof, physical, bank, own, foreign, query=None):
     """Publish identical complete owner answers after two bounded GPU phases.
 
     Args:
@@ -1391,7 +1401,10 @@ def advance(inputs, geometry, support, proof, physical, bank, own, foreign):
     self_history = self_history._replace(grants=None)
     sources = _Imports(self_history, owned, None, _flatten(imports, 3), counts, None)
     other_rows = _readers(inputs, foreign, seats[..., None])
-    other_history, _ = _execute(other_rows, bank, geometry, physical, sources)
+    # Every observer finishes SELF, but other owners only contribute
+    # to that particular hand. They cannot feed their answers back into SELF.
+    requested = None if query is None else query[foreign].reshape(-1)
+    other_history, _ = _execute(other_rows, bank, geometry, physical, sources, active=requested)
     stages = _results(self_history, seats.shape, seats)
     complete = _results(other_history, seats.shape + (5,))
 

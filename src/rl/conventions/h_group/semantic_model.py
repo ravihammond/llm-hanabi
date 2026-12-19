@@ -80,8 +80,22 @@ def _card_judgements(state, plays, discards, action_ids, legal, available, incom
                         plays, discarded)
 
 
+def _publish_move(learned, projection, before, after, actions, legal, reset_mask, topology):
+    """Apply the committed physical action and any new deal before reading donors."""
+    # Only the packed ledger already knows the complete public event.
+    if projection is not None:
+        from . import public_kernel
+
+        return public_kernel.publish(learned, projection, reset_mask, topology), projection.active
+    advanced = authority.advance_public(learned, before, after, actions, legal, topology)
+    advanced = authority.reset_public(advanced, after, reset_mask, topology)
+    active = legal & ~before.terminal
+    active &= (actions >= 0) & (actions < topology.noop_action_id)
+    return advanced, active
+
+
 def _advance_selected(state, before, after, action_ids, legal, reset_mask,
-                      plan, verdict, topology, *, early_game, history=None):
+                      plan, verdict, topology, *, early_game, history=None, defer=False):
     """Apply the frozen verdict before preparing the next boundary once.
 
     Args:
@@ -96,30 +110,41 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
         topology: Fixed standard game dimensions.
         early_game: Phase flags after accounting for the selected discard.
         history: Optional training evidence to replace at this boundary.
+        defer: Keep the physical inputs until the next selected action or inspection.
 
     Returns:
         Public update, paired with fresh donor inputs when requested.
     """
     # Only the completed original judgement authorizes new retained evidence.
-    actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
+    projection = None
+    if storage.packed(state.clues):
+        from . import public_kernel
+        projection = public_kernel.project(state, before, after, action_ids, legal, reset_mask)
+        actual_clue = projection.clue
+    else:
+        actual_clue = authority.decode_clue(state, before, action_ids, legal, topology).active
     track = getattr(history, "progress", None)
     result = lifecycle.advance_public_duties(
         state, before, after, action_ids, legal, topology, trusted_follow=verdict.follows,
-        response_complete=~(verdict.capacity_overflow | verdict.unresolved), track=track)
+        response_complete=~(verdict.capacity_overflow | verdict.unresolved),
+        track=track, projection=projection)
     retired, progress = result if track else (result, None)
     learned = records.insert(retired.replace(early_game=early_game), plan, actual_clue)
-    advanced = authority.advance_public(learned, before, after, action_ids, legal, topology)
-    advanced = authority.reset_public(advanced, after, reset_mask, topology)
-    # Reset lanes have their new cards and an empty bank before any donor is
-    # saved. A real play, discard or clue also replaces all earlier donors.
-    active = legal & ~before.terminal
-    active &= (action_ids >= 0) & (action_ids < topology.noop_action_id)
+    advanced, active = _publish_move(
+        learned, projection, before, after, action_ids, legal, reset_mask, topology)
     previous = index = None
     if storage.packed(state.clues):
         from . import index_kernel
         index = index_kernel.transition(history, state, progress)
         reusable = active & ~state.unresolved & ~reset_mask
         previous = state.hand_card_ids, state.ready.grounded_masks, reusable, actual_clue
+    if defer:
+        # Only the compact five-player boundary can resolve decisions on demand.
+        assert index is not None
+        next_state = advanced.replace(ready=None, unresolved=None)
+        update = hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
+                                     verdict.capacity_overflow, verdict.unresolved)
+        return update, (previous, index)
     result = knowledge.prepare_ready(
         advanced, after, topology, capture=history is not None, previous=previous, index=index)
     if history is not None:
@@ -145,7 +170,7 @@ def _advance_selected(state, before, after, action_ids, legal, reset_mask,
 
 
 def _step_selected(state, before, after, action_ids, legal, reset_mask,
-                   topology, *, record_work=False, history=None):
+                   topology, *, record_work=False, history=None, defer=False):
     """Share the selected operation between training and explicit profiling.
 
     Args:
@@ -158,6 +183,7 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
         topology: Static standard game geometry.
         record_work: Static profiler switch, absent from training results.
         history: Optional donor inputs paired with this real training batch.
+        defer: Keep the physical inputs until the next selected action or inspection.
 
     Returns:
         The public update, optionally paired with training donors or work counts.
@@ -180,7 +206,7 @@ def _step_selected(state, before, after, action_ids, legal, reset_mask,
                            cards, plan.classification)
     updated = _advance_selected(state, before, after, action_ids, legal,
                                  reset_mask, plan, verdict, topology,
-                                 early_game=early_game, history=history)
+                                 early_game=early_game, history=history, defer=defer)
     if record_work:
         boundary = work_counts.boundary(action_ids.shape[0], topology.num_players)
         work = work_counts.combine(work, boundary)

@@ -96,6 +96,12 @@ def _solve(context, ids, literals, game, pair, first, second, copies):
     used = (offset < 4) | (first != second)
     valid = used & (cards >= 0)
     domains = jnp.where(valid, literals[game, jnp.maximum(cards, 0)], 0)
+    if previous is None and preview is None and condition is None:
+        # No prior certificate is available. Solve the physical pair exactly
+        # once, retaining all pair failure flags for the subsequent questions.
+        result = matching.support(domains, valid, copies, inline=True)
+        destination = jnp.where(first == second, offset, slot)
+        return result, (game, reader, owner, destination), used
     if previous is not None:
         allowed, stable = _prior(previous, game, reader, owner, slot, cards, valid, domains)
         saved = allowed

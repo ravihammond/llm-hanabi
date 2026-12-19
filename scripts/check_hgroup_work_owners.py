@@ -17,7 +17,8 @@ OWNERS = {
     "matching.support": {
         "literal._solve_frames": 1,
         "knowledge._semantic_scope": 1,
-        "literal_kernel._solve": 1,
+        # Cold starts return immediately. Only the other path repairs a pair.
+        "literal_kernel._solve": 2,
         "semantic_kernel._solve": 1,
         "witness_kernel._first_pair": 1,
     },
@@ -42,7 +43,7 @@ OWNERS = {
         "conditioning._condition_actor": 1,
         "conditioning._actor_literal_pair": 1,
     },
-    "semantic_kernel._match": {"semantic_kernel.publish": 1},
+    "semantic_kernel._match": {"semantic_kernel.publish": 1, "semantic_kernel._settled": 1},
     "semantic_kernel.publish": {"semantic_kernel._kernel": 1, "round_kernel._match": 1},
     "round_kernel._match": {"round_kernel._kernel": 1},
     "round_kernel._kernel": {
@@ -60,7 +61,15 @@ OWNERS = {
     "round_kernel.condition": {"conditioning._condition_stages": 1},
     "round_kernel.evaluate_actor": {"conditioning._replay_stages": 1},
     "semantic_kernel._kernel": {"semantic_kernel._run": 1},
-    "semantic_kernel._run": {"semantic_kernel.apply": 2, "semantic_kernel.condition": 2},
+    # The settled path replaces the ordinary pair of grids. Its first grid
+    # solves SELF and the second reads those answers for the four other seats.
+    "semantic_kernel._run": {
+        "semantic_kernel.apply": 2,
+        "semantic_kernel.condition": 2,
+        "semantic_kernel.settle": 1,
+    },
+    "semantic_kernel._settled": {"semantic_kernel.settle": 1},
+    "semantic_kernel.settle": {"knowledge._settle_context": 1},
     "semantic_kernel.apply": {"knowledge._semantic_jobs": 1},
     "semantic_kernel.condition": {"conditioning._match_final": 1},
     "matching.required": {"knowledge._cohort_scope": 1, "matching_kernel._cohort_kernel": 1},
@@ -83,7 +92,8 @@ OWNERS = {
         "conditioning._match_final": 2,
         "conditioning._match_actor": 1,
     },
-    "knowledge._semantic_jobs": {"knowledge.prepare_context": 1},
+    "knowledge._semantic_jobs": {"knowledge._settle_context": 1},
+    "knowledge._settle_context": {"knowledge.prepare_context": 1},
     "knowledge._cohort_scope": {"knowledge._cohort_jobs": 1},
     "knowledge._cohort_jobs": {"knowledge.project_ready": 1},
     "knowledge.prepare_context": {
@@ -95,7 +105,12 @@ OWNERS = {
         "knowledge.prepare_ready": 1,
         "prospective.prepare": 1,
     },
-    "knowledge.prepare_ready": {"semantic_model._advance_selected": 1},
+    # Packed training reads the current boundary once. Its commit returns
+    # before the ordinary eager solve. Public inspection can request all rows.
+    "knowledge.prepare_ready": {
+        "semantic_model._advance_selected": 1,
+        "training._PackedTrainingState": 1,
+    },
     "conditioning.condition_prepared": {"clue_rules._context": 1},
     "prospective.prepare": {
         "clue_rules.analyze": 1,
@@ -174,6 +189,10 @@ else:
         "num_warps=1, num_stages=1))",
     ),
     ("literal_kernel.py", "_solve"): (
+        """if previous is None and preview is None and condition is None:
+    result = matching.support(domains, valid, copies, inline=True)
+    destination = jnp.where(first == second, offset, slot)
+    return result, (game, reader, owner, destination), used""",
         "untouched = (target[game] != first) & (target[game] != second)",
         "stable = untouched | (~missing & ~changed)",
         "jax.lax.cond(stable, lambda: matching.SupportResult(saved, feasible), "
@@ -186,6 +205,32 @@ else:
         "grid=(columns if own is None else columns * fanout,), "
         "name='hsm_match_self' if own is None else 'hsm_match_foreign', "
         "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
+    ("semantic_kernel.py", "settle"): (
+        "own = _run(data)",
+        "pallas_backend.call(_settled, out_shape=(spec,), grid=(observers.size * 4,), "
+        "input_output_aliases=aliases, name='hsm_settle_foreign', "
+        "compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))",
+    ),
+    ("knowledge.py", "_settle_context"): (
+        """if needed is None and final[0].shape[1:] == (5, 5, 20) and packed_rounds(state.clues, geometry):
+    from . import semantic_kernel
+    result = semantic_kernel.settle(final, inputs, observer_ids, physical_valid, imports, base.retained)
+    return PreparedContext(physical, base, inputs, *result[:3], *stages, ordinary_sources,
+                           result.feasible, observer_ids, result.simplified, geometry)""",
+    ),
+    ("semantic_model.py", "_advance_selected"): (
+        """if defer:
+    assert index is not None
+    next_state = advanced.replace(ready=None, unresolved=None)
+    update = hsm_types.HSMUpdate(next_state, verdict.follows, verdict.violations,
+                                verdict.capacity_overflow, verdict.unresolved)
+    return update, (previous, index)""",
+    ),
+    ("training.py", None): (
+        "state, donors = self.read(True, actions)",
+        "semantic_model._step_selected(state, self.env_state, after, actions, legal, resets, "
+        "runtime.topology, history=donors, defer=True)",
     ),
     ("knowledge.py", None): (
         "width = 128 // (topology.num_players ** 2)",

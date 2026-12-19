@@ -245,6 +245,7 @@ def test_each_homogeneous_worker_width_requires_review(
     (
         ("observer_scopes.py", "map_owners", "128 // owners", "256 // owners"),
         ("observer_scopes.py", "project", "128 // owners", "256 // owners"),
+        ("semantic_kernel.py", "settle", "observers.size * 4", "observers.size * 5"),
         (
             "record_geometry.py",
             "prepare",
@@ -263,6 +264,7 @@ def test_each_homogeneous_worker_width_requires_review(
     ids=(
         "foreign-owners",
         "role-owners",
+        "settled-foreign-owners",
         "geometry-observers",
         "geometry-groups",
     ),

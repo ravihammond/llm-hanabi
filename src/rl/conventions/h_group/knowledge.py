@@ -979,7 +979,7 @@ def packed_rounds(bank, geometry):
 
 
 def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
-                      physical_valid, needed=None):
+                      physical_valid, needed=None, query=None):
     """Advance all four rounds while preserving each original SELF result.
 
     Args:
@@ -991,6 +991,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         proof: Dependencies behind the initial identity words.
         physical_valid: Whether each game's physical frames are feasible.
         needed: Requested original scopes in a prospective clue queue.
+        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Final scope state, four SELF snapshots, ordinary sources and imports.
@@ -1002,7 +1003,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     if needed is None and support.shape[1:] == (5, 5, 20) and packed_rounds(bank, geometry):
         from . import round_kernel
         return round_kernel.advance(
-            inputs, geometry, support, proof, physical_valid, bank, own_index, foreign)
+            inputs, geometry, support, proof, physical_valid, bank, own_index, foreign, query)
 
     own_inputs = select_inputs(inputs, own_index)
     imports = prepare_self_import(select_inputs(inputs, foreign), own_inputs.ground[:, :, None])
@@ -1081,7 +1082,7 @@ def _actor_pairs(physical, authority, topology, actor_mask):
 # Only immutable geometry is static; every game's evidence remains an input.
 @functools.partial(jax.jit, static_argnames=("topology", "project_pass"), inline=False)
 def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask=None,
-                    changes=None, history=None, project_pass=None, previous=None):
+                    changes=None, history=None, project_pass=None, previous=None, query=None):
     """Prepare original temporary scopes and four immutable SELF stages once.
 
     Args:
@@ -1095,7 +1096,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         history: Previous training donors for shared full-observer previews.
         project_pass: Optional projection for changed permissions at the scope width.
         previous: Optional stable cards and grounded bounds before the last event.
-        index: Previous clue positions and changes to original responses.
+        query: Required observer and hand pairs, or every pair when omitted.
 
     Returns:
         Shared scopes with all four original SELF stages. When project_pass
@@ -1106,8 +1107,11 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         observer_ids = jnp.broadcast_to(
             jnp.arange(topology.num_players), state.hand_card_ids.shape[:2])
         prior = None if changes is None else (state.ready.grounded_masks, state.unresolved)
-        physical = literal.prepare(
-            authority, state.hand_card_ids, state.literal_masks, prior=prior, previous=previous)
+        physical = getattr(history, "physical", None)
+        if physical is None:
+            # This is the first request on this physical boundary.
+            physical = literal.prepare(
+                authority, state.hand_card_ids, state.literal_masks, prior=prior, previous=previous)
         physical = _actor_pairs(physical, authority, topology, actor_mask)
     else:
         if observer_ids.shape[1] != 1:
@@ -1145,28 +1149,42 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
                 observer_ids, jnp.argmax(authority.cur_player_idx, -1), physical_valid,
                 geometry, base.retained)
         final, stages, ordinary_sources, imports = _deduction_rounds(
-            state, inputs, observer_ids, geometry, support, proof, physical_valid, needed)
-        words, evidence, sources, simplified = final
-        words, evidence, feasible, simplified = _semantic_jobs(
-            words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
-        retained = base.retained[:, :, None, None]
-        if needed is not None:
-            # The original giver and every changed owner keep a full packet.
-            retained &= needed[..., None]
-            simplified = jnp.where(needed, simplified, state.ready.simplified)
-            feasible |= ~needed
-            sources = scope_recovery.clear_sources(sources, ~needed)
-        words = jnp.where(retained, words, support)
-        evidence = jnp.where(retained[..., None], evidence, proof)
-        context = PreparedContext(physical, base, inputs, words, evidence, sources,
-                                  *stages, ordinary_sources, feasible, observer_ids,
-                                  simplified, geometry)
-        return validate_context(context, matched=needed is None and packed_rounds(state.clues, geometry))
+            state, inputs, observer_ids, geometry, support, proof, physical_valid, needed, query)
+        return _settle_context(state, physical, base, inputs, geometry, observer_ids, needed,
+                               final, stages, ordinary_sources, imports, physical_valid)
 
     data = state, physical, base, inputs, geometry, observer_ids
     if history is None or changes is None:
         return derive(*data)
     return preview_history.refresh(history, authority.cur_player_idx, changes, data, derive, project_pass)
+
+
+def _settle_context(state, physical, base, inputs, geometry, observer_ids, needed,
+                    final, stages, ordinary_sources, imports, physical_valid):
+    """Apply the last semantic match using the correct withdrawal policy."""
+    # Complete packed hands already have every donor and physical result.
+    if needed is None and final[0].shape[1:] == (5, 5, 20) and packed_rounds(state.clues, geometry):
+        from . import semantic_kernel
+        result = semantic_kernel.settle(final, inputs, observer_ids, physical_valid, imports, base.retained)
+        return PreparedContext(physical, base, inputs, *result[:3], *stages, ordinary_sources,
+                               result.feasible, observer_ids, result.simplified, geometry)
+    words, evidence, sources, simplified = final
+    words, evidence, feasible, simplified = _semantic_jobs(
+        words, evidence, inputs, observer_ids, simplified, physical_valid, imports)
+    support, proof = inputs.ground & inputs.raw, inputs.original_dependencies
+    retained = base.retained[:, :, None, None]
+    if needed is not None:
+        # The original giver and every changed owner keep a full packet.
+        retained &= needed[..., None]
+        simplified = jnp.where(needed, simplified, state.ready.simplified)
+        feasible |= ~needed
+        sources = scope_recovery.clear_sources(sources, ~needed)
+    words = jnp.where(retained, words, support)
+    evidence = jnp.where(retained[..., None], evidence, proof)
+    context = PreparedContext(physical, base, inputs, words, evidence, sources,
+                              *stages, ordinary_sources, feasible, observer_ids,
+                              simplified, geometry)
+    return validate_context(context, matched=False)
 
 
 def supplier_words(inputs, sources, words):
@@ -1426,6 +1444,11 @@ def _observed_jobs(context, bank):
         Existing sources combined with permitted observed certificates.
     """
     # Observation is established in SELF before any modeled-owner import occurs.
+    if (storage.packed(bank) and context.support.shape[1:] == (5, 5, 20)
+            and isinstance(context.geometry, record_geometry.PackedGroups)):
+        from . import observation_kernel
+
+        return observation_kernel.project(context, bank, scope_recovery.withheld(context))
     observed = observed_self(context, bank)
     observed = select_inputs(observed, (slice(None), slice(None), None))
     concealed = provenance.union(
@@ -1445,7 +1468,7 @@ def _role_jobs(
     include_guarantees=False,
     owner_only=False,
     include_receivers=False,
-    visible_sources=None,
+    visible_sources=None, query=None,
 ):
     """Read original group laws with only the static output profile requested.
 
@@ -1461,6 +1484,7 @@ def _role_jobs(
         include_receivers: Append accepted alternative permissions and receiver beliefs.
         visible_sources: Optional final source words and dependencies used only
             to qualify shared guarantees against existing visible copies.
+        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Three role fields, optional supplier fields, and optional alternative
@@ -1474,7 +1498,7 @@ def _role_jobs(
         include_guarantees=include_guarantees,
         owner_only=owner_only,
         include_receivers=include_receivers,
-        visible_sources=visible_sources,
+        visible_sources=visible_sources, query=query,
     )
     withheld = scope_recovery.withheld(context)
     factual = projected[:-1] if include_receivers else projected
@@ -1528,13 +1552,14 @@ def _visible_sources(context, sources):
 # Prospective and next-boundary projection share this compilation boundary.
 # Keeping it separate avoids retracing the same source and role reductions.
 @functools.partial(jax.jit, static_argnames=("topology",), inline=False)
-def project_ready(context, bank, topology):
+def project_ready(context, bank, topology, query=None):
     """Project compact facts from a context that has already been prepared.
 
     Args:
         context: Shared full-observer or actor-only temporary scopes.
         bank: Original accepted observer clue records.
         topology: Static standard player and hand geometry.
+        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         KnowledgeResult with compact facts and explicit calculation failure.
@@ -1549,7 +1574,7 @@ def project_ready(context, bank, topology):
     sources = _observed_jobs(context, bank)
     roles, ready, conditions, reserved_mask, reserved_dependencies, focus_plays, receiver = _role_jobs(
         context, bank, include_guarantees=True, owner_only=True, include_receivers=True,
-        visible_sources=_visible_sources(context, sources))
+        visible_sources=_visible_sources(context, sources), query=query)
     # The four duplicates, retirement, and independent readiness all use the
     # same target identities. The compact path reads them once per owner.
     packed = storage.packed(bank)
@@ -1595,7 +1620,7 @@ def project_ready(context, bank, topology):
     return KnowledgeResult(facts, failed)
 
 
-def prepare_ready(state, authority, topology, *, capture=False, previous=None, index=None):
+def prepare_ready(state, authority, topology, *, capture=False, previous=None, index=None, query=None):
     """Prepare and project the next complete ready boundary exactly once.
 
     Args:
@@ -1604,6 +1629,7 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
         topology: Static standard player and hand dimensions.
         capture: Whether the training loop will consume next-turn donor inputs.
         previous: Optional stable cards and grounded bounds before the last event.
+        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Ready facts and failure flags, optionally paired with preview donors.
@@ -1611,7 +1637,7 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
 
     # Each game expands into P squared observer-owner scopes. Gather a bounded
     # game tile before that expansion, then retain only its compact card facts.
-    def prepare_tile(current, physical, prior, earlier):
+    def prepare_tile(current, physical, prior, earlier, query):
         """Prepare every observer in one tile after its real public event.
 
         Args:
@@ -1620,19 +1646,24 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
                 events.
             prior: Grounded bounds for these same games before the event.
             earlier: Original reader permissions for this tile.
+            query: Required observer and hand pairs in this tile.
 
         Returns:
             Ready facts, inference-failure flags and any requested donor inputs.
         """
         # Four SELF/foreign rounds and original group order stay inside the
         # unchanged producer; neighboring games never exchange evidence.
-        context = prepare_context(current, physical, topology, previous=prior, history=earlier)
-        projected = project_ready(context, current.clues, topology)
+        context = prepare_context(current, physical, topology, previous=prior, history=earlier, query=query)
+        projected = project_ready(context, current.clues, topology, query)
         if not capture:
             return projected
         giver = jnp.argmax(physical.cur_player_idx, -1)
         saved = preview_history.capture(context, giver, keep_index=storage.packed(current.clues))
+        if query is not None:
+            # A proposed pass cannot reveal, replace or move a physical card.
+            # This temporary has no lifetime beyond the current transition.
+            saved = saved._replace(physical=context.physical)
         return projected, saved
 
     width = 128 // (topology.num_players**2)
-    return workers.map_batches(prepare_tile, state, authority, previous, index, width=width)
+    return workers.map_batches(prepare_tile, state, authority, previous, index, query, width=width)

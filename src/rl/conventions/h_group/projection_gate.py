@@ -23,6 +23,7 @@ class _Ledger(NamedTuple):
     alive: jax.Array
     reserved: jax.Array
     target: jax.Array
+    positive: jax.Array
 
 
 class _Readers(NamedTuple):
@@ -100,7 +101,8 @@ def _needed(frame, ledger, row, group, members, accepted, settled):
     held = slot >= 0
     owned = held & frame.owned[row, position]
     focus = jnp.where(held, frame.support[row, position], geometry.focus_public[group])
-    compatible = (masks.possible[group] & focus) != 0
+    possible = masks.possible[group]
+    compatible = (possible & focus) != 0
     active = (masks.active[group] & focus) != 0
     linked = (masks.linked[group] & focus) != 0
     writer = (masks.writers[group] & focus) != 0
@@ -120,7 +122,10 @@ def _needed(frame, ledger, row, group, members, accepted, settled):
     live = owned | (held & linked) | narrows
     live |= held & active & frame.hidden[row, position] & ~visible
     live &= accepted & compatible
-    return live | (~accepted & owned & ~ledger.retired[group])
+    # Rejected readings can borrow only their Grounded focus identities.
+    # A missing response or unavailable card cannot be rescued by closure.
+    hears = (possible & frame.ground[row, position]) != 0
+    return live | (~accepted & owned & ~ledger.retired[group] & hears)
 
 
 def _schedule(frame, ledger, queue, row, owned, settled):
@@ -152,11 +157,23 @@ def _schedule(frame, ledger, queue, row, owned, settled):
     # touch.new. Only its first touch can supply permission or a reservation,
     # so an accepted inactive touch cannot release another group's exclusion.
     # Rejected interpretations can still add an independent receiver belief.
-    touches = admitted & ~accepted & (ledger.target[game, group[2]] == owner)
+    # Even after a focus departure the original side can be occupied.
+    # Its independent rejected touch must have had a positive word.
+    if ledger.alive is None:
+        # The original clue records retain a precomputed side flag. Only
+        # survivors read the exact current dead-identity mask in _reserved.
+        table = ledger.geometry.table
+        positive = (table[(*group, 0)] >> jnp.uint32(31)) != 0
+        reserve = (table[(*group, 1)] >> jnp.uint32(31)) != 0
+    else:
+        positive = ledger.positive[group]
+        reserve = ledger.alive[group] & ((ledger.reserved[group] & ~frame.dead[row]) != 0)
+    touches = admitted & ~accepted & positive
+    touches &= ledger.target[game, group[2]] == owner
 
     # The existing reservation worker checks every card and visible reader.
     # Only a live reservation can justify visiting it in the first place.
-    reserved = accepted & ledger.alive[group] & ((ledger.reserved[group] & ~frame.dead[row]) != 0)
+    reserved = accepted & reserve
     live = _needed(frame, ledger, row, group, members, accepted, settled)
     live |= jnp.max((~owned).astype(jnp.int32)) != 0
     mask = slots < queue.counts[game].astype(jnp.int32)
@@ -276,7 +293,8 @@ def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins)
     scope = owners.scope
     capacity = round_kernel._capacities(scope, row)
     frame = SimpleNamespace(cards=scope.cards, hidden=scope.hidden, bits=scope.bits,
-                            owned=scope.owned, dead=scope.dead, support=owners.support)
+                            owned=scope.owned, dead=scope.dead, support=owners.support,
+                            ground=scope.ground)
     owned = scope.owned[row, queue.targets[row, jnp.arange(4)]]
     settled, bounds, direct = _limits(owners, row, capacity)
     for output, word in zip(pins, bounds, strict=True):
@@ -314,10 +332,13 @@ def plan(bank, geometry, owners, suppliers):
         Complete owner inputs, group and side schedules, and group counts.
     """
     # No owner needs copies of the shared physical history.
-    alive = bank.play_routes.alive.any(-1) | bank.save_routes.alive.any(-1)
-    reserved = provenance.union(bank.side_reserved_masks, -1)
+    alive = reserved = positive = None
+    if not isinstance(geometry, record_geometry.PackedGroups):
+        alive = bank.play_routes.alive.any(-1) | bank.save_routes.alive.any(-1)
+        reserved = provenance.union(bank.side_reserved_masks, -1)
+        positive = (bank.touch_belief_masks != 0).any(-1)
     ledger = _Ledger(geometry, bank.accepted, bank.interpreted, bank.belief_retired,
-                     alive, reserved, bank.target)
+                     alive, reserved, bank.target, positive)
     queue = _Readers(owners.game, owners.observer, owners.targets, bank.count)
     rows = owners.game.size
     run = pallas_backend.call(

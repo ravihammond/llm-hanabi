@@ -49,6 +49,7 @@ class PreviewHistory(NamedTuple):
     count_masks: jax.Array
     count_proofs: jax.Array
     indexed: object = None
+    physical: object = None
 
 
 def _empty_hand(shape):
@@ -593,7 +594,7 @@ def refresh(snapshot, acting, changes, data, derive, project=None):
     # evidence. A changed response also needs its permissions re-evaluated.
     # Geometry has already been refreshed. Only donor hands enter sparse
     # substitutions and must share the same field layout as fresh captures.
-    snapshot = snapshot._replace(indexed=None)
+    snapshot = snapshot._replace(indexed=None, physical=None)
     original, changed, affected, giver = _requests(snapshot, acting, changes, data, project)
     width = prospective.projection_width(affected.size)
     compact = project is not None and knowledge.packed_rounds(data[0].clues, data[4])
