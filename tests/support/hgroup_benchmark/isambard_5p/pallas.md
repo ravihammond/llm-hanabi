@@ -442,3 +442,17 @@ The [second observer trial](portable/pallasl40nativetargetrep.csv)
 averaged 1.925 ms over 41 turns and 1.916 ms over all 57, compared with
 1.935 and 1.905 ms on the first draw. Both versions require much larger
 algorithm changes to reach 200 µs.
+
+## Combining ordinal scheduling with direct decisions
+
+The [combined trial](portable/pallasl39panel.csv) scheduled only the
+requested giver reads and decided the results in the admission program.
+It averaged 1.922 ms on 49 all-active turns and 1.894 ms over all 57.
+The [sparse update](portable/pallasl39patch.csv) used an inverse map to
+select either the original or revised facts directly. It averaged 1.915 ms
+over 39 all-active turns and 1.916 ms over 58 turns. The
+[repeat of the original-claims trial](portable/pallasl40nativeclaimsrep.csv)
+averaged 1.784 ms over 19 all-active turns but 1.926 ms over all 57,
+nearly the same complete cost as the first run. The [parallel votes](portable/pallasl40dedballot.csv)
+and [shared hand calculation](portable/pallasl40deddirect.csv) both matched
+independent replay. Their complete means were 1.934 and 1.991 ms.
