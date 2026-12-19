@@ -140,3 +140,31 @@ any support for that face. When this upper bound fits the remaining copies
 and no old edge vanished, every previous assignment is still valid.
 No new assignment can appear under reduced stock. Recompute the pair
 whenever the certificate fails, including missing support or a new deal.
+
+## Resolve public cards once for every observer
+
+A [solution to Codeforces 914F](https://ddosvoid.github.io/2022/08/14/CF-914F-Substrings-in-a-String/)
+keeps a bit for each original position, then aligns and intersects sets of
+positions for each query. The [USACO bitset guide](https://usaco.guide/plat/bitsets)
+also covers using intersections to process many candidates at once.
+In a clue history the low 32 and high eight bits name original records.
+Two observer queries can share a supplier decision when the focus card
+has been publicly revealed. Its identity can never be narrowed again.
+
+For each observer, intersect accepted records with the records whose
+revealed identity is possible. Intersect those with the supplier permission
+for that identity to get the two words of historical suppliers. Separately
+record whether any public reading can write a constraint without a simple
+alternative. An owner reads the remaining focuses against their own hidden
+premises, then unions both results. Keep every later chronological visit
+at its original ordinal. A known focus may still restrict another card.
+
+The [admission run](portable/pallasl39admitted.csv) averaged 21,521 accepted
+records per synchronized turn while all games were active. Only 4,976
+focused on a card still in hand. These are counts of observer records in the
+untimed post-action replay. They suggest sharing most initial permission
+tests. They do not bound the number of later visits. A compact list holds
+eight live records per observer. More than eight takes the original full
+path. In 3,200 CPU comparisons against the full permission calculation the
+two evidence words, membership count and all three initial conditions
+agreed, including records at both ends of a full 40-record history.

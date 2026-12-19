@@ -486,3 +486,9 @@ Job 9633288 runs the implementation in `bbcf2bad`. Keep every observer for a rea
 The 18 turns starting with 1,024 active games averaged 1.996 ms plain and 3.719 ms tracked. The added means of 1.700, 1.710 and 1.760 ms give 1.723 ms overall for this interval. All 54,240 moves finished across 57 turns. The complete run averaged 1.854 ms added or 105.67 ms total. This agrees more closely with the earlier whole-game results than the different lengths of the opening intervals suggest.
 
 In the separate diagnostic job 9632964 the first round left 207,402 of 209,920 SELF requests and 438,481 of 450,880 foreign requests idle over 41 fully active turns. Later rounds still changed support in 10 and 25 cases respectively. Any approach that collapses stages must continue on those cases and preserve changes to evidence even when the final support stays the same.
+
+### How much history is still relevant
+
+Job 9633308 recorded 58 complete turns. Over the 28 fully active turns an average of 30,170 of 32,792 original observer records retained either a factual or an interpreted meaning. Only 769 accepted records had a pending named stage on a surviving Play. Job 9633347 on another draw found 733 over 31 fully active turns. An old reading may still supply evidence for a new one.
+
+Using one free clue slot per discard in 9633347 reduced secondary witness launches to 38 in 56 turns. The corrected parent used 47 in 57. The added means were 1.805 ms over the 31 fully active turns and 1.844 ms over all 56. The uncorrected multi-change trial 9633138 took 2.122 ms over 38 fully active turns and 2.081 ms over 58 total. The turn-40 foreign reader reached 251 µs. Keep the changes separate.
