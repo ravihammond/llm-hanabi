@@ -342,3 +342,20 @@ comparison isolates a gain from the extra shortcut. The alternative
 [decision kernel](portable/pallasl39ruling.csv) reduced the number of
 events after deciding hypothetical clues from 22 to 11 on turn 40, yet
 still averaged 2.107 ms across 50 all-active turns.
+
+## Integrated on-demand readers
+
+Commit `eacd5ccb` combines retained physical bounds and observer requests
+with public card updates. The verifier passed all 21 games without
+differences or replay errors. [Job 9631061](portable/pallasl39candidate.csv)
+matched the independent reference on 54,269 actions and all 67 state
+fields, frozen games included. The 40 all-active turns averaged **1.921 ms**
+added across the three paired means of 1.927, 1.922 and 1.916 ms.
+The complete 57-turn run added 108.916 ms, or 1.911 ms per turn.
+An earlier version of the same algorithm measured 2.008 and 1.938 ms
+on two draws. This is the current integration point. The 200 µs goal
+still requires eliminating about 90% of its wall time.
+
+An independent [observer experiment](portable/pallasl40nativetarget.csv)
+measured 1.935 ms over 46 fully active turns and 1.905 ms across 58 turns.
+The active means are close enough to warrant fresh repetitions of both.
