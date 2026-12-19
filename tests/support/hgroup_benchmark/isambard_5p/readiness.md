@@ -1,5 +1,10 @@
 # Five-player MaxEnt and HSM feedback
 
+The [fresh five-player results](README.md#best-verified-fresh-deals) measure
+a frozen policy with separate HSM feedback. The [JAX + Pallas tracker](pallas.md)
+still exceeds the requested GPU latency. The [rollout costs](README.md#cost-of-a-training-rollout)
+are projections. These measurements keep the raw reward unchanged.
+
 The [direct IPPO MaxEnt preset](../../../../src/rl/config/ippo_maxent.yaml)
 inherits [1,024 environments and 128 steps](../../../../src/rl/config/base.yaml).
 Set `ENV_KWARGS.num_agents=5`. Ordinary IPPO sets

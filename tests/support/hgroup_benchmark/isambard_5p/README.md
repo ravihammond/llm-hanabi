@@ -4,7 +4,55 @@ The target is below 1 ms for the extra time spent on one turn across 1,024
 simultaneous games. Each sample is a complete tracked production call minus
 the corresponding plain call. There is no division by the number of games.
 
-## Workload
+## Best verified fresh deals
+
+Updated 19 December 2026. **JAX + Pallas is the optimization target.**
+On fully active turns the leading Pallas run added **2.179 ms**
+across 1,024 games. The scheduled mean was 2.173 ms.
+0 of 57 turn means were below 1 ms.
+The [Pallas scorecard](pallas.csv) ranks checked runs by fully active latency.
+[Implementation and verification notes](pallas.md) cover CPU execution, GPU
+work and ongoing experiments. Pure JAX and CUDA provide comparison data.
+
+Each row uses a different reserved block of 1,024 games on one GH200.
+The same frozen MaxEnt IPPO policy played both conditions within a job.
+After compilation and a complete rehearsal, three pairs alternated which
+condition ran first. The reference replay matched all recorded outputs
+and all 67 public tracker fields at every turn, including inactive lanes.
+Differences between jobs also reflect the deals and sampling keys.
+
+| Implementation and turn data | Job | Plain ms | Tracked ms | Added ms | Fully active added ms | Peak added ms |
+|---|---:|---:|---:|---:|---:|---:|
+| [Pallas](portable/pallasl40repeat.csv) | 9583679 | 1.866 | 4.039 | 2.173 | **2.179** | 2.443 |
+| [Pure JAX](portable/l40portcompletion.csv) | 9600000 | 1.908 | 14.666 | 12.758 | **13.215** | 14.522 |
+| [CUDA](portable/l40nativefocus.csv) | 9598517 | 1.913 | 2.861 | 0.947 | **0.979** | 1.127 |
+
+The added mean uses every turn until the last game finishes. Fully active
+turns start with all 1,024 games live. Peak is the largest per-turn mean
+over the three pairs. The [comparison CSV](comparison.csv) gives the
+starting seeds, 95th percentiles, trial ranges, checksums and totals
+recomputed from the per-turn CSVs. Those CSVs round times to nanoseconds.
+
+| Implementation | Turns | Fully active | Live moves | Plain total s | Tracked total s | Added total s | Added mean range across pairs, ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Pallas | 57 | 34 | 54,308 | 0.106384 | 0.230241 | 0.123857 | 2.153–2.195 |
+| Pure JAX | 60 | 48 | 54,293 | 0.114504 | 0.879986 | 0.765482 | 12.692–12.814 |
+| CUDA | 58 | 49 | 54,288 | 0.110982 | 0.165911 | 0.054930 | 0.927–0.966 |
+
+Two historical measurements used the same fixed set of 58 turns.
+[CUDA job 9550877](observerwords.csv) added 1.008 ms overall and 1.037 ms
+fully active in a single pair. [Pallas job 9557337](observeproof45.csv)
+added 2.212 ms overall and 2.282 ms fully active over three pairs. Their
+tracker digests agree on all 58 turns. Historical CSVs marked JAX include
+Pallas experiments. Current records distinguish all three backends explicitly.
+
+The [historical results](portable/README.md) detail the changes, failed
+experiments and event budgets. The [Pallas trace](portable/pallasl40repeat-events.csv)
+counts each GPU event, including graph launches. Timings come from the unprofiled paired runs.
+The [matched profiles](portable/README.md#measured-events-and-work-inside-jax-kernels)
+include the exact shared JAX implementation and a fresh Pallas repeat.
+
+## Historical workload
 
 On 17–18 December 2026 each job ran on one NVIDIA GH200 with JAX 0.4.33.
 The direct MaxEnt IPPO configuration used five players, 1,024 environments,
@@ -494,6 +542,14 @@ checked through its effects on every subsequent decision and separately in
 the [reset and refresh tests](../../../src/rl/conventions/h_group/test_preview_history.py).
 
 ## Cost of a training rollout
+
+At the fully active rates above, 128 turns add 0.279 s for JAX + Pallas,
+1.692 s for pure JAX and 0.125 s for CUDA. The target permits 0.128 s.
+The Pallas projection for 9,765,504 batched turns is 5.91 extra hours.
+These estimates exclude optimizer work and assume the same policy and turn
+mix. Continuous resets still need a separate training measurement.
+
+### Historical projections
 
 Using the 49 fully live turns of the [shared Prompt
 experiment](allwaiting43.csv), a 128-turn rollout takes an estimated
