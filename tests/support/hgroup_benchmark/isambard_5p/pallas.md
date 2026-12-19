@@ -238,3 +238,22 @@ event and visible operation budgets based only on fully active turns.
 The [algorithm experiments](algorithms.md) explain the replacements being tested.
 Job 9629452 matched game outcomes but failed tracker state comparisons on
 turns 4–55. Jobs 9630085 and 9630225 failed GPU lowering. All three are excluded.
+
+### Which pairs does a selected action need?
+
+[Job 9630197](portable/pallasl39demand.csv) used a 25-bit mask to request
+the necessary observer and owner pairs. All 1,024 games finished. Its 41
+fully active turns averaged 2.124 ms. All 58 turns averaged 2.082 ms,
+120.749 ms added over the complete run. It matched every tracker field and
+54,202 live actions, including 11 independent or paired terminal schedules.
+The turn 40 profile measured 86 µs for the main foreign hand pass and 130 µs
+for main role assignment. Its parent 9630102 differed from the independent
+tracker on turns 18 and 31 despite matching all live moves. We excluded
+the parent and are checking the family for intermittent differences.
+
+The [stripe repeat](portable/pallasl39stripes.csv) cost 2.276 ms on 38
+fully active turns and 2.255 ms over 57. The [combined repeat](portable/pallasl39repeatmix.csv)
+cost 2.187 ms on 39 fully active turns and 2.164 ms over 57.
+Neither reproduced the original low fully active mean. The first
+[Hall decomposition](portable/pallasl40dedcores.csv) cost 2.203 ms fully
+active and 2.147 ms overall. Jobs 9630472 and 9630630 failed GPU lowering.
