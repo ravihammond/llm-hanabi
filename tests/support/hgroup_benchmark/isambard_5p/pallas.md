@@ -574,3 +574,11 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9634769](portable/pallasl39heir.csv) resolved owner addresses at the point of use and skipped a foreign reader's chronological walk when no local support, duplicate, supplier, withdrawal or focus ambiguity could change the first import. This averaged 1.669 ms over **48** fully active turns and 1.664 ms over all 58. The profile charged 1,391 µs and 225 extra events per turn across the entire batch. [Job 9634682](portable/pallasl39jointproof.csv) showed a similar result over 45 fully active turns at 1.665 ms. These longer runs support keeping the reader change.
 
 [Job 9634741](portable/pallasl39hall.csv) used nested card sets to settle more exact matching cases. It averaged 1.797 ms over 31 fully active turns and 1.840 ms over all 57. The extra tests cost more than the work they removed.
+
+## A spurious lead from the first plain call
+
+[Job 9634654](portable/pallasl40nativeshared.csv) completed 56 turns and 54,270 legal decisions with matching feedback and state. Its raw 1.426 ms across 32 fully active turns and 1.584 ms over the complete run include **29.127 ms on the first plain call**. The three fully active added means were 0.878, 1.726 and 1.674 ms. The profile measured 1,461 µs of extra device work during fully active play. The timing remains in the scorecard, with no evidence here for promoting the change.
+
+The same job checked which owner views could share a result. Of 447,852 fully active requests, 328,232 repeated an earlier set of roles and focus outputs. Requiring matching claims, receiver, touches and copies left 270,002 requests. Requiring matching support and ground evidence left 29,919. Sharing the smaller answer is a more promising direction.
+
+[Job 9634855](portable/pallasl40dedchronicle.csv) measured 1.626 ms over 35 fully active turns and 1.663 ms over 58 in total. Its three fully active pairs ranged from 1.612 to 1.647 ms. Job 9634854 was excluded after the independent replay found a disagreement in play route identities on turn 2, lane 717.
