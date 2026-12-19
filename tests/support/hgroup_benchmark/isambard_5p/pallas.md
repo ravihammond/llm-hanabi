@@ -566,3 +566,11 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9634573](portable/pallasl39core.csv) matched only the prefix that lacked a spare-copy guarantee. It averaged 1.804 ms over 43 fully active turns and 1.792 ms over 57 complete turns. The fully active mean was close to the previous implementation. [Job 9634618](portable/pallasl39summons.csv) repeated the early exclusion of uncontested readers. The repeat averaged 1.839 ms over 48 fully active turns and 1.819 ms over all 57, with 54,259 decisions matched. Neither result supports changing production matching on wall time alone.
 
 [Job 9634661](portable/pallasl40carryindexhandoff.csv) combined focus movement and certificate comparisons across five independent sections of eight records each. The 44 fully active turns averaged 1.723 ms and all 57 averaged 1.734 ms.
+
+## Choosing which hands need chronological reasoning
+
+[Job 9634851](portable/pallasl39arc.csv) restricted the changed donor proof to the giver. The batch averaged **1.504 ms added on 16 fully active turns** and **1.675 ms over all 57** (95.474 ms added). The independent replay matched all 54,187 decisions. An early first terminal makes this a weak basis for comparing late turns. The fully active device profile averaged 252 extra events and 1,327 µs. Scaling that same mix to 200 µs would leave about 34 events. Individual event costs vary substantially.
+
+[Job 9634769](portable/pallasl39heir.csv) resolved owner addresses at the point of use and skipped a foreign reader's chronological walk when no local support, duplicate, supplier, withdrawal or focus ambiguity could change the first import. This averaged 1.669 ms over **48** fully active turns and 1.664 ms over all 58. The profile charged 1,391 µs and 225 extra events per turn across the entire batch. [Job 9634682](portable/pallasl39jointproof.csv) showed a similar result over 45 fully active turns at 1.665 ms. These longer runs support keeping the reader change.
+
+[Job 9634741](portable/pallasl39hall.csv) used nested card sets to settle more exact matching cases. It averaged 1.797 ms over 31 fully active turns and 1.840 ms over all 57. The extra tests cost more than the work they removed.
