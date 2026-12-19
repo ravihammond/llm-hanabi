@@ -492,3 +492,9 @@ In the separate diagnostic job 9632964 the first round left 207,402 of 209,920 S
 Job 9633308 recorded 58 complete turns. Over the 28 fully active turns an average of 30,170 of 32,792 original observer records retained either a factual or an interpreted meaning. Only 769 accepted records had a pending named stage on a surviving Play. Job 9633347 on another draw found 733 over 31 fully active turns. An old reading may still supply evidence for a new one.
 
 Using one free clue slot per discard in 9633347 reduced secondary witness launches to 38 in 56 turns. The corrected parent used 47 in 57. The added means were 1.805 ms over the 31 fully active turns and 1.844 ms over all 56. The uncorrected multi-change trial 9633138 took 2.122 ms over 38 fully active turns and 2.081 ms over 58 total. The turn-40 foreign reader reached 251 µs. Keep the changes separate.
+
+### Update only the observers whose answers changed
+
+The sparse reader in job 9633380 handled 45 updates over 57 turns without using the dense fallback. The fully active interval averaged 1.783 ms added over 38 turns. Its whole-game mean was 1.810 ms, with 103.14 ms total. Job 9633451 also restricted the original inputs. Its 37 fully active turns averaged 1.804 ms added and the 58-turn mean was 1.811 ms. Neither draw establishes a win from the extra input change.
+
+Packing the immutable response labels in job 9633434 saved 5,120,000 bytes of state. The sampled read and write savings were about 8 µs together. Reconstructing the fields cost approximately 24 µs. Its 31 fully active turns averaged 1.954 ms and the whole run averaged 1.926 ms over 59 turns.
