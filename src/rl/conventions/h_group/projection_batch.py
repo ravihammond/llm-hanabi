@@ -438,31 +438,32 @@ def project(context, bank, targets, visible, query=None):
     games = jnp.broadcast_to(jnp.arange(shape[0])[:, None], shape[:2])
     prepare = partial(_prepare, bank, context.geometry)
     per_observer = jax.vmap(prepare, in_axes=(None, None, 0, 0, 0, 0, 0, 0))
-    fields = jax.vmap(jax.vmap(per_observer))(
-        games, context.observer_ids, context.support, context.dependencies,
-        context.inputs, context.sources, visible, targets)
-    owners, keep, initial = jax.tree.map(
-        lambda value: value.reshape((-1,) + value.shape[3:]), fields)
+    if query is not None:
+        from . import requested_owner
+        owners, keep, initial = requested_owner.layout(context, targets, visible)
+    else:
+        fields = jax.vmap(jax.vmap(per_observer))(
+            games, context.observer_ids, context.support, context.dependencies,
+            context.inputs, context.sources, visible, targets)
+        owners, keep, initial = jax.tree.map(
+            lambda value: value.reshape((-1,) + value.shape[3:]), fields)
 
     # One scalar choice serves all games. No game has to wait for a second
     # batch and a longer-than-average history can use any unclaimed capacity.
     if initial is None:
         from . import projection_gate
-        owners, keep, initial, counts = projection_gate.plan(bank, context.geometry, owners, keep)
+        owners, keep, initial, counts = projection_gate.plan(
+            bank, context.geometry, owners, keep, query)
     else:
         counts = jax.lax.population_count(keep).sum(-1, dtype=jnp.int32)
     if _owner_program(bank, context.geometry, owners):
         # Every owner can finish its own original ledger within one program.
         # No packed lane workspace, padding, scatter or overflow pass is needed.
-        from . import owner_kernel
+        from . import owner_kernel, scope_recovery
 
-        if query is not None:
-            # The exact same membership word selects role, side and copy evidence.
-            use = query.reshape(-1)
-            counts = jnp.where(use, counts, 0)
-            initial = (*(jnp.where(use[:, None], bits, 0) for bits in initial[:2]), *initial[2:])
         result = owner_kernel.project(
-            bank, context.geometry, owners, initial, keep, counts, context.feasible.ravel())
+            bank, context.geometry, owners, initial, keep, counts, context.feasible.ravel(),
+            query, scope_recovery.withheld(context).ravel() if query is not None else None)
         return jax.tree.map(lambda value: value.reshape(shape + value.shape[1:]), result)
 
     capacity = (25 * counts.size + 31) // 32

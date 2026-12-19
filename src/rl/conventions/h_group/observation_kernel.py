@@ -370,6 +370,8 @@ class _Self:
     def __getitem__(self, key):
         """Read that physical SELF row at the requested positions."""
         # No full gather of all twenty support and proof slots is necessary.
+        if self.field.shape[1:3] == (1, 1):
+            return self.field[(key[0], 0, 0, *key[2:])]
         return self.field[(*key[:2], self.observer, *key[2:])]
 
 

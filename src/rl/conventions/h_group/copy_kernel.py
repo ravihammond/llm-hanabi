@@ -8,7 +8,7 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import gpu as plgpu
 import jax.numpy as jnp
 
-from . import pallas_backend
+from . import pallas_backend, requested_owner
 from . import duplicates
 from .matching_kernel import union
 
@@ -123,7 +123,7 @@ def _duplicates(fields, raw, target, hand, publication):
     return jax.lax.cond(union(relevant, 0) != 0, count, lambda: jnp.zeros_like(relevant))
 
 
-def _publish(fields, targets, duplicate, publication, outputs):
+def _publish(fields, targets, duplicate, publication, outputs, active=True):
     """Retire old promises and add any ordinary safe response before writing.
 
     Args:
@@ -132,6 +132,7 @@ def _publish(fields, targets, duplicate, publication, outputs):
         duplicate: Independently qualified duplicate words.
         publication: Roles, beliefs, public progress and useful membership.
         outputs: Compact fields to retain in ReadyFacts.
+        active: Whether this publication can supply facts to the current move.
     """
     # Keep supported identities even in a failed scope. Only valid scopes
     # may publish conventional permissions and useful-copy guarantees.
@@ -140,7 +141,7 @@ def _publish(fields, targets, duplicate, publication, outputs):
     slots = jnp.arange(4)
     supported = fields[0][targets]
     dead = fields[3][()]
-    permitted = ~withheld[()]
+    permitted = ~withheld[()] & active
     good = supported & (positive[targets] | belief[targets]) & ~dead & ~duplicate
     cards[slots] = supported
     useful[slots] = jnp.where(permitted, good, 0)
@@ -154,14 +155,14 @@ def _publish(fields, targets, duplicate, publication, outputs):
     channels = jnp.arange(8)
     index = slots[:, None], channels[None, :]
     word = roles[slots[:, None], jnp.minimum(channels[None, :], 5)] & live
-    pl.store(duties, index, word, mask=jnp.broadcast_to(channels < 6, word.shape))
+    requested_owner.store(duties, index, word, mask=jnp.broadcast_to(channels < 6, word.shape))
     ordinary = (supported != 0) & ((supported & ~playable[()]) == 0)
     ordinary |= (good != 0) & ((good & ~playable[()]) == 0)
     extra = jnp.where(ordinary, roles[slots, 0] & playable[()], 0)
     base = ready[slots[:, None], jnp.minimum(slots[None, :], 2)]
     word = (base | jnp.where(slots[None, :] == 0, extra[:, None], 0)) & live
-    pl.store(responses, (slots[:, None], slots[None, :]), word,
-             mask=jnp.broadcast_to(slots < 3, word.shape))
+    requested_owner.store(responses, (slots[:, None], slots[None, :]), word,
+                          mask=jnp.broadcast_to(slots < 3, word.shape))
 
 
 def _kernel(fields, frame, targets, publication, raw, *outputs):
@@ -187,7 +188,38 @@ def _kernel(fields, frame, targets, publication, raw, *outputs):
             fields, targets[slots], hand, lanes, lanes, union, _crowded)
 
 
-def project(fields, frame, targets, publication=(), raw=None):
+def _selected(order, fields, frame, targets, publication, raw, *outputs):
+    """Retain every SELF support and count only requested owner duplicates."""
+    # Independent hidden deferral reads SELF even when no role is requested.
+    row, active = requested_owner.position(order)
+    def hand(field):
+        """Use the same physical coordinate for every input and result."""
+        return requested_owner.Hand(field, row // (order.shape[0] // field.shape[0]))
+
+    fields, publication, outputs = jax.tree.map(hand, (fields, publication, outputs))
+    positions = targets[row, jnp.arange(4)]
+
+    def count():
+        """Read supplies, copy capacity and promises of this hand only."""
+        if frame[0].shape[-1] == 20:
+            # One row per observer supplies the second concealed hand.
+            # Diagonal hands occupy the first four lanes alone.
+            lanes = jnp.arange(8)
+            observer = frame[1][row // 5]
+            owner = row % 5
+            slots = 4 * jnp.where(lanes < 4, owner, observer) + lanes % 4
+            held = frame[0][row, slots] & ((lanes < 4) | (observer != owner))
+            concealed = slots, held
+        else:
+            concealed = tuple(value[row, jnp.arange(8)] for value in frame)
+        return _duplicates(fields, hand(raw), positions, concealed, publication)
+
+    needed = active & ~publication[-1][()]
+    duplicate = jax.lax.cond(needed, count, lambda: jnp.zeros((4,), jnp.uint32))
+    _publish(fields, positions, duplicate, publication, outputs, active)
+
+
+def project(fields, frame, targets, publication=(), raw=None, order=None):
     """Evaluate four requested owner positions with the same supplier inputs.
 
     Args:
@@ -196,6 +228,7 @@ def project(fields, frame, targets, publication=(), raw=None):
         targets: Four requested positions in physical hand order.
         publication: Additional evidence for publishing an entire ready hand.
         raw: Original unary identity possibilities in the complete publication.
+        order: Optional compact order of the consumers of role and copy facts.
 
     Returns:
         Duplicate answers or all finished hand facts when requested.
@@ -204,10 +237,16 @@ def project(fields, frame, targets, publication=(), raw=None):
     def shape(*axes):
         """Describe one final word tensor in a single owner scope."""
         # Boolean guarantees are returned as words then converted together.
-        return jax.ShapeDtypeStruct(axes, jnp.uint32)
+        prefix = () if order is None else order.shape
+        return jax.ShapeDtypeStruct(prefix + axes, jnp.uint32)
 
     card = shape(4)
     outputs = (card, card, card, shape(4, 6), shape(4, 3), card, shape())
+    if order is not None:
+        run = pallas_backend.call(
+            _selected, out_shape=outputs, grid=order.shape, name="hsm_requested_copies",
+            compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1))
+        return run(order, fields, frame, targets, publication, raw)
     call = pallas_backend.call(
         _kernel, out_shape=outputs if publication else card, grid=(1,),
         compiler_params=plgpu.TritonCompilerParams(num_warps=1, num_stages=1),

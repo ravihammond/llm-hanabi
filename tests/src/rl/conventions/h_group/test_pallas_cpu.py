@@ -127,3 +127,73 @@ def test_alternative_permissions_include_last_slot(monkeypatch):
     outputs = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), expected)
     actual = pallas_backend.call(read, grid=(1,), out_shape=outputs)(fields, prior)
     jax.tree.map(np.testing.assert_array_equal, actual, expected)
+
+
+def test_requested_owners_publish_only_consumed_hands(monkeypatch):
+    """Check every requested and deferred address in one mixed game batch."""
+    from types import SimpleNamespace
+
+    from rl.conventions.h_group import consumers, requested_owner
+
+    # The current actor sees every target for an early discard. A play or
+    # later discard needs only the moving hand, while a clue needs all hands.
+    monkeypatch.setenv("HSM_PALLAS_INTERPRET", "1")
+    rows = jnp.arange(1024)
+    actor = rows % 5
+    early = (rows % 7) < 4
+    state = SimpleNamespace(early_game=jnp.broadcast_to(early[:, None], (1024, 5)))
+    active = actor[:, None] == jnp.arange(5)
+    board = SimpleNamespace(cur_player_idx=active)
+    actions = rows % 48
+    query = consumers.request(state, board, actions)
+    expected = (actions >= 8)[:, None, None] | active[:, None, :]
+    alternatives = ((actions < 4) & early)[:, None, None]
+    expected = expected | (alternatives & active[:, :, None])
+    keep = np.asarray(expected).ravel()
+    order = np.concatenate((np.flatnonzero(keep), keep.size + np.flatnonzero(~keep)[::-1]))
+
+    # The rank of every retained slot addresses its original physical hand.
+    result = jax.jit(requested_owner.addresses)(query)
+    np.testing.assert_array_equal(result, order)
+    assert requested_owner.addresses(None) is None
+
+
+def test_deferred_visibility_keeps_new_observation_proof():
+    """An unmarked supplier uses its observation and a marked one its own ID."""
+    from types import SimpleNamespace
+
+    from rl.conventions.h_group import clue_sources, projection_gate, provenance
+
+    # Recording an observation changes the visible evidence without granting
+    # an independent pooled supplier at either of these positions.
+    cards = jnp.arange(20)[None, :]
+    zero = jnp.zeros_like(cards, jnp.uint32)
+    bits = provenance.card_bits(cards)
+    facts = SimpleNamespace(
+        raw=zero + 31, ground=zero + 4, dead=zero[:, 0], playable=zero[:, 0],
+        positive=zero, strong=zero != 0, hidden=cards < 4, owned=cards < 4,
+        bits=bits, original_dependencies=jnp.stack((zero, zero), -1))
+    original = jax.tree.map(lambda x: x[None], clue_sources.empty(20))
+    evidence = original._replace(
+        masks=original.masks.at[0, 8:10].set(4),
+        dependencies=original.dependencies.at[0, 8:10, 0].set(1024))
+    observed = clue_sources.choose(original, evidence, require_same=False)
+    marked = zero.at[0, 9].set(4)
+
+    def qualify(visible):
+        """Apply the actual hand lookup to one layout of the source fields."""
+        # Both layouts use the original supplier for ordinary permissions.
+        frame = SimpleNamespace(
+            support=facts.ground, proof=facts.original_dependencies,
+            targets=jnp.arange(4)[None, :], qualified=(facts, (original, visible)))
+        fields, _ = projection_gate.qualify(frame, 0, jnp.arange(32) % 20)
+        return fields
+
+    full = (jnp.where(marked != 0, facts.ground, observed.masks),
+            jnp.where((marked != 0)[..., None], bits, observed.dependencies))
+    deferred = qualify((marked, observed.masks, observed.dependencies))
+    for expected, actual in zip(qualify(full), deferred, strict=True):
+        np.testing.assert_array_equal(expected, actual)
+    np.testing.assert_array_equal(deferred[4][8:10], [0, 0])
+    np.testing.assert_array_equal(deferred[6][8:10], [4, 4])
+    np.testing.assert_array_equal(deferred[7][8:10, 0], [1024, 512])

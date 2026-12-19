@@ -64,6 +64,8 @@ class _Queue(NamedTuple):
     counts: jax.Array
     settled: jax.Array | None
     feasible: jax.Array
+    order: jax.Array | None = None
+    withheld: jax.Array | None = None
 
 
 class _Hand(NamedTuple):
@@ -1126,7 +1128,31 @@ def _kernel(frame, ledger, queue, side, *outputs):
     """
     # Each program has exclusive access to one output hand. Empty queues
     # publish the independent side information without reading padded groups.
-    row = pl.program_id(0)
+    if queue.order is None:
+        return _project(pl.program_id(0), frame, ledger, queue, side, outputs)
+    from . import requested_owner
+
+    row, active = requested_owner.position(queue.order)
+    frame = requested_owner.bind(frame, row, queue.order.shape[0])
+    pl.when(active)(lambda: _project(row, frame, ledger, queue, side, outputs))
+
+    @pl.when(~active)
+    def defer():
+        """Leave no stale role, belief or proof in an unconsumed hand."""
+        # Every consumer sees deterministic zeros outside the requested rows.
+        card = jnp.zeros((4,), jnp.uint32)
+        labels = jnp.zeros((32,), jnp.uint32)
+        words = jnp.zeros((4, 4), jnp.uint32)
+        proof = _Certificate(jnp.uint32(0), labels, labels)
+        plays = (card,) * 3
+        empty = _Result(jnp.zeros((4, 8), jnp.uint32), words, card != 0,
+                        proof, plays, card, words, card != 0, plays, card, card, card)
+        _store(row, empty, outputs)
+
+
+def _project(row, frame, ledger, queue, side, outputs):
+    """Evaluate the entire original projection in one selected physical row."""
+    # Original addresses preserve the same hand, observer and ledger history.
     positions = frame.targets[row, jnp.arange(4)].astype(jnp.int32)
     # The scheduling warp already counted all pin hazards. A fallback
     # reader without a plan always runs the full local closure instead.
@@ -1154,10 +1180,28 @@ def _kernel(frame, ledger, queue, side, *outputs):
 
     initial = _initial(frame, ledger, queue, row, hand, side)
     _, _, result = jax.lax.fori_loop(0, queue.counts[row], visit, (low, high, initial))
+    if queue.withheld is not None:
+        result = _withdraw(result, queue.withheld[row])
     _store(row, result, outputs)
 
 
-def project(bank, geometry, owners, initial, keep, counts, feasible):
+def _withdraw(result, muted):
+    """Suppress failed factual evidence without losing receiver permissions."""
+    # Preserve the original proof pair together or clear both words.
+    def filter_words(words):
+        """Clear exactly this hand's result when the scope was withdrawn."""
+        # The current owner has already completed its chronological walk.
+        return jnp.where(muted, jnp.zeros_like(words), words)
+
+    return result._replace(
+        roles=filter_words(result.roles), ready=filter_words(result.ready),
+        conditions=filter_words(result.conditions),
+        certificate=jax.tree.map(filter_words, result.certificate),
+        factual=jax.tree.map(filter_words, result.factual),
+        excluded=filter_words(result.excluded))
+
+
+def project(bank, geometry, owners, initial, keep, counts, feasible, order=None, withheld=None):
     """Project all local alternative facts in one GPU launch per physical batch.
 
     Args:
@@ -1168,12 +1212,15 @@ def project(bank, geometry, owners, initial, keep, counts, feasible):
         keep: Exact chronological membership words per owner.
         counts: Number of participating local groups per owner.
         feasible: Which owners have certified physical support.
+        order: Optional owner publication demand in physical coordinates.
+        withheld: Optional suppressed factual publications for requested rows.
 
     Returns:
         Roles, responses, condition flags, guarantees and receiver permissions.
     """
     # The existing membership words suffice to read every eligible clue.
-    queue = _Queue(owners.game, owners.observer, keep, counts, owners.settled, feasible)
+    queue = _Queue(owners.game, owners.observer, keep, counts, owners.settled, feasible,
+                   order, withheld)
     scope = owners.scope
     closure = owners.closure
     # The original seats already determine both halves of the adjustable

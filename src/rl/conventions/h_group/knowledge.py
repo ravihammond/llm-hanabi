@@ -22,13 +22,12 @@ from . import (
     matching,
     provenance,
     workers,
-)
-from . import (
     clue_sources,
     observed_sources,
     observer_scopes,
     preview_history,
     record_geometry,
+    requested_owner,
     role_projection,
     scope_records,
     scope_recovery,
@@ -991,7 +990,6 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         proof: Dependencies behind the initial identity words.
         physical_valid: Whether each game's physical frames are feasible.
         needed: Requested original scopes in a prospective clue queue.
-        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Final scope state, four SELF snapshots, ordinary sources and imports.
@@ -1096,7 +1094,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         history: Previous training donors for shared full-observer previews.
         project_pass: Optional projection for changed permissions at the scope width.
         previous: Optional stable cards and grounded bounds before the last event.
-        query: Required observer and hand pairs, or every pair when omitted.
+        index: Previous clue positions and changes to original responses.
 
     Returns:
         Shared scopes with all four original SELF stages. When project_pass
@@ -1139,7 +1137,7 @@ def prepare_context(state, authority, topology, observer_ids=None, *, actor_mask
         """
         # A sparse refresh must derive every owner of its selected games.
         # Without history, keep the existing per-owner preparation policy.
-        inputs = expand_inputs(inputs)
+        inputs = requested_owner.premises(inputs, query)
         support, proof = inputs.ground & inputs.raw, inputs.original_dependencies
         physical_valid = jnp.all(physical.feasible, -1)
         needed = None
@@ -1331,7 +1329,7 @@ def _owned_requirements(context, cohorts):
 
 def _source_projections(
     context, frame, cohorts, sources, reserved_mask, reserved_dependencies, packed,
-    publication=(),
+    publication=(), order=None,
 ):
     """Reduce shared suppliers only for each modeled owner's requested cards.
 
@@ -1344,6 +1342,7 @@ def _source_projections(
         reserved_mask: Combined side/group coverage from the existing law loop.
         reserved_dependencies: Winning original reader pairs [25, 2] per scope.
         publication: Raw roles, responses and withheld scopes for a final hand.
+        order: Optional physical owner addresses needed by a selected action.
 
     Returns:
         Duplicate identity words or all compact hand facts when requested.
@@ -1355,7 +1354,8 @@ def _source_projections(
     owners = jnp.broadcast_to(jnp.arange(shape[2]), prefix)
     args = (
         context.support, context.dependencies, owners,
-        jnp.broadcast_to(context.base.belief[:, :, None], shape),
+        (jnp.broadcast_to(context.base.belief[:, :, None], shape) if order is None
+         else context.base.belief[:, :, None]),
         *frame, *context.inputs, *sources,
         cohorts.mask, cohorts.dependencies,
         reserved_mask, reserved_dependencies, *publication,
@@ -1391,12 +1391,13 @@ def _source_projections(
             support, inputs.raw, inputs.ground, inputs.positive, inputs.strong,
             proof, inputs.bits, inputs.hidden, inputs.owned, inputs.capacity,
             inputs.dead, sources.masks, sources.dependencies, *values[17:21],
-            target_indices=owner * hand + jnp.arange(hand),
+            target_indices=owner[..., None] * hand + jnp.arange(hand),
             touch_marked=touch_marked != 0, frame=(slots, valid),
-            packed=packed, publication=publish,
+            packed=packed, publication=publish, order=order,
         )
 
-    result = workers.map_jobs(project, *queued)
+    # Read requested rows without gathering the entire proof.
+    result = workers.map_jobs(project, *queued) if order is None else project(*queued)
     return jax.tree.map(lambda value: value.reshape(prefix + value.shape[1:]), result)
 
 
@@ -1484,7 +1485,6 @@ def _role_jobs(
         include_receivers: Append accepted alternative permissions and receiver beliefs.
         visible_sources: Optional final source words and dependencies used only
             to qualify shared guarantees against existing visible copies.
-        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Three role fields, optional supplier fields, and optional alternative
@@ -1492,14 +1492,11 @@ def _role_jobs(
     """
     # Original records are shared across all modeled owners of one observer.
     projected = observer_scopes.project(
-        context,
-        bank,
-        diagnostics=diagnostics,
-        include_guarantees=include_guarantees,
-        owner_only=owner_only,
-        include_receivers=include_receivers,
-        visible_sources=visible_sources, query=query,
-    )
+        context, bank, diagnostics=diagnostics, include_guarantees=include_guarantees,
+        owner_only=owner_only, include_receivers=include_receivers,
+        visible_sources=visible_sources, query=query)
+    if query is not None:
+        return projected
     withheld = scope_recovery.withheld(context)
     factual = projected[:-1] if include_receivers else projected
     factual = jax.tree.map(
@@ -1559,22 +1556,25 @@ def project_ready(context, bank, topology, query=None):
         context: Shared full-observer or actor-only temporary scopes.
         bank: Original accepted observer clue records.
         topology: Static standard player and hand geometry.
-        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         KnowledgeResult with compact facts and explicit calculation failure.
     """
     # A recovery can replace the evidence without moving a single card. Keep
     # one concealed frame for both the collective and duplicate-copy counts.
-    frame = _semantic_geometry(
-        context.support.shape, context.inputs.hidden, context.observer_ids)
+    frame = (_semantic_geometry(context.support.shape, context.inputs.hidden, context.observer_ids)
+             if query is None else (context.inputs.hidden, context.observer_ids[..., None]))
     cohorts = _cohort_jobs(context, frame)
     context = scope_recovery.repair(context, ~cohorts.feasible)
-    cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
+    if query is None:
+        cohorts = scope_recovery.clear_sources(cohorts, context.simplified)
     sources = _observed_jobs(context, bank)
+    query = requested_owner.addresses(query)
+    visible = _visible_sources(context, sources) if query is None else (
+        context.base.belief[:, :, None], sources.masks, sources.dependencies)
     roles, ready, conditions, reserved_mask, reserved_dependencies, focus_plays, receiver = _role_jobs(
         context, bank, include_guarantees=True, owner_only=True, include_receivers=True,
-        visible_sources=_visible_sources(context, sources), query=query)
+        visible_sources=visible, query=query)
     # The four duplicates, retirement, and independent readiness all use the
     # same target identities. The compact path reads them once per owner.
     packed = storage.packed(bank)
@@ -1582,7 +1582,7 @@ def project_ready(context, bank, topology, query=None):
                 and cohorts.members.ndim == cohorts.mask.ndim)
     publish = (roles, ready, cohorts.members, scope_recovery.withheld(context)) if complete else ()
     answers = _source_projections(context, frame, cohorts, sources, reserved_mask,
-                                  reserved_dependencies, packed, publish)
+                                  reserved_dependencies, packed, publish, query)
     if complete:
         support, good, duplicate, role_words, ready_words, strong, required = answers
         selected = (support, good, duplicate, conditions)
@@ -1629,7 +1629,6 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
         topology: Static standard player and hand dimensions.
         capture: Whether the training loop will consume next-turn donor inputs.
         previous: Optional stable cards and grounded bounds before the last event.
-        query: Optional mask of observer and hand pairs used by the caller.
 
     Returns:
         Ready facts and failure flags, optionally paired with preview donors.
@@ -1646,7 +1645,6 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
                 events.
             prior: Grounded bounds for these same games before the event.
             earlier: Original reader permissions for this tile.
-            query: Required observer and hand pairs in this tile.
 
         Returns:
             Ready facts, inference-failure flags and any requested donor inputs.

@@ -33,6 +33,7 @@ class _Readers(NamedTuple):
     observers: jax.Array
     targets: jax.Array
     counts: jax.Array
+    order: jax.Array | None = None
 
 
 class _Members(NamedTuple):
@@ -260,6 +261,12 @@ def qualify(frame, row, position):
         strong=read(scope.strong), hidden=read(scope.hidden), owned=read(scope.owned),
         dead=scope.dead[row], playable=scope.playable[row], bits=read(scope.bits),
         original_dependencies=read(scope.original_dependencies))
+    if len(visible) == 3:
+        # The observation pass may have replaced a visible supplier even
+        # where no original touch exists. Keep its proof beside its word.
+        marked = ~facts.hidden & (visible[0] != 0)
+        visible = (jnp.where(marked, facts.ground, visible[1]),
+                   jnp.where(marked[:, None], facts.bits, visible[2]))
     involved = jnp.zeros_like(slots, dtype=jnp.uint32)
     own = frame.targets[row, jnp.arange(4)]
     for half in (0, 1):
@@ -289,7 +296,19 @@ def _kernel(owners, ledger, queue, laws, reserve, touches, counts, stable, pins)
         pins: Copy limits that every direct alternative can reuse.
     """
     # Use one actual hand and its current evidence for every original group.
-    row = pl.program_id(0)
+    outputs = laws, reserve, touches, counts, stable, pins
+    if queue.order is None:
+        return _prepare(pl.program_id(0), owners, ledger, queue, *outputs)
+    from . import requested_owner
+
+    row, active = requested_owner.position(queue.order)
+    owners = requested_owner.bind(owners, row, queue.order.shape[0])
+    pl.when(active)(lambda: _prepare(row, owners, ledger, queue, *outputs))
+
+
+def _prepare(row, owners, ledger, queue, laws, reserve, touches, counts, stable, pins):
+    """Build all three chronological orders only for a demanded hand."""
+    # Deferred rows have no reader in the owner kernel.
     scope = owners.scope
     capacity = round_kernel._capacities(scope, row)
     frame = SimpleNamespace(cards=scope.cards, hidden=scope.hidden, bits=scope.bits,
@@ -319,7 +338,7 @@ def _shapes(rows):
     return (field(2),) * 3 + fields + ((field(),) * 3,)
 
 
-def plan(bank, geometry, owners, suppliers):
+def plan(bank, geometry, owners, suppliers, order=None):
     """Prepare all three orders beside the owner-specific proof fields.
 
     Args:
@@ -327,6 +346,7 @@ def plan(bank, geometry, owners, suppliers):
         geometry: Positions and immutable projection eligibility.
         owners: Numerical reader rows.
         suppliers: Original and visible sources for the same owners.
+        order: Optional physical owner permutation derived from action demand.
 
     Returns:
         Complete owner inputs, group and side schedules, and group counts.
@@ -339,7 +359,7 @@ def plan(bank, geometry, owners, suppliers):
         positive = (bank.touch_belief_masks != 0).any(-1)
     ledger = _Ledger(geometry, bank.accepted, bank.interpreted, bank.belief_retired,
                      alive, reserved, bank.target, positive)
-    queue = _Readers(owners.game, owners.observer, owners.targets, bank.count)
+    queue = _Readers(owners.game, owners.observer, owners.targets, bank.count, order)
     rows = owners.game.size
     run = pallas_backend.call(
         _kernel, out_shape=_shapes(rows), grid=(rows,), name="hsm_owner_plan",
