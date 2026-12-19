@@ -168,3 +168,28 @@ eight live records per observer. More than eight takes the original full
 path. In 3,200 CPU comparisons against the full permission calculation the
 two evidence words, membership count and all three initial conditions
 agreed, including records at both ends of a full 40-record history.
+
+## Which readings can consume an entire side card?
+
+[Codeforces 165E](https://codeforces.com/problemset/problem/165/E) asks whether
+a word has a disjoint partner. Here a local reading conflicts when the side
+card's useful identities have no overlap with the complement of its reservation.
+Every eligible reservation is either a singleton or all ranks of one colour
+up to some rank. That structure lets the reader answer four queries without
+creating a tensor for every pair of a reading and a card.
+
+1. Retain only readings consistent with the original visible focus. Record
+   the empty case and the case in which live readings exist but none apply.
+2. Union the singleton reservations. Separately union the prefixes. In each
+   colour the union of prefixes is the longest actual prefix.
+3. An empty useful set always conflicts with an applicable reading. A
+   singleton conflicts when its bit is reserved. For a nonempty set of a
+   single colour, test whether the longest prefix covers every bit. No one
+   reading can consume a set spanning more than one colour.
+4. Test exceptions for completion, Trash, duplication, and excess copies
+   separately. A reservation common to *all* live readings still requires
+   intersection, including the veto of an unqualified reading.
+
+The CPU comparison exercised 1,024 synthetic decisions for five observers
+and checked 42 output fields, including 2,079 factual acceptances and 1,301
+nonzero touch masks. This checks the algorithm independently from timing.

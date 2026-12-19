@@ -524,3 +524,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9633773](portable/pallasl40nativecharged.csv) averaged 1.700 ms over all 20 turns starting with 1,024 active games. It finished 54,193 decisions in 57 turns. The added total was 103.900 ms and the complete mean was 1.823 ms. It used 294.3 additional events per fully active turn. At that mix, 200 µs would buy about 35 events. On the same turn numbers in a different completed draw, [the parent reader](portable/pallasl40nativecleanreader.csv) averaged 1.653 ms. The new ranking alone does not establish a faster implementation.
 
 [Job 9633789](portable/pallasl39fifo.csv) measured the demand for wait evidence during an untimed full replay. Of 47,374 stored observer records on an average fully active turn, 21.8 contained a supplier or a waiting attempt. The maximum was 53 records across all games and two in one reader. Keep a complete path for longer histories. These observations only guide the common storage size.
+
+### Using the original ledger to answer hypothetical questions
+
+[Job 9633997](portable/pallasl39directrows.csv) kept actual clues at their original positions and filled spare rows with the questions needed for discards. Every question used the original game address for clue history and retained its own working evidence. It averaged 1.704 ms over 26 fully active turns and 1.778 ms over all 57, with all 54,223 decisions matched. The earlier version that gathered the ledger averaged 1.902 ms on 48 fully active turns and 1.887 ms overall. These are different draws.
+
+[Job 9633895](portable/pallasl39epoch.csv) avoided a ledger write when all incoming waits agreed with the stored values. A single changed observer still triggered a full copy. The two writes took 42 µs on turn 40. Fully active timing was 1.896 ms across 48 turns and whole-game timing was 1.879 ms over 56.
