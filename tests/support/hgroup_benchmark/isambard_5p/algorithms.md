@@ -107,3 +107,36 @@ be needed, even if no game ever finds a witness. The CPU interpreter
 handled all 40,960 questions in this worst case without a repeated address.
 This check concerns scheduling. The full independent GPU replay decides
 whether the implementation preserves the tracker.
+
+## Separate records by the number of dependencies
+
+[Errichto’s Codeforces tutorial](https://codeforces.com/blog/entry/96713?locale=en)
+and the [ABC219 G editorial](https://atcoder.jp/contests/abc219/editorial/2664)
+divide vertices by degree. The AtCoder algorithm forwards changes from a
+small neighborhood immediately. It stores changes from large neighborhoods
+at the source and applies them on demand. A shared card can occur in many
+historical wait proofs without appearing in any active requirement.
+
+The first cut separates records with no prerequisite from those requiring
+the ordered stage calculation. Test the low 22 bits of the packed stage
+words together. If they are all clear, there is no identity, role,
+conditional or enabled candidate. For the five original alternatives let
+A be the union of alive Plays and Saves, E the union of eligible alive
+Plays and all alive Saves, and U the unretired part of A evaluated per
+alternative. The six reader masks are (A, E, 0, 0, 0, A). The four
+projection masks are (A, U, 0, 0). Take these unions before combining
+alternative identities. A retired Play can share an identity with a live
+Save. Preserve the original focus, every wait reader, side beliefs and
+reservations. The CPU interpreter matched 20,800 group comparisons with
+the general implementation, including mixed groups and aliased refreshes.
+
+## Reuse a matching across a visible draw
+
+A public clue supplies its own post-clue literal support, regardless of
+the convention verdict. If both concealed hands stay fixed across a
+card action, the departing card was already visible. Only the replacement
+draw can reduce the available stock. Count the concealed slots that had
+any support for that face. When this upper bound fits the remaining copies
+and no old edge vanished, every previous assignment is still valid.
+No new assignment can appear under reduced stock. Recompute the pair
+whenever the certificate fails, including missing support or a new deal.
