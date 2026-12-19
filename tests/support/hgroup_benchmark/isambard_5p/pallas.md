@@ -412,3 +412,20 @@ averaged 1.983 ms over 48 fully active turns and 1.936 ms over 57 turns.
 The [ledger](portable/pallasl40carryledger.csv) and [two-plane response](portable/pallasl40carryplanes.csv)
 experiments also matched every game. Both exceeded 1.97 ms on the
 all-active measure. None of these four draws establishes a new lead.
+
+## First complete run with two-word scheduling
+
+[Job 9631528](portable/pallasl39segments.csv) matched on 54,267 actions
+over 58 turns. It added 109.802 ms in total and averaged 1.893 ms over
+the complete batch. The 48 all-active turns averaged 1.938 ms, with
+1.964, 1.892 and 1.959 ms by pair. On pair two, plain was slightly slower
+and tracked slightly faster. The largest spike was in the *tracked* call
+on turn 41 of pair one at 5.455 ms. All samples are retained. The
+[profile](portable/pallasl39segments-events.csv) recorded 300 extra
+events per turn on average and 323 at peak. To reach 200 µs, the observed
+all-active mix would allow about 33 extra events.
+
+[Demand through settlement](portable/pallasl40nativeneeded.csv) took
+1.943 ms on 48 all-active turns. The [idle reader trial](portable/pallasl40nativeidle.csv)
+averaged 1.989 ms over 49 all-active turns. GPU lowering failed for job
+9631896 before a usable run. It retains no score.
