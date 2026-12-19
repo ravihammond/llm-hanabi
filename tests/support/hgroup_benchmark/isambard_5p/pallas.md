@@ -178,3 +178,14 @@ this version. [Job 9628958](portable/pallasl40nativeclosed.csv) removed
 repeated copy checks for an owner and reduced the sampled owner kernels
 from 218 to 180 µs. It measured 2.190 ms on 35 all-active turns and 2.166
 ms over 57 turns. An independent draw is needed to judge the difference.
+
+### Independent physical transition run
+
+[Job 9629002](portable/pallasl39public.csv) repeated the physical transition
+trial on fresh games. The mean added time when all games were active rose
+from 2.152 to 2.225 ms over 40 turns. The complete mean was 2.159 ms over 58
+turns. [Job 9629012](portable/pallasl40carryanswers.csv) also shared the
+response lookup and measured 2.192 ms over 36 all-active turns and 2.155 ms
+over 58 total turns. The lower complete mean does not establish an
+all-active improvement. The next test combines these changes with early
+owner settlement and fewer repeated copy checks.
