@@ -302,3 +302,21 @@ All 58 turns averaged 1.9582 ms added and totalled 113.578 ms. The complete
 draw averaged 302 extra events and peaked at 329. All 54,392 live decisions
 and the frozen lanes matched the independent replay. The 200 µs target
 would require another 10.04× speedup at this all-active mean.
+
+## Independent checks on dispatch and stored evidence
+
+The [second discard trial](portable/pallasl39second.csv) averaged 2.151 ms
+over 41 turns with every lane active and 2.097 ms over all 58 turns. The
+earlier 2.062 ms result did not repeat. Keeping that shortcut separate
+avoids assigning its outlier to the main implementation. Two independent
+runs of the compact reader calculation measured 2.1072 and 2.1073 ms with
+all games active. [Job 9630822](portable/pallasl39united.csv) added the
+shared physical solve and reached 2.065 ms across 43 all-active turns
+and 2.023 ms over all 57 turns.
+
+A corrected [packed record trial](portable/pallasl40carryguarded.csv)
+bounded the unused shift counts that exceeded the width of an integer.
+This draw passed all checks but cost 2.202 ms with all games active.
+Another [trial](portable/pallasl40carrywitnesses.csv) without the stage
+encoding also passed. That narrows the cause of job 9630366's failure
+without proving it on the same hands.
