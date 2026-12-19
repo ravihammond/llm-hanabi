@@ -359,3 +359,25 @@ still requires eliminating about 90% of its wall time.
 An independent [observer experiment](portable/pallasl40nativetarget.csv)
 measured 1.935 ms over 46 fully active turns and 1.905 ms across 58 turns.
 The active means are close enough to warrant fresh repetitions of both.
+
+## How game length changes the comparison
+
+[Job 9631076](portable/pallasl40nativeclaims.csv) reworked which original
+claims each owner reads. Its all-active mean was **1.863 ms** over 26 turns
+with paired means of 1.869, 1.843 and 1.878 ms. Across all 57 turns,
+54,236 actions and 1,024 finished games it added 109.696 ms, or 1.924 ms
+per turn. All checks passed. For 200 µs at this mix, the estimates are
+35 events or 503 visible operations, about 9.32× less wall time.
+
+The columns below use complete paired recordings. The shared turns column
+is a sensitivity check on the same turn numbers for all three draws.
+The ranking uses **all** turns starting with 1,024 active games.
+
+| Job | All active turns | Plain ms on those turns | Tracked ms on those turns | Added ms | Added ms on shared turns 1–26 | Complete mean added ms |
+|---|---:|---:|---:|---:|---:|---:|
+| [9631076](portable/pallasl40nativeclaims.csv) | 26 | 1.966 | 3.829 | 1.863 | 1.863 | 1.924 |
+| [9631061](portable/pallasl39candidate.csv) | 40 | 1.943 | 3.864 | 1.921 | 1.848 | 1.911 |
+| [9630996](portable/pallasl40nativetarget.csv) | 46 | 1.920 | 3.854 | 1.935 | 1.831 | 1.905 |
+
+The ordering reverses on shared turn numbers. Repeat each implementation
+before attributing its observed lead to a source change.

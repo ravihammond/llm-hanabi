@@ -85,3 +85,25 @@ mandatory copies from packed residual reachability. Free copies count as
 escape paths. Test infeasibility, competing singleton claims, multiple copies
 and changed proofs. The first implementation matched 16,384 CPU frames
 across six outputs and 300 owners across 55 fields.
+
+## Answer the existence question using two words per game
+
+[Adamant's Fenwick bitset](https://codeforces.com/blog/entry/136180?locale=en&mobile=true)
+splits a set into words, counts the members of each word and resolves local
+ranks with bit operations. The [ABC258 G editorial](https://atcoder.jp/contests/abc258/editorial/4254)
+uses word intersections and population counts to count common neighbors.
+For a five-player discard, the candidates fit in one 20-bit color word and
+one 20-bit rank word. A bit's position in its game is the population count
+of occupied lower bits plus the number of candidates in earlier words.
+
+A prefix sum across the games assigns every question in a wave a unique
+address. [Merrill and Garland](https://research.nvidia.com/index.php/publication/2016-03_single-pass-parallel-prefix-scan-decoupled-look-back)
+show how scan supports compaction. Our 1,024 counts fit in one Pallas
+program. If the candidates exceed the available workers, give every
+remaining game at least one slot. Each game folds its own interval of
+answers, remembers incomplete evaluations and clears the visited bits.
+A witness retires that game's remaining questions. At most 40 waves can
+be needed, even if no game ever finds a witness. The CPU interpreter
+handled all 40,960 questions in this worst case without a repeated address.
+This check concerns scheduling. The full independent GPU replay decides
+whether the implementation preserves the tracker.
