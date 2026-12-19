@@ -530,3 +530,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9633997](portable/pallasl39directrows.csv) kept actual clues at their original positions and filled spare rows with the questions needed for discards. Every question used the original game address for clue history and retained its own working evidence. It averaged 1.704 ms over 26 fully active turns and 1.778 ms over all 57, with all 54,223 decisions matched. The earlier version that gathered the ledger averaged 1.902 ms on 48 fully active turns and 1.887 ms overall. These are different draws.
 
 [Job 9633895](portable/pallasl39epoch.csv) avoided a ledger write when all incoming waits agreed with the stored values. A single changed observer still triggered a full copy. The two writes took 42 µs on turn 40. Fully active timing was 1.896 ms across 48 turns and whole-game timing was 1.879 ms over 56.
+
+### Share observer hands until the final reader is known
+
+[Job 9634059](portable/pallasl40nativesplice.csv) selected prior and revised evidence at the final handoff. On turn 40 a single 33 µs program replaced three donor gathers and a patch that together took 60 µs. The 45 fully active turns averaged 1.782 ms and all 57 averaged 1.769 ms. The 1,024-game path needs an independent repeat. Small batches that split across tiles must keep their original dimensions.
+
+[Job 9634098](portable/pallasl39ranks.csv) tested the [rank-prefix method](algorithms.md#which-readings-can-consume-an-entire-side-card). All 54,330 decisions and their states matched. Its 1.859 ms over 49 active turns and 1.820 ms over the full 58 were slightly slower than the original judge on a different cohort. Leave this variant experimental.
