@@ -458,3 +458,5 @@ and [shared hand calculation](portable/pallasl40deddirect.csv) both matched
 independent replay. Their complete means were 1.934 and 1.991 ms.
 
 The direct-address repeat averaged 1.8073 ms over 23 fully active turns and 1.9269 ms over 57 complete turns. The joint version averaged 1.9312 ms over 45 fully active and 1.9123 ms complete. The frontier scheduler averaged 1.9428 ms over 47 fully active and 1.9129 ms complete. That evidence does not establish a speedup for the new schedule. The rank-slot experiment matched this draw but its initial all-zero header can exceed the valid word shift range. Exclude that encoding from integration.
+
+A four-way test of hand publication, history traversal and ledger encoding finished another 4,096 games. Island measured 1.8957 ms over 34 fully active turns and 1.9040 ms over 59 complete turns. Compact measured 1.9494 and 1.9274 ms, respectively. Weave and FIFO both exceeded 2 ms on fully active turns. Reducing the cost of named kernels did not establish a repeatable reduction in the production step.
