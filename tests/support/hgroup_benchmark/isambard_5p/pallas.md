@@ -478,3 +478,11 @@ A separate instrumented replay of [job 9632411](portable/pallasl40nativeimpact.c
 Six fresh draws completed every replay. The quickest fully active mean in this group was 1.765 ms for the scoped reader over 24 turns, with 1.867 ms over 57 turns. The older observer family could substitute a pooled supplier proof for an unmarked visible card. The dedicated CPU case caught this even though the random GPU states agreed. Keep these as measurements only. The corrected reader keeps both the visible and the pooled proof.
 
 The joint update avoided many separate repairs, from 46 of 57 turns for the scoped draw to 9 of 58 for the joint draw. Its wider addressing cost outweighed the savings. The response timeline lowered the sampled commit from 65.3 to 54.3 µs, but left 1.959 ms across 48 fully active turns. These samples do not establish a repeatable whole-turn improvement.
+
+### Corrected observer selection on the training branch
+
+Job 9633288 runs the implementation in `bbcf2bad`. Keep every observer for a real clue. A card play or discard asks for the acting hand from each observer, plus the giver's row when alternative clues matter. A visible card keeps its own evidence even when no role was requested. The CPU interpreter agreed on 256 local games over 12 transitions, all seven focused tests passed and the unchanged verifier passed all 21 approved games.
+
+The 18 turns starting with 1,024 active games averaged 1.996 ms plain and 3.719 ms tracked. The added means of 1.700, 1.710 and 1.760 ms give 1.723 ms overall for this interval. All 54,240 moves finished across 57 turns. The complete run averaged 1.854 ms added or 105.67 ms total. This agrees more closely with the earlier whole-game results than the different lengths of the opening intervals suggest.
+
+In the separate diagnostic job 9632964 the first round left 207,402 of 209,920 SELF requests and 438,481 of 450,880 foreign requests idle over 41 fully active turns. Later rounds still changed support in 10 and 25 cases respectively. Any approach that collapses stages must continue on those cases and preserve changes to evidence even when the final support stays the same.
