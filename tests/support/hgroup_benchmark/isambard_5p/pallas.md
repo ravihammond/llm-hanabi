@@ -512,3 +512,9 @@ The joined numerical trial 9633368 passed its random draw, but an independent lo
 When a game has no selected clue, its vacant row can answer a question for a different game. Restore only that answer to the original discard. All 57 turns finished in job 9633498. It needed the separate witness program on two turns, down from 47 in 57 for 9633288. But the cost of gathering extra observer information left it at 1.902 ms over 48 fully active turns, with 1.887 ms over the whole run. This motivates using original game addresses for every historical lookup.
 
 Sharing permission tests for revealed cards in 9633564 kept all 54,226 moves correct. Its fully active interval averaged 1.817 ms over 30 turns, with 1.852 ms over all 57. Its whole-game performance was close to the parent. Job 9633338 reached its scheduler limit during rehearsal and has no eligible timing.
+
+### Revising individual observers
+
+A response can change one observer's view while all other readers still agree with their stored results. Job 9633724 recalculated only the changed observers, retaining each physical seat's original evidence and deductions. It used this path on 43 of 58 turns. Above 40 readers or with stale premises, the complete calculation remains available. At 1,024 active games it averaged 1.808 ms over 44 turns. The complete run averaged 1.796 ms. The earlier version and its repeat measured 1.783 and 1.823 ms over 38 active turns each. A separate combination in 9633725 brought the active event count down to 275.5 on average but still cost 1.815 ms over 46 active turns and 1.797 ms across all 57. All matched the independent reference.
+
+Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 fully active turns and 1.813 ms over 58 turns. Counting just the programs with an HSM name on turn 40 already gives 1,083 µs. A 200 µs budget requires changes to the owner and deduction passes too.
