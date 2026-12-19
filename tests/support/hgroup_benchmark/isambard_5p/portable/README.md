@@ -962,3 +962,29 @@ trial and the settled focus trial added 14.060 and 14.025 ms overall.
 Neither beat direct preview selection. Job 9598165 reached its time limit
 during compilation of the tracked step. The smaller isolated graph for
 moving a chain of cards did not yield a measurement in the full program.
+
+### Direct owners and forecast packets on 19 December
+
+Job 9600000 combined direct owner reads with sparse side evidence and
+reduced the turn 40 projection attribution from 2,045 to 1,247 microseconds
+relative to 9598047. Its three mean deltas were 12.692, 12.814 and 12.768 ms.
+All 48 fully active turns averaged 13.215 ms. The mean, slowest turn and
+tightest wall allowances are 244, 262 and 223 extra events at the observed
+cost. The mapped mean of 150,719 HLO operations and 14.84 billion logical
+results gives separate estimates of 11,814 operations or 1.16 billion
+results per millisecond.
+
+The forecast packet in 9599928 averaged 12.948 ms overall and 13.170 ms
+across 37 full turns. Over those same first 37 turns 9600000 averaged
+13.277 ms, and the packet parent averaged 13.528 ms. On turn 40,
+preparation took 2,659 vs 3,109 microseconds for the parent while
+projection stayed near 1,370. Fresh draws have different games and
+different fallback rates. Both leaders warrant repeats.
+
+The independent turn 40 hardware sample in 9598815 matched 1,024 active
+games and took 14.816660 ms extra. Plain used 52 graph and 12 direct
+launches, tracked used 160 and 168. Net instructions were 2,277,811,534
+warp and 62,848,572,093 thread. That gives a same-mix allowance of
+153,733,131 warp or 4,241,750,306 thread instructions in 1 ms on this turn.
+The greedy matching trial 9599949 exhausted memory compiling the tracked
+call. Its smaller isolated graph gave no end-to-end measurement.
