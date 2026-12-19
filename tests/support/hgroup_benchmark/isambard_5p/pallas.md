@@ -472,3 +472,9 @@ The observer rewrite repeated at 1.8901 ms over 45 fully active turns and 1.8543
 The extra pass for a discard disappeared on 18 of the 41 fully active turns when a spare worker evaluated a promising clue with the selected actions. In the interpreter-fix draw it disappeared on 1 of 30. Different draws give different questions. The new run averaged 1.9328 ms fully active and 1.9085 ms complete. The direct SELF shortcut failed during lowering in job 9633152 and has no measured time.
 
 A separate instrumented replay of [job 9632411](portable/pallasl40nativeimpact.csv) verified every revision over 57 turns. Across 51,200 decisions before the first terminal action, 461 observer revisions affected 374 games. Only 332 revisions changed either the prepared decisions or donor evidence. A sparse algorithm must still handle the peak and preserve any changed proof. The dense response combination in job 9632973 removed the named commit kernel, but its fully active mean rose to 2.0826 ms.
+
+### Sharing observer work and response history
+
+Six fresh draws completed every replay. The quickest fully active mean in this group was 1.765 ms for the scoped reader over 24 turns, with 1.867 ms over 57 turns. The older observer family could substitute a pooled supplier proof for an unmarked visible card. The dedicated CPU case caught this even though the random GPU states agreed. Keep these as measurements only. The corrected reader keeps both the visible and the pooled proof.
+
+The joint update avoided many separate repairs, from 46 of 57 turns for the scoped draw to 9 of 58 for the joint draw. Its wider addressing cost outweighed the savings. The response timeline lowered the sampled commit from 65.3 to 54.3 µs, but left 1.959 ms across 48 fully active turns. These samples do not establish a repeatable whole-turn improvement.
