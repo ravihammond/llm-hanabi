@@ -276,3 +276,18 @@ work to requested hands. It measured 2.107 ms over 43 fully active turns,
 2.131, 2.075 and 2.116 ms. All 1,024 games finished with exact replay on
 both jobs. The packed-record trial 9630366 changed 499 Follow and 495
 Violation decisions, first on turn 6 in lane 896. It has no qualifying time.
+
+## Pre-action calculation and prior physical support
+
+[Job 9630626](portable/pallasl39previous.csv) restored the preceding
+Grounded masks and card positions as upper bounds when solving the new
+physical boundary. The all-active mean of 2.042 ms covered 47 turns,
+with pair means of 2.066, 2.017 and 2.041 ms. All 1,024 games ended by
+turn 58. The complete mean was 2.0004 ms, totalling 116.022 ms.
+It passed all 67 state comparisons including frozen games.
+
+The earlier version without these bounds failed a second independent
+draw. Job 9630627 differed on support in turn 36, lane 273, and on support
+and Good Touch in turn 40, lane 517. The physical Grounded masks matched.
+The discrepancy is still under investigation. Passing a different draw
+does not establish its cause.
