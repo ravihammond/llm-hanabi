@@ -544,3 +544,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 [Job 9634270](portable/pallasl39directrepeat.csv) repeated direct question rows, with 50 fully active turns averaging 1.816 ms. The mean over all 57 was 1.796 ms. Both runs spent about 1.49 ms in extra device work per complete turn. Different first terminal times account for part of the gap between their fully active figures.
 
 [Job 9634258](portable/pallasl40nativebraid.csv) reduced sparse repairs to three turns. Preparing the version information consumed the savings on this draw. Mean added wall time was 1.796 ms over 42 fully active turns and 1.807 ms over all 57.
+
+### Spend unused clue rows and defer copying until the recipient is known
+
+[Job 9634513](portable/pallasl40nativetransfer.csv) resolved each observer's source before moving its evidence. The 29 fully active turns averaged 1.697 ms added. The complete 56 averaged 1.778 ms, totalling 99.592 ms. It checked 54,211 decisions and the frozen padding. At this workload, 290 extra events per fully active turn would have to fall to about 34 at unchanged cost to meet 200 µs.
+
+[Job 9634523](portable/pallasl39duet.csv) assigned unused rows to hypothetical questions without copying the observer ledger. It averaged 1.735 ms added over 44 fully active turns and 1.734 ms across all 58. The 258 extra events per fully active turn still consumed 1,472 µs of device time. Reducing the number of launches alone gives an incomplete picture of the cost.

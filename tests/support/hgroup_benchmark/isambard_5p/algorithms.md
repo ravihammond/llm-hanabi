@@ -193,3 +193,37 @@ creating a tensor for every pair of a reading and a card.
 The CPU comparison exercised 1,024 synthetic decisions for five observers
 and checked 42 output fields, including 2,079 factual acceptances and 1,301
 nonzero touch masks. This checks the algorithm independently from timing.
+
+## When a count can replace the whole matching
+
+The [ABC363 editorial](https://atcoder.jp/contests/abc363/editorial/10495?lang=en)
+uses nested deadlines to reduce Hall's condition to counts on prefixes.
+The [Potluck competition slides](https://codeforces.com/gym/105698/attachments/download/29920/day-5-potluck-slides.pdf)
+state the more general matching condition.
+[Zhang, Li and Zhang](https://ijcai.org/Proceedings/2018/194)
+partition the value graph to limit the edges that need filtering.
+Our two experiments use the particular shapes of the card domains.
+
+* In the first, spend each forced copy and order remaining cards by the
+  number of copies they could use. Peel the longest suffix where every
+  card has strictly more options than its one-based rank. Reinsert those
+  cards in increasing order. Each can still fit after any one additional
+  copy has been reserved. Only the unpeeled cards need a matching.
+* In the second, count the cards whose domains fit inside each original
+  domain. If they exceed its supply, the hand is impossible. If they use
+  up its supply, block the whole domain for every outside card. A mandatory
+  identity's evidence comes from the cards that belong to every saturated
+  set containing that identity.
+
+The second rule suffices if every connected tight or deficient family has
+a greatest domain. Otherwise take a maximal domain of greatest supply
+and an overlapping, incomparable maximal neighbor. Their union would have
+to fit in the number of cards whose supply is at most that of the first.
+Count one extra copy per new identity as a lower bound. If a pair could
+fit, use the original exact graph. Disconnected families charge disjoint
+supplies, so any deficit occurs in a component and a feasible tight family
+has only tight components.
+
+The two CPU comparisons covered 98,304 and 262,144 cases respectively.
+They included impossible hands, repeated identities, mandatory copies,
+the card sets behind those copies and the corresponding proof words.
