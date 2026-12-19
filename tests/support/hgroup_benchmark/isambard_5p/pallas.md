@@ -167,3 +167,14 @@ Job 9628389 completed all timed games, independent checks and standard
 profiles. A separate counter collection in this previously submitted job
 covered only part of the replay. Its hardware counts are excluded.
 Future counter runs collect their sample inside a complete game replay.
+
+### Sharing the ledger between predictions and committed games
+
+[Job 9628720](portable/pallasl39indexed.csv) used one set of immutable
+records for both calculations. Joining the remaining arrays cost 213 µs
+on the profiled turn, down from 380 µs in 9628372. The measured cost was
+2.607 ms over all 41 all-active turns and 2.586 ms over 57 turns. Reject
+this version. [Job 9628958](portable/pallasl40nativeclosed.csv) removed
+repeated copy checks for an owner and reduced the sampled owner kernels
+from 218 to 180 µs. It measured 2.190 ms on 35 all-active turns and 2.166
+ms over 57 turns. An independent draw is needed to judge the difference.
