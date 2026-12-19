@@ -582,3 +582,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 The same job checked which owner views could share a result. Of 447,852 fully active requests, 328,232 repeated an earlier set of roles and focus outputs. Requiring matching claims, receiver, touches and copies left 270,002 requests. Requiring matching support and ground evidence left 29,919. Sharing the smaller answer is a more promising direction.
 
 [Job 9634855](portable/pallasl40dedchronicle.csv) measured 1.626 ms over 35 fully active turns and 1.663 ms over 58 in total. Its three fully active pairs ranged from 1.612 to 1.647 ms. Job 9634854 was excluded after the independent replay found a disagreement in play route identities on turn 2, lane 717.
+
+## Combining giver-only questions with indexed responses
+
+[Job 9634981](portable/pallasl39cross.csv) combined the giver-only clue calculation, prefix ranks for spare workers, response votes and reuse of the previous index. Across 46 fully active turns the three pairs added 1.600, 1.608 and 1.649 ms. Their mean was **1.619 ms added**, with 1.905 ms plain and 3.524 ms tracked. Across all 57 turns the batch took 107.868 ms plain and 200.108 ms tracked, a 92.240 ms difference or 1.618 ms per turn. All 54,335 decisions matched.
+
+The profile averaged 245 extra GPU events and 1,358 µs of extra device work on fully active turns. [Job 9634769](portable/pallasl39heir.csv) averaged 228 events and 1,406 µs. Fewer events alone would have predicted the wrong winner. At the current cost per event the 200 µs target allows about 30 extra events.
