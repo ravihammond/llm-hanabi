@@ -168,25 +168,31 @@ def prepare(state, authority, active, topology, observer_ids=None, *,
         changes=requested, history=history if reuse else None)
     # A hypothetical response cannot revive assumptions withdrawn at this
     # boundary. Only a real later boundary reconsiders the original records.
-    context = scope_recovery.repair(context, original.simplified)
     failed = jnp.any(~context.physical.feasible, axis=-1)
-    if reuse:
-        changed |= failed[:, None]
 
     def project(current, bank):
         """Project only those games with a pending response to refresh."""
-        # The sparse and full widths use exactly the same inference rules.
+        # Both widths retain the same withdrawal rules and projection.
         return knowledge.project_ready(current, bank, topology)
 
     if reuse:
-        ready = jax.lax.cond(
-            jnp.any(changed),
-            lambda: _refresh_ready(context, passed.clues, project, changed, projected),
-            lambda: projected)
+        changed |= failed[:, None]
+
+        def refresh():
+            """Apply the original withdrawals before projecting stale observers."""
+            # The sparse branch gathers whole games, including original flags.
+            guarded = scope_recovery.repair(context, original.simplified)
+            return _refresh_ready(guarded, passed.clues, project, changed, projected)
+
+        ready = jax.lax.cond(jnp.any(changed), refresh, lambda: projected)
         facts = knowledge.KnowledgeResult(ready, failed)
     else:
-        facts = project(context, passed.clues)
-    context = scope_recovery.repair(context, facts.ready.simplified)
+        guarded = scope_recovery.repair(context, original.simplified)
+        facts = project(guarded, passed.clues)
+    # Matching forecasts and committed permissions already saw the required
+    # withdrawals. The union closes the same SELF dependency in a single pass.
+    withdrawn = original.simplified | facts.ready.simplified
+    context = scope_recovery.repair(context, withdrawn)
     passed = passed.replace(ready=facts.ready, unresolved=passed.unresolved | facts.unresolved)
     return PreparedClues(passed, context, original)
 

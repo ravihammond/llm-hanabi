@@ -193,7 +193,7 @@ def _prompts(route, geometry, original, literal, proof, dependency, reader, play
 
 
 def collect(routes, geometry, cards, readers, proof, hidden, dependency, visible,
-            literal, original_proof, playable, active_only):
+            literal, original_proof, playable, active_only, targets=None):
     """Calculate both supplier channels using the same original positions.
 
     Args:
@@ -209,6 +209,7 @@ def collect(routes, geometry, cards, readers, proof, hidden, dependency, visible
         original_proof: Original unary evidence.
         playable: Current public ranks.
         active_only: Whether only current useful obligations are needed.
+        targets: Optional concealed positions for ordinary proofs.
 
     Returns:
         The selected ordinary or Prompt certificate for each lane and card.
@@ -224,6 +225,6 @@ def collect(routes, geometry, cards, readers, proof, hidden, dependency, visible
             return supplier_fold.winner(direct, None, cards.size)
         prompts = _prompts(route, window, original, literal, original_proof,
                            dependency, visible, playable)
-        return supplier_fold.winner(direct, prompts, cards.size)
+        return supplier_fold.winner(direct, prompts, cards.size, targets)
 
     return jax.vmap(lane)(routes, geometry)

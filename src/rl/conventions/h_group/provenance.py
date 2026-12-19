@@ -16,11 +16,12 @@ def card_bits(card_ids):
     Returns:
         Two uint32 membership words appended to the input shape.
     """
-    # Each card belongs to one of two words; invalid cards belong to neither.
-    safe = jnp.maximum(card_ids, 0)
-    bit = jnp.left_shift(jnp.uint32(1), (safe % 32).astype(jnp.uint32))
-    word = jnp.arange(2) == (safe // 32)[..., None]
-    return jnp.where(word & (card_ids >= 0)[..., None], bit[..., None], 0)
+    # Unsigned labels put the negative padding sentinel beyond both
+    # evidence words. Every shift stays inside a 32-bit word.
+    labels = jnp.asarray(card_ids).astype(jnp.uint32)
+    bit = jnp.uint32(1) << (labels & 31)
+    word = labels >> 5
+    return jnp.stack((jnp.where(word == 0, bit, 0), jnp.where(word == 1, bit, 0)), -1)
 
 
 def union(words, axis):
@@ -52,4 +53,6 @@ def intersects(left, right):
         Boolean overlap with the final word axis removed.
     """
     # Looking at both halves avoids any dependence on the process x64 setting.
-    return jnp.any((left & right) != 0, axis=-1)
+    low = left[..., 0] & right[..., 0]
+    high = left[..., 1] & right[..., 1]
+    return (low | high) != 0

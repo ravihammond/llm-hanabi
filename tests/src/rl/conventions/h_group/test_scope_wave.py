@@ -71,3 +71,37 @@ def test_active_readers_keep_original_premises_at_the_queue_boundary(monkeypatch
         expected = evidence, owners, games, seats, valid[games], jnp.full(games.shape, width)
         for actual, original in zip(result, expected, strict=True):
             np.testing.assert_array_equal(actual[active], original[active])
+
+
+@pytest.mark.jax
+def test_frozen_self_offers_follow_the_original_observer_through_compaction(monkeypatch):
+    """Check the shared SELF donor with multiple recipients and a short queue.
+
+    Args:
+        monkeypatch: Exercise the full parallel schedule on CPU.
+    """
+    # Each observer offers a different pair of evidence words. Two owners in
+    # one game can consume the same offer, including at the exact queue limit.
+    monkeypatch.setattr(workers, "parallel_tiles", lambda: True)
+    bank = SimpleNamespace(accepted=jnp.ones((3, 2, 40), bool))
+    geometry = SimpleNamespace(readings=True, program=True)
+    games, columns, owners = jnp.indices((3, 2, 5))
+    observers = 4 - columns
+    donor = jnp.arange(12, dtype=jnp.uint32).reshape(3, 2, 2)
+    order = jnp.array([29, 0, 25, 11, 4, 15])
+
+    def receive(current, inputs, bank, game, seat, physical, geometry, active, offered):
+        """Read the two words at each selected owner and expose the queue size."""
+        # The complete branch broadcasts its single donor axis across owners.
+        words = jnp.broadcast_to(offered, active.shape + (2,))
+        return words, seat, jnp.full(active.shape, active.size)
+
+    for count in (1, 4, 5, 6):
+        active = jnp.isin(jnp.arange(30), order[:count]).reshape(games.shape)
+        words, seats, sizes = scope_wave.advance_needed(
+            receive, owners, owners, bank, games, observers, jnp.ones(3, bool),
+            geometry, active, width=5, donor=donor,
+        )
+        np.testing.assert_array_equal(words[active], donor[games, columns][active])
+        np.testing.assert_array_equal(seats[active], observers[active])
+        np.testing.assert_array_equal(sizes[active], jnp.full(count, 5 if count <= 5 else 30))

@@ -173,35 +173,57 @@ def _restore(snapshot, data, giver):
     # Only a full shared queue can borrow from this game-first training carry.
     # The caller replaces every affected row before any reader consumes it.
     _, physical, base, inputs, geometry, observers = data
-    batch, players = observers.shape
+    players = observers.shape[-1]
     hand = snapshot.support.shape[-1]
-    owned, concealed, stages = _indices(observers, giver, players, hand)
+
+    # Put hand positions on their own axis so each consumer can select
+    # its original slots directly without a full clearing and scatter pass.
+    seats = jnp.arange(players)
+    owned = seats[:, None] == seats
+    outside = observers[..., None] == seats
+    acting = (giver.reshape((-1, 1)) == seats)[:, None, :, None]
+    concealed = acting & outside[:, :, None]
+
+    def place(mask, field, original=None):
+        """Broadcast an original hand into eligible owner positions."""
+        # Each trailing word or proof pair belongs to the same physical slot.
+        seat_axis = mask.ndim - 1
+        tail = field.shape[seat_axis:]
+        shape = mask.shape[:-1] + (players * hand,) + tail[1:]
+        eligible = mask.reshape(mask.shape + (1,) * len(tail))
+        hand_rows = jnp.expand_dims(field, seat_axis)
+        prior = jnp.zeros((), field.dtype) if original is None else original.reshape(
+            mask.shape + tail)
+        return jnp.where(eligible, hand_rows, prior).reshape(shape)
 
     def restore_source(field):
-        """Put each giver certificate back in the original reader frame."""
-        # Candidate replay supplies every recipient frame before it is read.
-        shape = inputs.ground.shape + field.shape[3:]
-        return jnp.zeros(shape, field.dtype).at[concealed].set(field)
+        """Restore each observer's concealed cards in the giver's frame."""
+        # A hand belongs to the giver before the owner dimension is broadcast.
+        return place(concealed, field[:, :, None])
 
     def restore_stage(field):
-        """Restore the round axis and original SELF card positions."""
-        # Foreign imports consume only the concealed observer's own slots.
-        current = jnp.moveaxis(field, 2, 0)
-        shape = (current.shape[0], batch, players, players * hand) + field.shape[4:]
-        return jnp.zeros(shape, field.dtype).at[stages].set(current)
+        """Keep the four immutable rounds in their original order."""
+        # One observer hand is present per frozen stage.
+        slots = jnp.broadcast_to(outside, (field.shape[2],) + outside.shape)
+        return place(slots, jnp.moveaxis(field, 2, 0))
 
-    # Every untouched occupied card must have a nonempty physical witness for
-    # validation. Only the original owner and giver slices supply permissions.
+    def restore_owner(ground, table, hidden):
+        """Apply the owned hand then the giver even when the two coincide."""
+        # The concealed words take precedence for overlapping cards.
+        all_owners = jnp.broadcast_to(owned, concealed.shape)
+        values = place(all_owners, table, ground)
+        return place(concealed, hidden[:, :, None], values)
+
     hidden = snapshot.concealed
-    words = inputs.ground.at[owned].set(snapshot.support)
-    proof = inputs.original_dependencies.at[owned].set(snapshot.dependencies)
+    words = restore_owner(inputs.ground, snapshot.support, hidden.support)
+    proof = restore_owner(inputs.original_dependencies, snapshot.dependencies,
+                          hidden.dependencies)
     history = jax.tree.map(restore_stage, snapshot.stages)
     # Use the ordinary certificates computed before this exact response's
     # deduction rounds. The refresh below replaces every stale row in full.
     counts = snapshot.counts
     return knowledge.PreparedContext(
-        physical, base, inputs, words.at[concealed].set(hidden.support),
-        proof.at[concealed].set(hidden.dependencies),
+        physical, base, inputs, words, proof,
         jax.tree.map(restore_source, hidden.sources), *history, counts,
         snapshot.feasible, observers, snapshot.simplified, geometry)
 

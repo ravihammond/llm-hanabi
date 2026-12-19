@@ -468,14 +468,8 @@ def empty_sources(shape):
     Returns:
         Zero identity, dependency, reader, and establishment source fields.
     """
-    # Each source keeps identity, target dependency and reader geometry
-    # separately.
-    return clue_sources.SourceProofs(
-        jnp.zeros(shape, jnp.uint32),
-        jnp.zeros(shape + (2,), jnp.uint32),
-        jnp.zeros(shape + (2,), jnp.uint32),
-        jnp.zeros(shape, jnp.bool_),
-    )
+    # Keep the same fields for single and batched readers.
+    return clue_sources.empty(shape)
 
 
 def put_sources(previous, index, values):
@@ -600,12 +594,7 @@ def import_self_sources(previous, own, owned, ordinary):
     # Established supplier evidence can cross scopes; numerical narrowing alone
     # does not become an original supplier promise.
     established = owned & own.established
-    imported = clue_sources.SourceProofs(
-        jnp.where(established, own.masks, 0),
-        own.dependencies,
-        own.readers,
-        own.established,
-    )
+    imported = own._replace(masks=jnp.where(established, own.masks, 0))
     previous = clue_sources.choose(previous, imported, require_same=False)
     return clue_sources.choose(previous, ordinary, require_same=False)
 
@@ -650,8 +639,13 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
     support, proof, sources, simplified = current
     revisit = True
     if scope_wave.enabled(bank, geometry):
+        # A conditioned reader retains at most its outer supplier hand.
+        # Other visible cards are singleton or empty and cannot be narrowed
+        # by an ordinary identity claim. All duties still require all cards.
+        concealed = sources is None or sources.masks.shape[-1] != support.shape[-1]
         words, evidence, candidate, revisit = scope_wave.advance(
-            support, proof, inputs, bank, games, observers, geometry, active=active, progress=True)
+            support, proof, inputs, bank, games, observers, geometry, active=active,
+            progress=True, concealed=concealed)
     elif active is None:
         words, evidence, candidate = map_scopes(
             scope_records.advance, support, proof, inputs, bank, games, observers, geometry)
@@ -659,41 +653,15 @@ def _advance_scopes(current, inputs, bank, games, observers, physical, geometry,
         bank = bank.replace(accepted=bank.accepted & active.any(-1)[..., None])
         words, evidence, candidate = observer_scopes.advance_needed(
             map_scopes, active, support, proof, inputs, bank, games, observers, geometry)
-    chosen = clue_sources.choose(sources, candidate, require_same=False)
+    # Conditioned foreign cards publish only their observer's own positions.
+    # All original evidence was available inside the counted deduction.
+    if sources is not None and sources.masks.shape[-1] != words.shape[-1]:
+        candidate = clue_sources.observer_hand(candidate, observers, sources.masks.shape[-1])
+    chosen = None if sources is None else clue_sources.choose(
+        sources, candidate, require_same=False)
     updated = scope_recovery.stage(
         words, evidence, chosen, inputs, simplified, physical)
     return updated, (updated[0] != support).any(-1) & revisit & ~updated[3]
-
-
-def _import_stage(current, own_index, same, owned, imports, ordinary_sources):
-    """Bring each frozen hand to all its foreign readers at once.
-
-    Args:
-        current: All owner results in their original seat order.
-        own_index: One SELF owner per observer.
-        same: Flags for the observer's own hand.
-        owned: Physical positions of the observer's own cards.
-        imports: Immutable exclusions for these owner and observer pairs.
-        ordinary_sources: Count certificates before the first SELF update.
-
-    Returns:
-        The exact incoming fields for the next parallel round.
-    """
-    # An observer has no other concealed hand in its own scope, so importing
-    # SELF into that row cannot remove any identity or append a dependency.
-    own, own_proof, own_sources, withdrawn = select_inputs(current, own_index)
-    words, proof, sources, simplified = current
-    words, proof = import_self(
-        words, proof, own[:, :, None], own_proof[:, :, None], imports)
-
-    # Only foreign owners borrow a new certificate. Preserve each SELF row
-    # in place so neither the round input nor its result needs a permutation.
-    offered = import_self_sources(
-        sources, select_inputs(own_sources, (slice(None), slice(None), None)),
-        owned[:, :, None], scope_recovery.clear_sources(
-            ordinary_sources, withdrawn[..., None]))
-    sources = workers.select_lanes(same, sources, offered)
-    return words, proof, sources, simplified | withdrawn[..., None]
 
 
 def _semantic_scope(support, proof, indices, valid, capacity):
@@ -931,6 +899,35 @@ def validate_context(context):
     return scope_recovery.validate(context)
 
 
+def _receive_readers(current, fields, bank, games, observers, physical,
+                     geometry, active, donor):
+    """Accept a lone observer offer, then advance only changing premises."""
+    # SELF sees no outer cards. Its offer cannot change the same row, even
+    # during the initial step before any other reader has received a packet.
+    own, own_proof, own_sources, withdrawn, owned, counts = donor
+    inputs, imports, same, local = fields
+    support, proof, sources, simplified = current
+    words, evidence = import_self(support, proof, own, own_proof, imports)
+    offered = import_self_sources(
+        sources, own_sources, owned, scope_recovery.clear_sources(counts, withdrawn))
+    chosen = workers.select_lanes(same, sources, offered)
+    incoming = words, evidence, chosen, simplified | withdrawn
+
+    # Only lost identities or fresh withdrawals can force another deduction.
+    # An imported certificate may still win, even with all domains unchanged.
+    narrowed = (words != support).any(-1)
+    repeat = active & (local | narrowed | withdrawn)
+
+    def step():
+        """Read all changing owners and retain the other imported offers."""
+        # A reader needs its own premise after the current frozen import.
+        updated, changed = _advance_scopes(
+            incoming, inputs, bank, games, observers, physical, geometry, repeat)
+        return workers.select_lanes(repeat, updated, incoming), repeat & changed
+
+    return jax.lax.cond(repeat.any(), step, lambda: (incoming, repeat))
+
+
 def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
                       physical_valid, needed=None):
     """Advance all four rounds while preserving each original SELF result.
@@ -957,7 +954,6 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
     same = observer_ids[..., None] == jnp.arange(support.shape[2])
     imports = prepare_self_import(inputs, own_inputs.ground[:, :, None])
     ordinary_sources = self_count_sources(own_inputs)
-    counts = select_inputs(ordinary_sources, (slice(None), slice(None), None))
     initial = (support, proof, empty_sources(support.shape),
                jnp.zeros(support.shape[:-1], bool))
     active = jnp.ones_like(initial[3]) if needed is None else needed
@@ -969,31 +965,19 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         current, waiting, local = carry
         first = number < 0
         receive = waiting & jnp.where(first, same, ~same | (number < 3))
-        frozen = select_inputs(current[:3], own_index)
+        frozen = select_inputs(current, own_index)
 
         def move():
-            """Deduce only after changed premises, or a first local visit."""
-            # Each import is preserved even if the local deduction can retire.
-            def receive_self():
-                """Read the corresponding SELF packet at this barrier."""
-                # All readers use this exact snapshot before advancing.
-                return _import_stage(current, own_index, same, own_inputs.owned, imports, counts)
-
-            incoming = jax.lax.cond(first, lambda: current, receive_self)
-            narrowed = (incoming[0] != current[0]).any(-1)
-            withdrawn = incoming[3] & ~current[3]
-            repeat = receive & ~current[3] & (local | narrowed | withdrawn)
-
-            def step():
-                """Advance the changing owners and retain unchanged imports."""
-                # Inactive addresses in the packed result carry no meaning.
-                update, revisit = scope_wave.advance_needed(
-                    _advance_scopes, incoming, inputs, state.clues, games,
-                    observers, physical_valid, geometry, repeat)
-                return workers.select_lanes(repeat, update, incoming), repeat & revisit
-
-            updated, changed = jax.lax.cond(repeat.any(), step, lambda: (incoming, repeat))
-            updated = workers.select_lanes(receive & ~current[3], updated, current)
+            """Read the same frozen SELF snapshot for each waiting owner."""
+            # Previously withdrawn rows never acquire new certificates.
+            donor = (*frozen, own_inputs.owned, ordinary_sources)
+            fields = inputs, imports, same, local
+            active = receive & ~current[3]
+            update, again = scope_wave.advance_needed(
+                _receive_readers, current, fields, state.clues, games, observers,
+                physical_valid, geometry, active, donor=donor)
+            updated = workers.select_lanes(active, update, current)
+            changed = active & again
             needs_import = ~same & waiting[own_index][..., None]
             return updated, receive & (changed | needs_import), changed
 
@@ -1002,7 +986,7 @@ def _deduction_rounds(state, inputs, observer_ids, geometry, support, proof,
         # Foreign readers wait through the initial SELF step untouched.
         pending = jnp.where(first & ~same, waiting, pending)
         changed = jnp.where(first & ~same, waiting, changed)
-        return (updated, pending, changed), frozen
+        return (updated, pending, changed), frozen[:3]
 
     (current, _, _), stages = jax.lax.scan(
         overlap, (initial, active, active), jnp.arange(-1, 4))

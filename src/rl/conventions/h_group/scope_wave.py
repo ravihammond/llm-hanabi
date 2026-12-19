@@ -138,7 +138,7 @@ def _join(bank, geometry, reader, order):
     return reader._replace(support=support, proof=proof)
 
 
-def _packet(bank, geometry, duties, reader, index):
+def _packet(bank, geometry, duties, reader, index, *, concealed=False):
     """Read an independent supplier packet at its exact evidence barrier.
 
     Args:
@@ -147,6 +147,7 @@ def _packet(bank, geometry, duties, reader, index):
         duties: Whether these are active useful duties.
         reader: Exact support and evidence before the requested proof pass.
         index: Original chronological group index.
+        concealed: Keep just the two hidden hands for ordinary proof selection.
 
     Returns:
         One independent candidate with ineligible claims suppressed.
@@ -159,7 +160,8 @@ def _packet(bank, geometry, duties, reader, index):
         bank.count[game], bank.accepted[game, observer, index], group)
     keep = scope_records._proof_eligible(facts, scope, words, duties)
     result = scope_records.group_sources(
-        bank, geometry, duties, words, proof, scope, game, observer, index)
+        bank, geometry, duties, words, proof, scope, game, observer, index,
+        targets=reader.indices if concealed else None)
     return result._replace(masks=jnp.where(keep, result.masks, 0))
 
 
@@ -196,7 +198,19 @@ def _choose(packets, begin, count):
         present & packets.established[chosen, cards])
 
 
-def _certify(bank, geometry, readers, owners, groups, begins, counts, duties):
+def _restore(packets, indices, width):
+    """Return the chosen hidden claims to their unique current positions."""
+    # Empty positions use the out-of-bounds sentinel and cannot write a proof.
+    def restore(values):
+        """Restore one packet field without changing its evidence width."""
+        # Every valid hidden card is present once in the ordered index.
+        return jnp.zeros((width,) + values.shape[1:], values.dtype).at[indices].set(
+            values, mode="drop")
+    return jax.tree.map(restore, packets)
+
+
+def _certify(bank, geometry, readers, owners, groups, begins, counts, duties,
+             concealed=False):
     """Run all independent owner and group proofs at one barrier together.
 
     Args:
@@ -208,6 +222,7 @@ def _certify(bank, geometry, readers, owners, groups, begins, counts, duties):
         begins: First group position for each reader.
         counts: Number of group positions for each reader.
         duties: Whether to require a live useful obligation.
+        concealed: Request ordinary votes only for the hidden assignments.
 
     Returns:
         Complete source certificates in selected owner order.
@@ -215,12 +230,18 @@ def _certify(bank, geometry, readers, owners, groups, begins, counts, duties):
     # Every candidate sees precisely these frozen words. No proof sees a
     # partially chosen certificate from another original group.
     selected = jax.tree.map(lambda field: field[owners], readers)
-    read = partial(_packet, bank, geometry, duties)
+    read = partial(_packet, bank, geometry, duties, concealed=concealed)
     packets = jax.vmap(read)(selected, groups)
-    return jax.vmap(partial(_choose, packets))(begins, counts)
+    chosen = jax.vmap(partial(_choose, packets))(begins, counts)
+    if concealed:
+        # Only ordinary proofs are local. Active duties still need every
+        # visible supplier for the same independent useful-copy exclusions.
+        restore = partial(_restore, width=readers.support.shape[-1])
+        return jax.vmap(restore)(chosen, readers.indices)
+    return chosen
 
 
-def _proofs(bank, geometry, readers, keep, counts, capacity):
+def _proofs(bank, geometry, readers, keep, counts, capacity, concealed=False):
     """Reuse the same packed group coordinates across both supplier phases.
 
     Args:
@@ -230,6 +251,7 @@ def _proofs(bank, geometry, readers, keep, counts, capacity):
         keep: Two words of all potential proof groups per selected owner.
         counts: Sizes of those original group sets.
         capacity: Proven upper bound on this batch's potential proof groups.
+        concealed: Request ordinary votes only for the hidden assignments.
 
     Returns:
         Current domains, dependencies and ordinary supplier certificates.
@@ -240,7 +262,7 @@ def _proofs(bank, geometry, readers, keep, counts, capacity):
     flat = projection_batch._locations(keep, begins, capacity)
     owners, groups = flat >> 6, flat & 63
     certify = partial(_certify, bank, geometry)
-    sources = certify(readers, owners, groups, begins, counts, False)
+    sources = certify(readers, owners, groups, begins, counts, False, concealed)
     words, proof = jax.vmap(clue_sources.apply)(readers.support, readers.proof, sources)
     updated = readers._replace(support=words, proof=proof)
     duties = certify(updated, owners, groups, begins, counts, True)
@@ -268,7 +290,7 @@ def _empty(readers):
     return words, readers.proof, sources
 
 
-def _pack(bank, geometry, plan, counts, width, capacity):
+def _pack(bank, geometry, plan, counts, width, capacity, concealed=False):
     """Gather active owners once and return every result in its original row.
 
     Args:
@@ -278,6 +300,7 @@ def _pack(bank, geometry, plan, counts, width, capacity):
         counts: Number of proof groups per original reader.
         width: Space for every participating owner in the batch.
         capacity: Space for every possible proof at both barriers.
+        concealed: Request ordinary votes only for the hidden assignments.
 
     Returns:
         Updated support, proof and certificates for all original readers.
@@ -296,7 +319,7 @@ def _pack(bank, geometry, plan, counts, width, capacity):
     current = jax.vmap(partial(_join, bank, geometry))(current, order)
     keep = jnp.where(valid[:, None], keep[selected], 0)
     counts = jnp.where(valid, counts[selected], 0)
-    result = _proofs(bank, geometry, current, keep, counts, capacity)
+    result = _proofs(bank, geometry, current, keep, counts, capacity, concealed)
 
     # A skipped reader keeps its count sweep and no new evidence. An active
     # reader takes all fields from exactly its own original result.
@@ -333,7 +356,7 @@ def _dense(bank, geometry, readers):
 
 
 def advance(support, proof, inputs, bank, games, observers, geometry, *,
-            counted=False, active=None, progress=False):
+            counted=False, active=None, progress=False, concealed=False):
     """Choose one complete deduction layout for all physical games together.
 
     Args:
@@ -347,6 +370,7 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
         counted: Whether a conditioning step already ran the count sweep.
         active: Optional owner mask from the pipelined SELF and foreign rounds.
         progress: Also report whether another pass can produce new evidence.
+        concealed: Request ordinary votes only for the hidden assignments.
 
     Returns:
         Support, proof and new supplier sources in the original layout.
@@ -370,7 +394,7 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
 
     # No partial prefix executes before the decision. An unusually dense
     # batch uses the complete walk once, keeping its original shape and order.
-    compact = partial(_pack, bank, geometry, plan, counts, width, capacity)
+    compact = partial(_pack, bank, geometry, plan, counts, width, capacity, concealed)
     result = jax.lax.cond(fits, compact, partial(_dense, bank, geometry, readers))
     # A pure count change may already be closed. If the later walks
     # returned the same words and evidence they received, another walk
@@ -384,7 +408,7 @@ def advance(support, proof, inputs, bank, games, observers, geometry, *,
 
 
 def advance_needed(advance_scopes, current, inputs, bank, games, observers,
-                   physical, geometry, active):
+                   physical, geometry, active, *, width=None, donor=None):
     """Visit the needed owners once, keeping each original observer and game.
 
     Args:
@@ -397,6 +421,9 @@ def advance_needed(advance_scopes, current, inputs, bank, games, observers,
         physical: Physical feasibility per game.
         geometry: Original response windows and permissions.
         active: Owners requiring local deduction at this barrier.
+        width: Optional compact capacity for a selected clue calculation.
+        donor: Optional frozen SELF packet per game and observer to offer
+            before advancing the changing owners.
 
     Returns:
         Updated owner fields and a revisit flag at each active address.
@@ -407,13 +434,19 @@ def advance_needed(advance_scopes, current, inputs, bank, games, observers,
     def complete():
         """Keep every original row if the short queue is too small."""
         # A dense wave never pays for a separate compact calculation.
-        return advance_scopes(
-            current, inputs, bank, games, observers, physical, geometry, active)
+        args = current, inputs, bank, games, observers, physical, geometry, active
+        if donor is None:
+            return advance_scopes(*args)
+
+        # SELF has no owner axis. Share its frozen result with every owner.
+        offered = jax.tree.map(lambda field: field[:, :, None], donor)
+        return advance_scopes(*args, offered)
 
     if not enabled(bank, geometry):
         return complete()
 
-    width = active.size // active.shape[-1]
+    if width is None:
+        width = active.size // active.shape[-1]
     count = active.sum(dtype=jnp.int32)
 
     def short():
@@ -432,11 +465,18 @@ def advance_needed(advance_scopes, current, inputs, bank, games, observers,
             # The card or count axes come after all three reader axes.
             return value.reshape((-1,) + value.shape[active.ndim:])[slots]
 
+        def observer(value):
+            """Load the original SELF result, which may serve several owners."""
+            # The owner is the innermost scope axis. Dropping its index
+            # preserves the local observer column even on a partial request.
+            first = slots // active.shape[-1]
+            return value.reshape((-1,) + value.shape[2:])[first]
+
+        offers = () if donor is None else (jax.tree.map(observer, donor),)
         fields = current, inputs, games, observers
         packed, premises, rows, seats = jax.tree.map(gather, fields)
-        update = advance_scopes(
-            packed, premises, bank, rows, seats, physical[rows], geometry,
-            jnp.arange(width) < count)
+        args = packed, premises, bank, rows, seats, physical[rows], geometry
+        update = advance_scopes(*args, jnp.arange(width) < count, *offers)
         positions = jnp.maximum(ranks, 0).reshape(active.shape)
         return jax.tree.map(lambda field: field[positions], update)
 

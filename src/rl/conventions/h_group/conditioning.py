@@ -10,7 +10,7 @@ import jax.numpy as jnp
 
 from . import authority as public_authority
 from . import clue_sources, hsm_types, knowledge, literal, scope_records, scope_recovery
-from . import receiver_projection, support_rules, workers
+from . import receiver_projection, scope_wave, support_rules, workers
 
 
 class ConditionedSupport(NamedTuple):
@@ -534,6 +534,12 @@ def _foreign_stage(original, current, foreign, imports, counts, changed, number)
     if counts is not None:
         saved += (original.self_sources,)
     donor = knowledge.select_inputs(saved, (number, foreign.games, foreign.columns))
+    allowed = imports.outer
+    if counts is not None and counts.masks.shape[-1] != allowed.shape[-1]:
+        hand = counts.masks.shape[-1]
+        allowed = clue_sources.observer_hand(allowed, foreign.observers, hand)
+        offer = clue_sources.observer_hand(donor[2], foreign.observers, hand)
+        donor = donor[0], donor[1], offer
     if changed is not None:
         own = _slice_queue(current, slice(0, 1))
         donor = _choose_self(changed, own[:3], donor)
@@ -546,7 +552,7 @@ def _foreign_stage(original, current, foreign, imports, counts, changed, number)
     words, proof, sources, simplified = current
     words, proof = knowledge.import_self(words, proof, donor[0], donor[1], imports)
     if counts is not None:
-        sources = knowledge.import_self_sources(sources, donor[2], imports.outer, counts)
+        sources = knowledge.import_self_sources(sources, donor[2], allowed, counts)
     if changed is not None:
         simplified |= withdrawn
     return words, proof, sources, simplified
@@ -627,6 +633,87 @@ def _repeat_stage(previous, current, incoming, queue, bank, original, first=Fals
     return jax.lax.cond(jnp.any(active), advance, lambda: current)
 
 
+def _receive(current, incoming, pending, eligible, queue, bank, original):
+    """Track new evidence while retiring each stable numerical calculation."""
+    # A new offer already competed. Only changed words, a fresh withdrawal
+    # or an unsettled local deduction can require revisiting a clue history.
+    change = (current[0] != incoming[0]).any(-1)
+    active = eligible & ~current[3] & (pending | change | incoming[3])
+    if incoming[2] is None:
+        active &= original.base.retained
+    stable = workers.select_lanes(current[3], current, incoming)
+
+    def advance():
+        """Pack every required observer before the first count calculation."""
+        # Local game rows own their physical status. The immutable history
+        # can instead be stored at another index in the original clue bank.
+        def read(values, inputs, groups, games, seats, valid, geometry, selected):
+            """Recover original bank addresses only after packing local rows."""
+            # Multiple hypothetical games can borrow a single physical hand.
+            if hasattr(bank, "original"):
+                games = bank.rows[games]
+            return knowledge._advance_scopes(
+                values, inputs, groups, games, seats, valid, geometry, selected)
+
+        physical = jnp.all(original.physical.feasible, -1)
+        groups = bank.original if hasattr(bank, "original") else bank
+        width = active.shape[0] if active.shape[1] > 1 else (active.size + 3) // 4
+        answer, again = scope_wave.advance_needed(
+            read, incoming, queue.inputs, groups, queue.games, queue.observers,
+            physical, original.geometry, active, width=width)
+        return workers.select_lanes(active, answer, stable), active & again
+
+    return jax.lax.cond(active.any(), advance, lambda: (stable, active))
+
+
+def _conditioned_rounds(original, queue, bank, imports, initial, counts):
+    """Overlap all changed SELF and foreign stages in one shared scan."""
+    # For a full clue only its recipient has a changing SELF view. Other
+    # owners borrow exactly the corresponding snapshot from preparation.
+    full = original.observer_ids.shape[1] != 1
+    foreign, changed = queue, None
+    pending = jnp.ones_like(initial[3])
+    same = queue.observers == queue.owners
+    if full:
+        own = _slice_queue(queue, slice(0, 1))
+        foreign = _slice_queue(queue, slice(1, None))
+        changed = foreign.observers == own.observers
+        counts = _choose_self(changed, knowledge.self_count_sources(own.inputs), counts)
+        # Only the observer's outer hand can become an independent supplier.
+        # The changing SELF must retain those same four positions as a donor.
+        hand = queue.indices.shape[-1] // 2
+        counts = clue_sources.observer_hand(counts, foreign.observers, hand)
+        small = clue_sources.observer_hand(initial[2], queue.observers, hand)
+        initial = initial[0], initial[1], small, initial[3]
+
+    def stage(carry, number):
+        """Preserve all first foreign visits across the leading SELF step."""
+        # A single actor reader always receives the four frozen SELF packets.
+        current, pending = carry
+        first = number < 0
+
+        def receive():
+            """Make each requisite frozen packet visible at this barrier."""
+            # The recipient may be a donor and a reader in the same wave.
+            updated = _foreign_stage(
+                original, current, foreign, imports, counts, changed, number)
+            if full:
+                updated = _join_stages(_slice_queue(current, slice(0, 1)), updated)
+            return updated
+
+        incoming = jax.lax.cond(first, lambda: current, receive) if full else receive()
+        eligible = jnp.where(first, same, ~same | (number < 3)) if full else True
+        answer, again = _receive(
+            current, incoming, pending, eligible, queue, bank, original)
+        if full:
+            again = jnp.where(first & ~same, pending, again)
+        return (answer, again), None
+
+    (current, _), _ = jax.lax.scan(
+        stage, (initial, pending), jnp.arange(-1 if full else 0, 4))
+    return current
+
+
 def _replay_stages(original, queue, bank, imports, *, support_only=False):
     """Replay all four original rounds with independent scopes side by side.
 
@@ -652,6 +739,9 @@ def _replay_stages(original, queue, bank, imports, *, support_only=False):
     if not support_only:
         counts = knowledge.select_inputs(
             original.self_count_sources, (foreign.games, foreign.columns))
+    groups = bank.original if hasattr(bank, "original") else bank
+    if scope_wave.enabled(groups, original.geometry):
+        return _conditioned_rounds(original, queue, bank, imports, initial, counts)
     if full:
         # Give SELF a one-round lead. Each subsequent SELF step can now run
         # beside the owners reading its previous, already frozen result.
@@ -770,6 +860,20 @@ def _match_actor(original, queue, words, proof, imports):
     )
 
 
+def _publish_sources(queue, sources, words):
+    """Restore only the hand positions visible to the next supplier reader."""
+    # Final cross-scope recovery still operates on one aligned context. Other
+    # positions on these changed rows cannot issue a new supplier certificate.
+    hand = sources.masks.shape[-1]
+    if hand == words.shape[-1]:
+        return sources
+    rows, columns = jnp.indices(queue.observers.shape)
+    slots = queue.observers[..., None] * hand + jnp.arange(hand)
+    index = rows[..., None], columns[..., None], slots
+    empty = knowledge.empty_sources(words.shape)
+    return knowledge.put_sources(empty, index, sources)
+
+
 def _condition_context(state, authority, clue, original, physical, ledger):
     """Overlay changed support and supplier certificates onto read-only originals.
 
@@ -814,8 +918,8 @@ def _condition_context(state, authority, clue, original, physical, ledger):
     index = (queue.games, queue.columns, queue.owners)
     support = original.support.at[index].set(words)
     proof = original.dependencies.at[index].set(evidence)
-    combined_sources = jax.tree.map(
-        lambda old, new: old.at[index].set(new), original.sources, sources)
+    sources = _publish_sources(queue, sources, words)
+    combined_sources = knowledge.put_sources(original.sources, index, sources)
     all_feasible = jnp.where(
         base.retained[:, :, None], original.feasible, True
     ).at[index].set(feasible)

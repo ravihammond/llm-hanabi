@@ -12,19 +12,40 @@ def empty(cards):
     """Allocate an empty certificate for each current card slot.
 
     Args:
-        cards: Number of current card slots in the scope.
+        cards: Card count or the complete shape of the batched card mask.
 
     Returns:
         Empty identity, dependency, reader and establishment fields for each
         slot.
     """
     # No absent proof may narrow an identity or establish a useful source.
-    return SourceProofs(
-        jnp.zeros(cards, jnp.uint32),
-        jnp.zeros((cards, 2), jnp.uint32),
-        jnp.zeros((cards, 2), jnp.uint32),
-        jnp.zeros(cards, jnp.bool_),
-    )
+    masks = jnp.zeros(cards, jnp.uint32)
+    evidence = jnp.zeros(masks.shape + (2,), jnp.uint32)
+    return SourceProofs(masks, evidence, evidence, jnp.zeros(cards, jnp.bool_))
+
+
+def observer_hand(sources, observers, hand):
+    """Select the observer's current hand from a certificate or permission mask.
+
+    Args:
+        sources: Source fields or an eligibility mask with the same card axis.
+        observers: Observer seats for the selected scopes.
+        hand: Physical slots in one hand.
+
+    Returns:
+        Every field aligned to just the selected hand.
+    """
+    # The same address names the observer's own card in SELF and the outer
+    # card when a foreign owner reads it. Every field names that exact card.
+    slots = observers[..., None] * hand + jnp.arange(hand)
+
+    def gather(value):
+        """Move both words of a proof with the card they describe."""
+        # An identity or established flag has no trailing pair dimension.
+        index = slots if value.ndim == slots.ndim else slots[..., None]
+        return jnp.take_along_axis(value, index, axis=observers.ndim)
+
+    return jax.tree.map(gather, sources)
 
 
 def choose(previous, candidate, require_same=True):
@@ -86,7 +107,7 @@ def _focus_evidence(focus, cards, hidden, proof, geometry, active_only):
 def group_proofs(
     routes, saves, focus, cards, revealed, raw, support, ground, proof,
     hidden, owned, original_proof, playable, lookup=None, geometry=None,
-    active_only=False,
+    active_only=False, targets=None,
 ):
     """Require the same supplier identity in every compatible focus alternative.
 
@@ -112,6 +133,7 @@ def group_proofs(
         geometry: Optional prepared positions and flags for this original
             record.
         active_only: Return a separate proof pool for current useful duties.
+        targets: Concealed positions when ordinary proofs are read locally.
 
     Returns:
         Supplier packets shared by all compatible original meanings.
@@ -134,7 +156,7 @@ def group_proofs(
         geometry, support, proof, focus, playable)
     results = supplier_windows.collect(
         routes, geometry.routes, cards, readers, proof, hidden, dependency,
-        visible_reader, raw & ground, original_proof, playable, active_only)
+        visible_reader, raw & ground, original_proof, playable, active_only, targets)
 
     # Unqualified readings cannot prove anything but still have a veto.
     agreed = supplier_fold.agreed(results, compatible, routes.evidence_allowed)

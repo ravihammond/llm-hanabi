@@ -52,19 +52,21 @@ def _choice(channel, positions, base):
     return jnp.where(latest != 0, latest & 0xFFFF, jnp.uint32(0xFFFF))
 
 
-def winner(direct, prompt, cards):
+def winner(direct, prompt, cards, positions=None):
     """Choose a stage from two sparse four-stage channels in a single gather.
 
     Args:
         direct: Ordinary cards and the corresponding original proof packets.
         prompt: Prefix cards and packets, or None for active duties.
         cards: Number of hand positions in the reader.
+        positions: Optional subset of positions whose proofs will be consumed.
 
     Returns:
         Winning source for each physical position, empty if no stage qualified.
     """
     # A direct stage has the earlier address, so a tied Prompt cannot win.
-    positions = jnp.arange(cards)
+    if positions is None:
+        positions = jnp.arange(cards)
     selected = _choice(direct, positions, 0)
     sources = direct[1]
     if prompt is not None:

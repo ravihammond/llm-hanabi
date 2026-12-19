@@ -393,3 +393,40 @@ def test_packed_copy_totals_do_not_carry_between_colours():
     donors = jnp.sum(jnp.where(members, bits, 0), -1)
     actual = jax.jit(jax.vmap(support_rules._copy_counts))(donors)
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.jax
+def test_preview_places_original_hands_in_permuted_observer_columns():
+    """Keep the concealed giver evidence when owner and observer coincide."""
+    # Each of the five givers has a different observer order. Give every
+    # owner, slot and frozen round an address that exposes a wrong broadcast.
+    seats = jnp.arange(5)
+    columns = (seats[:, None] + seats[None, :] + 1) % 5
+    giver = 4 - seats
+    empty = preview_history.empty(5, 5, 4)
+
+    def tags(field):
+        """Give each entry a distinct nonzero word in its original layout."""
+        # Source flags alternate so both true and false entries are checked.
+        values = jnp.arange(field.size).reshape(field.shape) + 1
+        return (values % 2 if field.dtype == bool else values).astype(field.dtype)
+
+    owner = tags(empty.support)
+    hidden = jax.tree.map(tags, empty.concealed)
+    hidden = hidden._replace(support=hidden.support + 1000)
+    stages = jax.tree.map(tags, empty.stages)
+    snapshot = empty._replace(support=owner, concealed=hidden, stages=stages)
+    ground = jnp.full((5, 5, 5, 20), 9999, jnp.uint32)
+    inputs = SimpleNamespace(ground=ground, original_dependencies=jnp.stack((ground, ground), -1))
+    physical = SimpleNamespace(feasible=jnp.ones((5, 5), bool))
+    data = None, physical, snapshot.base, inputs, None, columns
+    context = preview_history._restore(snapshot, data, giver)
+
+    # In the shared slot the concealed hand wins. Every other owned hand
+    # and each observer's four rounds must survive a fresh capture.
+    saved = preview_history.capture(context, giver)
+    shared = (columns == giver[:, None])[..., None] & (seats == giver[:, None, None])
+    expected = jnp.where(shared[..., None], hidden.support[:, :, None], owner)
+    np.testing.assert_array_equal(saved.support, expected)
+    jax.tree.map(np.testing.assert_array_equal, saved.concealed, hidden)
+    jax.tree.map(np.testing.assert_array_equal, saved.stages, stages)

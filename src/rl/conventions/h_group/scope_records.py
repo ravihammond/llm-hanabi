@@ -661,7 +661,7 @@ def join_clues(support, proof, bank, game, observer, scope,
 
 
 def group_sources(bank, geometry, active_only, support, proof, scope, game,
-                  observer, index, lookup=None):
+                  observer, index, lookup=None, targets=None):
     """Read a single certificate before comparing it with earlier proofs.
 
     Args:
@@ -675,6 +675,7 @@ def group_sources(bank, geometry, active_only, support, proof, scope, game,
         observer: Actual reader for these accepted interpretations.
         index: Chronological group number for this owner.
         lookup: Optional current positions for unprepared groups.
+        targets: Optional positions for ordinary conditioned proofs.
 
     Returns:
         Independent certificate candidates for this one original clue.
@@ -703,7 +704,7 @@ def group_sources(bank, geometry, active_only, support, proof, scope, game,
         scope.playable,
         lookup,
         group_geometry,
-        active_only=active_only,
+        active_only=active_only, targets=targets,
     )
     return candidate._replace(masks=jnp.where(accepted, candidate.masks, 0))
 
