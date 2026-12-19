@@ -152,3 +152,18 @@ On job 9628372, 64 additional prospective rows reduced sparse repairs to 12 of 5
 The physical transition trial 9628433 averaged 2.152 ms over the 31 turns
 when all games were active. All 1,024 games finished in 57 turns and the
 whole-run mean was 2.177 ms. It needs a repeat on fresh deals.
+
+### How often a second calculation was needed
+
+The [forecast census](portable/pallasl39repairlog.csv) covered 54,285
+live moves across 56 turns. There were 433 games with a changed response
+across 48 turns. Forecasts supplied 428 of them. After the initial turn,
+18 games still needed a repair. Forecasting was expensive, adding 2.680 ms
+per all-active turn and 2.694 ms across all turns. The [separate question
+trial](portable/pallasl39parallel.csv) also lost time. It averaged 2.541 ms
+with all 1,024 active and 2.497 ms over all 57 turns.
+
+Job 9628389 completed all timed games, independent checks and standard
+profiles. A separate counter collection in this previously submitted job
+covered only part of the replay. Its hardware counts are excluded.
+Future counter runs collect their sample inside a complete game replay.
