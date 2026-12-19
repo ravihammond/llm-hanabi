@@ -498,3 +498,11 @@ Using one free clue slot per discard in 9633347 reduced secondary witness launch
 The sparse reader in job 9633380 handled 45 updates over 57 turns without using the dense fallback. The fully active interval averaged 1.783 ms added over 38 turns. Its whole-game mean was 1.810 ms, with 103.14 ms total. Job 9633451 also restricted the original inputs. Its 37 fully active turns averaged 1.804 ms added and the 58-turn mean was 1.811 ms. Neither draw establishes a win from the extra input change.
 
 Packing the immutable response labels in job 9633434 saved 5,120,000 bytes of state. The sampled read and write savings were about 8 µs together. Reconstructing the fields cost approximately 24 µs. Its 31 fully active turns averaged 1.954 ms and the whole run averaged 1.926 ms over 59 turns.
+
+### Two full replays of the response queue
+
+The sampled commit cost was 52.6 and 52.1 µs in jobs 9633292 and 9633470, down from 65.2 µs on the corrected observer implementation. The repeat averaged 1.875 ms over 44 fully active turns and 1.842 ms over all 58. It spent 106.85 ms on the tracker. More expensive preparation offset some of that reduction.
+
+A separate index trial in 9633490 computed ten eligibility masks together. Each stage voted for active, historical and provisional permissions in one word. The five alternatives then voted on two independent five-by-five identity grids. That preserved the veto from a Save sharing an identity with a Play. The sampled index work fell from 73.7 to 66.0 µs. Across 48 fully active turns it averaged 1.850 ms added, with 1.831 ms over all 56 turns. The test covered 54,304 live moves.
+
+The joined numerical trial 9633368 passed its random draw, but an independent local comparison found 16 changed deferred support entries on partial queries when the same shortcut was reused. Keep the complete assignment for those entries.
