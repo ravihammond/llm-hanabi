@@ -279,3 +279,43 @@ def test_donor_handoff_preserves_game_axis_in_partial_tiles(monkeypatch):
     assert result.physical is context.physical
     assert result.stages.support is captured.stages.support
     assert result.stages.support.shape[0] == 5
+
+
+def test_reader_addresses_follow_each_side_of_the_clue():
+    """Bind the four forward and four reverse hands to the correct seats."""
+    from rl.conventions.h_group import reader_index
+
+    # The second game wraps clockwise past seat four. Reverse questions
+    # consume the partner's frozen donor while looking at the original target.
+    seat = jnp.array([0, 3])
+    game, column, observer, owner = reader_index._position(seat, jnp.arange(8, 16), True)
+    np.testing.assert_array_equal(game, jnp.ones(8))
+    np.testing.assert_array_equal(column, observer)
+    np.testing.assert_array_equal(observer, [3, 3, 3, 3, 4, 0, 1, 2])
+    np.testing.assert_array_equal(owner, [4, 0, 1, 2, 3, 3, 3, 3])
+
+
+def test_uncontested_import_rejects_each_source_of_conflict():
+    """Require another pass on contested copies, paired choices or a writer."""
+    from types import SimpleNamespace
+
+    from rl.conventions.h_group import uncontested
+
+    # Two identities start with positive capacity and an unopposed pair.
+    # Each following mutation independently destroys the early exit.
+    scope = SimpleNamespace(
+        hidden=jnp.ones((1, 20), dtype=bool),
+        capacity=jnp.ones((1, 25), dtype=jnp.int32),
+        strong=jnp.zeros((1, 20), dtype=bool),
+        dead=jnp.zeros(1, dtype=jnp.uint32),
+        cards=jnp.arange(20)[None],
+        owned=SimpleNamespace(seat=jnp.int32(3)),
+    )
+    words = jnp.full(32, 4, dtype=jnp.uint32).at[0].set(3)
+    assert uncontested.quiet(scope, 0, words, 0, 0)
+    assert not uncontested.quiet(scope, 0, words, 8, 0)
+    assert not uncontested.quiet(scope, 0, words, 0, 2)
+    assert not uncontested.quiet(scope, 0, words.at[1].set(1), 0, 0)
+    assert not uncontested.quiet(scope, 0, words.at[1].set(0), 0, 0)
+    scope.capacity = scope.capacity.at[0, 1].set(0)
+    assert not uncontested.quiet(scope, 0, words, 0, 0)

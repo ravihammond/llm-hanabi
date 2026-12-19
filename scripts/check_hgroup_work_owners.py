@@ -169,8 +169,18 @@ GEOMETRY = {
         "options = lambda: (original, snapshot), lambda: small(snapshot, original, data, giver, slots), dense",
         "ready, donors = jax.lax.switch(case, options)",
     ),
+    # Actor rows have explicit game addresses. Each SELF reader owns four
+    # foreign hands at a boundary, or both directions for a proposed clue.
+    ("reader_index.py", "count"): (
+        "if reader.game is not None: return reader.game.shape[0]",
+        "return reader.observer.size * max(1, width)",
+    ),
+    ("round_kernel.py", "_fanout"): (
+        "if imports is None or imports.counts is None: return 0",
+        "return 4 if imports.original is None else 8",
+    ),
     ("round_kernel.py", "_execute"): (
-        "count = reader.game.shape[0]",
+        "count = reader_index.count(reader, _fanout(imports))",
         "match = prior is not None or (imports is not None and imports.frozen is not None)",
         "pallas_backend.call(_question if match and active is not None else _kernel, "
         "out_shape=output, grid=(count,), name=name, "
