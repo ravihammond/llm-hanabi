@@ -174,9 +174,12 @@ def _permissions(scope, prior, actor, row, claims, support):
     own = prior[row, slots]
     result = knowledge.prepare_self_import(frame, own, union)
     claims.donors[row, jnp.arange(2)] = result.donors
-    pl.store(claims.outer, key, result.outer, mask=valid)
-    pl.store(claims.identities, key, result.identities, mask=valid)
-    pl.store(support, key, frame.raw & frame.ground, mask=valid)
+    # Only the reads may clamp padding to card 19. A masked store in the
+    # interpreter restores the prior value at its destination.
+    destination = row, jnp.arange(32)
+    pl.store(claims.outer, destination, result.outer, mask=valid)
+    pl.store(claims.identities, destination, result.identities, mask=valid)
+    pl.store(support, destination, frame.raw & frame.ground, mask=valid)
 
 
 def _evaluate(program, original, question, data, hands, scratch, support, success, reset, pair):

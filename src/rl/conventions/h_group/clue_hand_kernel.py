@@ -228,9 +228,11 @@ def _kernel(facts, physical, cards, positives, dead, remaining, readers, after,
     promised = jnp.where(hidden, witness, prior)
     words, fresh, evidence, known, expendable, positions, guaranteed, existing = outputs[:8]
     existing[game, column] = union(jnp.where(gotten, promised, 0), 0)
+    # Clamped owners are safe for loads. On CPU, masked stores can write
+    # the prior value back, so padding must never alias the fifth hand.
     for output, result in zip((words, fresh, evidence, known),
                               (prior, changed, witness, gotten.astype(jnp.uint32))):
-        pl.store(output, key, result, mask=lanes < 20)
+        pl.store(output, (game, column, lanes // 4, slot), result, mask=lanes < 20)
     expendable[game, column, slots] = trash.astype(jnp.uint32)
     positions[game, column] = focus
     guaranteed[game, column] = outside

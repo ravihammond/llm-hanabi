@@ -57,3 +57,73 @@ def test_cpu_interpreter_preserves_matching(monkeypatch, width):
     run = jax.jit(jax.vmap(lambda *args: compute(*args)))
     assert "pallas_call[" in str(jax.make_jaxpr(run)(*inputs))
     jax.tree.map(np.testing.assert_array_equal, expected, run(*inputs))
+
+
+def test_fifth_hand_survives_padded_clue_writes(monkeypatch):
+    """Keep the fourth other player's visible sources and literal restrictions."""
+    from types import SimpleNamespace
+
+    from rl.conventions.h_group import (
+        authority, card_rules, clue_hand_kernel, conditioning, receiver_projection,
+        record_geometry, storage)
+    from rl.conventions.h_group.game_topology import Topology
+    from tests.src.rl.conventions.h_group import record_support, scenario_support
+
+    # A rank clue to seat four exposes collisions with the final four real
+    # columns of a twenty-card hand when a warp has twelve padding lanes.
+    monkeypatch.setenv("HSM_PALLAS_INTERPRET", "1")
+    board = scenario_support._batch(scenario_support.arranged_authority(5, {}))
+    state = storage.trim(record_support.prepared_state(5))
+    receiver = receiver_projection.empty(state.ready.grounded_masks.shape)
+    state = state.replace(ready=state.ready.replace(receiver=receiver))
+    clue = authority.decode_clue(
+        state, board, jnp.array([47]), jnp.array([True]), Topology.standard(5))
+    assert int(clue.target[0]) == 4 and bool(clue.active[0])
+    seats = jnp.arange(5)[None, :]
+    geometry = record_geometry.prepare(state, seats)
+    original = SimpleNamespace(geometry=geometry, concealed=None)
+    facts = state.ready
+    after = conditioning.ConditionedSupport(
+        facts.support_masks, None, None, facts.required_masks, ~facts.simplified, facts.simplified)
+    hand = clue_hand_kernel.prepare(
+        state, board, clue, after, seats, card_rules.dead_mask(board),
+        card_rules.remaining_copies(board), original)
+    physical = authority.pack_identities(board.player_hands)
+    actor = int(clue.giver[0])
+    for sources in hand[:2]:
+        np.testing.assert_array_equal(sources[0, actor, 4], physical[0, 4])
+
+    # Touched positions must keep the named rank. Other positions exclude it.
+    limit = hand[8][2]
+    expected = jnp.where(clue.touched, clue.identity_mask[:, None], ~clue.identity_mask[:, None])
+    np.testing.assert_array_equal(limit[0, actor, 4], expected[0])
+
+
+def test_alternative_permissions_include_last_slot(monkeypatch):
+    """Keep the final card's donor eligibility, proof and support in actor queries."""
+    from types import SimpleNamespace
+
+    from jax.experimental import pallas as pl
+
+    from rl.conventions.h_group import knowledge, pallas_backend, witness_kernel
+
+    # The last card is eligible. Twelve masked lanes must leave it intact.
+    monkeypatch.setenv("HSM_PALLAS_INTERPRET", "1")
+    prior = jnp.ones((1, 20), jnp.uint32)
+    fields = dict(
+        raw=prior * 3, ground=prior.at[:, 0].set(3),
+        bits=jnp.ones((1, 20, 2), jnp.uint32), strong=prior != 0,
+        owned=jnp.arange(20)[None, :] < 4, hidden=prior != 0,
+        dead=jnp.zeros(1, jnp.uint32), playable=jnp.ones(1, jnp.uint32))
+    claims = knowledge.prepare_self_import(SimpleNamespace(**fields), prior)
+    expected = claims, fields["raw"] & fields["ground"]
+
+    def read(inputs, words, result, output):
+        """Publish every card in a single real actor program."""
+        # Use the same padded row as an actual discard question.
+        row = pl.program_id(0)
+        witness_kernel._permissions(SimpleNamespace(**inputs), words, None, row, result, output)
+
+    outputs = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), expected)
+    actual = pallas_backend.call(read, grid=(1,), out_shape=outputs)(fields, prior)
+    jax.tree.map(np.testing.assert_array_equal, actual, expected)
