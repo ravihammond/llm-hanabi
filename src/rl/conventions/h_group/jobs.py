@@ -125,7 +125,7 @@ class SelectedClues(NamedTuple):
 
 
 def selected_clues(state, authority_state, selected, topology, *, actors=None,
-                   record_work=False):
+                   record_work=False, schedule=None):
     """Prepare original clue plans only for games whose selected move is a clue.
 
     Args:
@@ -151,7 +151,7 @@ def selected_clues(state, authority_state, selected, topology, *, actors=None,
         result = clue_rules.analyze(
             current, _gather_games(authority_state, indices),
             action_ids[indices], legal[indices] & enabled, topology,
-            actor_mask=actors, history=history)
+            actor_mask=actors, history=history, schedule=schedule)
         if actors is not None:
             actor, plan = result
             return actor, workers.select_lanes(active, plan, empty)
@@ -549,6 +549,49 @@ def _question_wave(actor, authority_state, action_ids, legal, progress, pending,
     return QuestionProgress(seen, answers, work)
 
 
+def _schedule(possible, active, reserved):
+    """Fill unclaimed rows with exact alternative questions in parallel."""
+    # Keep the actual clues on their own rows so the public commitment
+    # never needs a scatter. Alternatives read the same source repeatedly.
+    pending = possible & active[:, None]
+    chosen, games, codes, enabled = _pack_alternatives(pending)
+    spaces = jnp.cumsum((~reserved).astype(jnp.int32))
+    offset = jnp.maximum(spaces - 1, 0)
+    used = ~reserved & enabled[offset]
+    rows = jnp.where(used, games[offset], jnp.arange(active.size))
+    # Only mark questions actually answered. Everything else stays in the
+    # ordinary bounded queue, even if all rows were real selected clues.
+    counts = jnp.sum(chosen, axis=1, dtype=jnp.int32)
+    start = jnp.cumsum(counts) - counts
+    seen = chosen & (start[:, None] + jnp.cumsum(chosen, axis=1) <= spaces[-1])
+    return (rows, codes[offset], used), seen
+
+
+def _opening_progress(initial, seen, state, actor, clues, active, topology, record_work):
+    """Retain the first giver result only on the alternative rows."""
+    # Every used clue has an exact result and is excluded from later waves.
+    work = None
+    if record_work:
+        # The actor packet retains the whole passed bank. Only shared previews
+        # can reuse the previous physical frames and unchanged observers.
+        changed = seats = None
+        grounded = False
+        if clues is not None and state.ready.receiver is not None:
+            changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
+            seats = actor.prepared.observer_ids[:, 0]
+            grounded = ~jnp.any(state.unresolved)
+        work = work_counts.preparation(
+            active, clues, topology.num_players, changed=changed, seats=seats,
+            grounded=grounded)
+    if actor.first is not None:
+        witness, failed = actor.first
+        initial = initial._replace(available=initial.available | (active & witness),
+                                   incomplete=initial.incomplete | (active & failed))
+        if record_work:
+            # Only the giver and recipient pair feeds a discard answer.
+            work = work_counts.record(work, active, "candidate", topology.num_players)
+    return QuestionProgress(seen, initial, work)
+
 def _actor_questions(state, authority_state, action_ids, legal, needed,
                      possible, requested, active, initial, topology, profile,
                      record_work, selected=None):
@@ -580,16 +623,21 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
 
     # A selected clue already pays for every observer. Keep its actor row for
     # discard questions elsewhere in the same batch, before conditioning.
+    seen = jnp.zeros_like(possible)
     if selected is None:
         actor = prepare_actor()
         clues = None
     else:
         clues = selected.active
+        schedule = None
+        if storage.packed(state.clues) and not record_work:
+            schedule, seen = _schedule(possible, active, clues)
 
         def selected_plan():
             """Use one original reading for selected and hypothetical clues."""
             # A packed ledger stays at full width through both questions.
-            return selected_clues(state, authority_state, selected, topology, actors=active)
+            return selected_clues(state, authority_state, selected, topology, actors=active,
+                                  schedule=schedule)
 
         actor, plan = selected_plan() if storage.packed(state.clues) else jax.lax.cond(
             jnp.any(clues), selected_plan, lambda: (prepare_actor(), selected.empty))
@@ -597,20 +645,7 @@ def _actor_questions(state, authority_state, action_ids, legal, needed,
     requested, possible = requested & active[:, None], possible & active[:, None]
     needed &= active
     initial = initial._replace(incomplete=initial.incomplete | (actor.state.unresolved & needed))
-    work = None
-    if record_work:
-        # The actor packet retains the whole passed bank. Only shared previews
-        # can reuse the previous physical frames and unchanged observers.
-        changed = seats = None
-        grounded = False
-        if clues is not None and state.ready.receiver is not None:
-            changed = prospective.changed_observers(state, actor.state, actor.state.unresolved)
-            seats = actor.prepared.observer_ids[:, 0]
-            grounded = ~jnp.any(state.unresolved)
-        work = work_counts.preparation(
-            active, clues, topology.num_players, changed=changed, seats=seats,
-            grounded=grounded)
-    progress = QuestionProgress(jnp.zeros_like(possible), initial, work)
+    progress = _opening_progress(initial, seen, state, actor, clues, active, topology, record_work)
 
     def pending(carry):
         """Stop after every needed clue or the explicit finite action bound."""

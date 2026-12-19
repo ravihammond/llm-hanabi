@@ -231,3 +231,51 @@ def test_revision_schedule_tracks_seats_and_escalates_stale_readers():
     snapshot.valid = valid
     physical.feasible = physical.feasible.at[9, 2].set(False)
     assert int(changed_reader.schedule(snapshot, physical, acting, marks, marks.any(-1))[0]) == 2
+
+
+def test_spare_questions_keep_selected_rows_and_queue_overflow(monkeypatch):
+    """Return only the questions with real destinations as already answered."""
+    from rl.conventions.h_group import jobs
+
+    # The last donor needs several questions. Real clues consume all but
+    # three rows, so the next wave must retain its unanswered suffix.
+    monkeypatch.setenv("HSM_PALLAS_INTERPRET", "1")
+    size = 256
+    active = jnp.arange(size) == size - 1
+    possible = active[:, None] & (jnp.arange(40) % 3 == 0)
+    for slots in ([], [2, 129, 255], list(range(size))):
+        reserved = np.ones(size, bool)
+        reserved[slots] = False
+        (rows, codes, used), seen = jobs._schedule(possible, active, jnp.asarray(reserved))
+        np.testing.assert_array_equal(rows[reserved], np.flatnonzero(reserved))
+        assert not np.any(np.asarray(used)[reserved])
+        answered = np.zeros_like(possible, dtype=bool)
+        answered[np.asarray(rows[used]), np.asarray(codes[used])] = True
+        assert answered.sum() == int(used.sum()) == min(len(slots), int(possible.sum()))
+        assert np.all(~answered | np.asarray(possible))
+        np.testing.assert_array_equal(seen, answered)
+
+
+def test_donor_handoff_preserves_game_axis_in_partial_tiles(monkeypatch):
+    """Keep each tile batch-first when the outer caller has twelve games."""
+    from types import SimpleNamespace
+    from rl.conventions.h_group import donor_handoff, preview_history
+
+    # A five-game tile within a twelve-game request cannot keep a time-first
+    # table across the outer scan. Check that it uses the ordinary capture.
+    monkeypatch.setenv("HSM_PALLAS_INTERPRET", "1")
+    donor = jnp.arange(5)
+    captured = preview_history.empty(5, 5, 4)
+    context = SimpleNamespace(physical=object())
+
+    def capture(source, actors, *, keep_index):
+        """Represent the tile's complete ordinary capture before joining it."""
+        # This test covers the boundary between the two layouts.
+        assert source is context and actors is donor and keep_index
+        return captured
+
+    monkeypatch.setattr(preview_history, "capture", capture)
+    result = donor_handoff.save(context, donor, True, jnp.ones(5, bool), 12)
+    assert result.physical is context.physical
+    assert result.stages.support is captured.stages.support
+    assert result.stages.support.shape[0] == 5

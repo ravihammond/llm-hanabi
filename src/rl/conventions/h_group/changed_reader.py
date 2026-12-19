@@ -132,6 +132,10 @@ def refresh(snapshot, original, data, giver, changed, affected, derive, project)
     # A missing prior, changed actor or failed physical match can invalidate
     # all five hands, including unqueried observer rows.
     case, slots = schedule(snapshot, data[1], giver, changed, affected)
+    if snapshot.support is None:
+        # Ephemeral snapshots can point straight at the unmodified SELF rows.
+        from . import donor_handoff
+        return donor_handoff.prepare(data, snapshot, original, changed, case, slots, giver, derive, project)
 
     def dense():
         """Use the original changed-hand reduction for a complete game grid."""

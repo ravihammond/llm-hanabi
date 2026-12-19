@@ -632,7 +632,10 @@ def _join(program, row, words, proof, counted, inert, joins):
             closure = _closure(program.reader, row, program.capacity)
             operands = closure, program.slots, order, order
             agenda = program.agenda
-            join_kernel._kernel(reader, agenda.geometry, agenda.focus, program.saves,
+            # The frame is already bound to the local support. Only the
+            # record ordinal lookup uses the unpermuted original game.
+            visit_reader = reader._replace(game=agenda.games)
+            join_kernel._kernel(visit_reader, agenda.geometry, agenda.focus, program.saves,
                                 operands, words, proof, row=row)
 
     pallas_backend.barrier()
@@ -1257,7 +1260,12 @@ def _shape(rows, imports, match=False):
 def _program(reader, bank, geometry, physical, imports, withdrawn, active, prior=None):
     """Bind each physical reader to the exact history and owner evidence."""
     # Only immutable group coordinates are shared between different readers.
-    agenda = suppliers._Agenda(reader.game, reader.observer, None, None, None,
+    from . import storage
+    games = reader.game
+    if isinstance(bank, storage.History):
+        # Repeated questions share the observer's original public evidence.
+        games, bank = bank.rows[games], bank.original
+    agenda = suppliers._Agenda(games, reader.observer, None, None, None,
                                bank.focus_card_ids, geometry)
     return _Program(reader, None, None, agenda, bank.accepted, bank.save_routes,
                     physical, withdrawn, imports, active, prior=prior)

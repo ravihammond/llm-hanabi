@@ -782,7 +782,7 @@ def _actor_column(context):
     return jnp.argmax(context.observer_ids == context.clue.giver[:, None], axis=-1)
 
 
-def _classification(state, context, connected, saved, touch):
+def _classification(state, context, connected, saved, touch, alternatives=None):
     """Freeze the giver's verdict using the shared clue facts.
 
     Args:
@@ -819,6 +819,13 @@ def _classification(state, context, connected, saved, touch):
     # A failed numerical frame never publishes convention evidence.
     incomplete = jnp.any(saved.pending_masks != 0, axis=-1)
     feasible = jnp.all(context.conditioned.feasible, axis=(1, 2))
+    if alternatives is not None:
+        # A discard asks only whether the giver has a useful clue. Other
+        # observers can neither veto nor establish this hypothetical answer.
+        pending = saved.pending_masks[games, columns] != 0
+        valid = jnp.all(context.conditioned.feasible[games, columns], axis=-1)
+        incomplete = jnp.where(alternatives, pending, incomplete)
+        feasible = jnp.where(alternatives, valid, feasible)
     overflow = clue.active & (state.capacity_overflow | (state.clues.count >= hsm_types.MAX_CLUES))
     unresolved = clue.active & (state.unresolved | incomplete | ~feasible)
     resolved = clue.active & ~overflow & ~unresolved
@@ -888,7 +895,7 @@ def _prefer_ordinary_plays(saved, connected):
     return saved._replace(routes=saved.routes.replace(retired=retired), masks=saved.masks & ~words)
 
 
-def _interpret(state, authority, clue, topology, prepared, original_ready):
+def _interpret(state, authority, clue, topology, prepared, original_ready, alternatives=None):
     """Run the same bounded clue rules for selected and hypothetical questions.
 
     Args:
@@ -938,7 +945,7 @@ def _interpret(state, authority, clue, topology, prepared, original_ready):
     touch = _touch_values(state, context, connected.recognized_masks | saved.masks,
                           prepared=touch_inputs)
     touch = _complete_touch(context, connected, touch)
-    classification, trusted, judgement = _classification(state, context, connected, saved, touch)
+    classification, trusted, judgement = _classification(state, context, connected, saved, touch, alternatives)
     saved = _prefer_ordinary_plays(saved, connected)
     return Interpretation(context, touch, connected, saved, classification, trusted,
                            _minimum_value(context, connected, touch), judgement)
@@ -1051,8 +1058,38 @@ def _retained_meanings(state, authority, result):
     return accepted, interpreted, routes, saves, unresolved
 
 
+def _combined(shared, authority, clue, topology, actors, schedule, plan):
+    """Settle selected plans and answer multiple independent questions per donor."""
+    # Only the stage histories have a leading time axis.
+    rows, codes, used = schedule
+    batch = used.size
+    state, original, board = jax.tree.map(
+        lambda x: x[rows], (shared.state.replace(clues=None), shared.original_ready, authority))
+    # All nine conditioned readers refer to the untouched original ledger.
+    # Only the new question and the responding hands use the borrowed row.
+    bank = shared.state.clues
+    state = state.replace(clues=storage.History(bank.count[rows], rows, bank))
+    without = shared.prepared._replace(geometry=None)
+    prepared = prospective._refresh_context(without, rows)
+    prepared = prepared._replace(geometry=shared.prepared.geometry)
+    current = prospective.PreparedClues(state, prepared, original)
+    alternate = public_authority.decode_clue(state, board, codes + 8, used, topology)
+
+    def merge(real, extra):
+        """Keep selected questions in their original unpermuted slots."""
+        # Padding remains inactive and cannot create a judgement.
+        gate = used.reshape((batch,) + (1,) * (real.ndim - 1))
+        return jnp.where(gate, extra, real)
+
+    question = jax.tree.map(merge, clue, alternate)
+    retained, answer = plan(current, board, question, used)
+    flags = jnp.stack(answer, axis=1) & used[:, None]
+    totals = jnp.zeros((batch, 2), jnp.int32).at[rows].add(flags.astype(jnp.int32))
+    return actors._replace(first=(totals[:, 0] > 0, totals[:, 1] > 0)), retained
+
+
 def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
-            history=None):
+            history=None, schedule=None):
     """Classify compact selected-clue jobs and plan their observer-local records.
 
     Args:
@@ -1073,22 +1110,32 @@ def analyze(state, authority, action_ids, legal, topology, *, actor_mask=None,
     # Decode public geometry once, then share one candidate support preparation.
     clue = public_authority.decode_clue(state, authority, action_ids, legal, topology)
     selected = jnp.where(clue.active, clue.target, -1)
+    first = schedule is not None
+    if first:
+        selected = jnp.where(actor_mask, -1, selected)
     shared = prospective.prepare(
         state, authority, clue.active, topology, actor_mask=actor_mask, history=history,
         selected=selected)
 
-    def plan(current, physical, question):
+    def plan(current, physical, question, extras=None):
         """Interpret each selected clue against its original observer facts."""
         # Discard questions still need the original unconditioned reading.
         result = _interpret(current.state, physical, question, topology,
-                            current.prepared, current.original_ready)
-        return _retain_plan(current.state, physical, question, result)
+                            current.prepared, current.original_ready, extras)
+        retained = _retain_plan(current.state, physical, question, result)
+        if first:
+            facts = result.classification
+            answer = facts.follows & result.minimum_value, facts.capacity_overflow | facts.unresolved
+            return retained, answer
+        return retained
 
     if actor_mask is None:
         return plan(shared, authority, clue)
     actors = prospective.select_actor(shared, authority)
     if storage.packed(state.clues):
         # Every reader now indexes the same ledger without gathering it.
+        if first:
+            return _combined(shared, authority, clue, topology, actors, schedule, plan)
         return actors, plan(shared, authority, clue)
     return actors, _shared_plan(shared, authority, clue, topology, plan)
 

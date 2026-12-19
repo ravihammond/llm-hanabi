@@ -17,6 +17,7 @@ class PreparedClues(NamedTuple):
     state: hsm_types.HSMState
     prepared: knowledge.PreparedContext
     original_ready: hsm_types.ReadyFacts
+    first: object = None
 
 
 def _response_changes(state, passed):

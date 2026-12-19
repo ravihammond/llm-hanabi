@@ -354,7 +354,7 @@ def _queue(state, original, inputs, clue):
     # Packed readers use the same physical table as the unconditioned pass.
     # Only their nine observer and owner addresses travel with this clue.
     if (original.concealed is not None and state.ready.receiver is not None
-            and knowledge.packed_rounds(state.clues, original.geometry)):
+            and knowledge.packed_rounds(getattr(state.clues, "original", state.clues), original.geometry)):
         return ScopeQueue(games, observers, observers, owners, inputs, None, None)
     return _scope_queue(state, inputs, games, observers, observers, owners)
 
@@ -993,7 +993,7 @@ def _condition_context(state, authority, clue, original, physical, ledger):
         words, evidence, sources, feasible, simplified = _condition_stages(
             original, queue, state.clues, inputs, clue.active)
         if (original.concealed is not None and state.ready.receiver is not None
-                and knowledge.packed_rounds(state.clues, original.geometry)):
+                and knowledge.packed_rounds(getattr(state.clues, "original", state.clues), original.geometry)):
             from . import conditioned_kernel
             result = conditioned_kernel.publish(
                 state, clue, original, physical, queue, words, sources, feasible, simplified)

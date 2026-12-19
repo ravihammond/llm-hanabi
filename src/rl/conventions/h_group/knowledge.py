@@ -1656,12 +1656,10 @@ def prepare_ready(state, authority, topology, *, capture=False, previous=None, i
         if not capture:
             return projected
         giver = jnp.argmax(physical.cur_player_idx, -1)
-        saved = preview_history.capture(context, giver, keep_index=storage.packed(current.clues))
-        if query is not None:
-            # A proposed pass cannot reveal, replace or move a physical card.
-            # This temporary has no lifetime beyond the current transition.
-            saved = saved._replace(physical=context.physical)
-        return projected, saved
+        from . import donor_handoff
+        # Only the packed training step can consume an ephemeral donor.
+        batch = state.hand_card_ids.shape[0]
+        return projected, donor_handoff.save(context, giver, storage.packed(current.clues), query, batch)
 
     width = 128 // (topology.num_players**2)
     return workers.map_batches(prepare_tile, state, authority, previous, index, query, width=width)
