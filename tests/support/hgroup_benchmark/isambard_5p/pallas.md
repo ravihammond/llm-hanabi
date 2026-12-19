@@ -560,3 +560,9 @@ Judging all five clue interpretations together in 9633711 took 1.851 ms over 48 
 ### Evaluate a hypothetical clue for the observer asking it
 
 [Job 9634570](portable/pallasl39arrow.csv) kept all nine conditioned views for real clues. For discard alternatives it computed the changed recipient hand for the giver and kept the immutable evidence from the original readers. All 54,274 live decisions and the frozen states matched. Fully active timing was 1.643 ms across 28 turns. The complete 57 averaged 1.718 ms and added 97.898 ms in total. Device work averaged 254 extra events and 1,406 µs over the 28 fully active turns. The earlier handoff combination spent slightly less device time averaged over its entire run. Repeat the experiment before attributing the ranking to the change.
+
+### Test whether less matching work improves the whole turn
+
+[Job 9634573](portable/pallasl39core.csv) matched only the prefix that lacked a spare-copy guarantee. It averaged 1.804 ms over 43 fully active turns and 1.792 ms over 57 complete turns. The fully active mean was close to the previous implementation. [Job 9634618](portable/pallasl39summons.csv) repeated the early exclusion of uncontested readers. The repeat averaged 1.839 ms over 48 fully active turns and 1.819 ms over all 57, with 54,259 decisions matched. Neither result supports changing production matching on wall time alone.
+
+[Job 9634661](portable/pallasl40carryindexhandoff.csv) combined focus movement and certificate comparisons across five independent sections of eight records each. The 44 fully active turns averaged 1.723 ms and all 57 averaged 1.734 ms.
