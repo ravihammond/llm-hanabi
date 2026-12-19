@@ -41,8 +41,9 @@ def _check_completion(record, certificate, rows):
     for key in ("job", "name", "manifest_sha256"):
         if record[key] != certificate[key]:
             raise ValueError(f"{name} has completion data for a different build")
-    if int(certificate["replays"]) != 9:
-        raise ValueError(f"{name} is missing a rehearsal, pair or reference")
+    # Two additional recordings come from the full plain and tracked profiles.
+    if int(certificate["replays"]) not in (9, 11):
+        raise ValueError(f"{name} has incomplete replay evidence")
     remaining = WIDTH
     endings = map(int, certificate["finished_by_turn"].split())
     for row, ended in zip(rows, endings, strict=True):

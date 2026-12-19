@@ -11,6 +11,17 @@ ROOT = Path(__file__).resolve().parent
 WIDTH = 1024
 REPLAYS = ("reference", *(f"{pair}-{mode}" for pair in ("warm", "trained", "reverse", "repeat")
                           for mode in ("plain", "hsm")))
+PROFILES = ("profile-plain", "profile-hsm")
+
+
+def _recordings(folder):
+    """Require both raw profile histories when the frozen runner records them."""
+    # Older profiles logged every GPU turn but saved no individual lane masks.
+    # Check the submitted source so missing records cannot downgrade a new job.
+    runner = (folder / "measure.py").read_text()
+    if "profile-{label}.npz" in runner:
+        return REPLAYS + PROFILES
+    return REPLAYS
 
 
 def terminals(active, done):
@@ -41,7 +52,7 @@ def audit(folder):
     """Compare the independent replay with every rehearsal and measured pair."""
     # Reconstruct the schedule from raw game outcomes independently of elapsed time.
     expected = None
-    for replay in REPLAYS:
+    for replay in _recordings(folder):
         with np.load(folder / f"{replay}.npz") as data:
             turns = terminals(data["active"], data["done"])
         if expected is None:
@@ -69,12 +80,12 @@ def export(runs):
             if int(final.sum()) != int(trial["live_moves"]) or final.max() != int(trial["turns"]):
                 raise ValueError(f"{folder.name} has incomplete timing coverage")
             counts = " ".join(map(str, np.bincount(final)[1:]))
-            rows.append((trial["job"], folder.name, trial["manifest_sha256"], len(REPLAYS), counts))
+            rows.append((trial["job"], folder.name, trial["manifest_sha256"], len(_recordings(folder)), counts))
     with (ROOT / "pallas-completion.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("job", "name", "manifest_sha256", "replays", "finished_by_turn"))
         writer.writerows(rows)
-    print(f"Checked {len(rows)} jobs, {len(rows) * len(REPLAYS)} replays of {WIDTH} complete games")
+    print(f"Checked {len(rows)} jobs, {sum(row[3] for row in rows)} replays of {WIDTH} complete games")
 
 
 if __name__ == "__main__":

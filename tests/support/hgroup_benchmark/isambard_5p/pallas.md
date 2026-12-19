@@ -44,8 +44,11 @@ retained raw job directories with
 `uv run python tests/support/hgroup_benchmark/isambard_5p/pallas_completion.py runs/hsm-5p-optimization-20261217`.
 The audit requires the same terminal action turn in every lane across the
 independent reference, both rehearsals and all six measured runs. It also
-checks both complete profiles. The scorecard rejects any turn whose active
-count differs from the terminal record.
+checks that both profiles cover every turn. The current runner saves each
+lane's active and terminal flags in both profiles after tracing, bringing
+the number of recorded histories from nine to eleven per job. The audit
+requires both files when the submitted runner records them. The scorecard
+rejects any turn whose active count differs from the terminal record.
 
 It checks the three paired deltas, turn numbers, activity and means against
 the [per-job registry](portable/summary.csv). Each job draws a new block of
@@ -206,3 +209,14 @@ of 58 turns, yet took 2.466 ms on 45 all-active turns and 2.425 ms
 overall. Input preparation still cost 107 µs in 13 operations following
 the boundary expansion on the profiled turn. Jobs 9629532 and 9629562
 failed to compile on GPU and have no timing.
+
+### Hardware counts inside complete games
+
+[Job 9628999](portable/pallasl39whole.csv) played all 59 turns on every
+replay, including the two counter runs. Both matched the saved gameplay
+through the final action. The all-active mean was 2.213 ms across 33 turns.
+The mean across all turns was 2.198 ms, a total of 129.690 ms added over
+54,248 live actions. The separate hardware sample on turn 40 had 1,023
+games active. Tracking added 344,253,562 warp instructions and
+10,813,862,362 thread instructions on that turn. Those counts describe
+that one turn only.
