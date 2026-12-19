@@ -189,3 +189,20 @@ response lookup and measured 2.192 ms over 36 all-active turns and 2.155 ms
 over 58 total turns. The lower complete mean does not establish an
 all-active improvement. The next test combines these changes with early
 owner settlement and fewer repeated copy checks.
+
+### Settling observer hands before publication
+
+[Job 9629111](portable/pallasl40dedsettle.csv) handled the final matching
+and withdrawal in one pass. Its 27 all-active turns averaged 2.144 ms.
+The 58 turns through the last game averaged 2.156 ms, or 125.07 ms in
+total. [Job 9629080](portable/pallasl40nativepost.csv) deferred reading
+the fifth original card and carried the remaining evidence forward. It
+averaged 2.186 ms on 40 all-active turns and 2.151 ms across all 58.
+The draws differ, so repeat the faster all-active result independently.
+
+[Job 9629081](portable/pallasl39fused.csv) shared the source addresses
+for forecast and committed rows. It reduced sparse recomputation to 14
+of 58 turns, yet took 2.466 ms on 45 all-active turns and 2.425 ms
+overall. Input preparation still cost 107 µs in 13 operations following
+the boundary expansion on the profiled turn. Jobs 9629532 and 9629562
+failed to compile on GPU and have no timing.
